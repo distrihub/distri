@@ -162,6 +162,10 @@ pub struct UpdateConnectionRequest {
     /// rotate OAuth scopes).
     #[serde(default)]
     pub auth: Option<ConnectionAuth>,
+    /// Replace the capability surface: turn a REST connection into an MCP
+    /// one (pin a transport URL) or back. Auth and secrets stay on the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ConnectionKind>,
 }
 
 /// Response body for `POST /v1/connections`.
