@@ -1863,6 +1863,15 @@ pub trait ConnectionStore: Send + Sync + 'static {
     /// Rename a connection. Editing the embedded `auth` schema goes through
     /// `update_auth` instead.
     async fn update(&self, id: &str, name: Option<String>) -> anyhow::Result<Connection>;
+    /// Replace the `kind` JSONB (`ConnectionKind`): a REST connection
+    /// becomes an MCP one with its transport pinned, or back. Auth and
+    /// secrets stay as they are.
+    async fn update_kind(&self, id: &str, kind: serde_json::Value) -> anyhow::Result<()> {
+        let _ = (id, kind);
+        Err(anyhow::anyhow!(
+            "update_kind is not supported by this connection store"
+        ))
+    }
     /// Replace the `config` JSONB. Used to round-trip workspace-scope
     /// `extra_auth_params` so the Edit dialog can pre-fill them.
     async fn update_config(&self, id: &str, config: serde_json::Value) -> anyhow::Result<()> {
