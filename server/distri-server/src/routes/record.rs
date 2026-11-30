@@ -108,8 +108,64 @@ pub struct CreateRecordTask {
 /// `POST /v1/tasks/{task_id}/messages`.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AppendRecordMessage {
-    /// `id` and `created_at` are filled in when omitted.
-    pub message: Message,
+    /// A distri `Message`: `{id?, role, parts, created_at?, name?, agent_id?}`
+    /// with parts in the wire form `{"part_type": "text", "data": "…"}`.
+    /// A part may also be given in the short form `{"Text": "…"}`,
+    /// `{"ToolCall": {tool_call_id, tool_name, input}}`,
+    /// `{"ToolResult": {tool_call_id, tool_name?, result}}`, `{"Data": …}` or
+    /// `{"Artifact": …}` (see [`message_from_value`]); it is stored and
+    /// returned in the wire form.
+    #[schema(value_type = Object)]
+    pub message: Value,
+}
+
+/// A [`Message`] from the request's JSON, with short-form parts rewritten
+/// to the wire form first. `Err` is what was wrong, for a 400.
+pub fn message_from_value(mut value: Value) -> Result<Message, String> {
+    if let Some(parts) = value.get_mut("parts").and_then(Value::as_array_mut) {
+        for part in parts.iter_mut() {
+            if let Some(wire) = short_part_to_wire(part) {
+                *part = wire;
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(|e| format!("invalid message: {e}"))
+}
+
+/// `{"Text": "…"}` and friends as `{"part_type": …, "data": …}`; `None`
+/// when `part` is not a one-key short form (already the wire form, or
+/// something else serde will report).
+fn short_part_to_wire(part: &Value) -> Option<Value> {
+    let obj = part.as_object()?;
+    if obj.len() != 1 || obj.contains_key("part_type") {
+        return None;
+    }
+    let (kind, inner) = obj.iter().next()?;
+    let (part_type, data) = match kind.as_str() {
+        "Text" => ("text", inner.clone()),
+        "ToolCall" => ("tool_call", inner.clone()),
+        "ToolResult" => {
+            // `{tool_call_id, tool_name?, result}` → a `ToolResponse` whose one
+            // part carries the result; a full `ToolResponse` passes as is.
+            let mut response = inner.as_object()?.clone();
+            if let Some(result) = response.remove("result") {
+                response
+                    .entry("tool_name")
+                    .or_insert_with(|| Value::String(String::new()));
+                response.insert(
+                    "parts".to_string(),
+                    json!([{ "part_type": "data", "data": result }]),
+                );
+            }
+            ("tool_result", Value::Object(response))
+        }
+        "Data" => ("data", inner.clone()),
+        "Artifact" => ("artifact", inner.clone()),
+        "Image" => ("image", inner.clone()),
+        "File" => ("file", inner.clone()),
+        _ => return None,
+    };
+    Some(json!({ "part_type": part_type, "data": data }))
 }
 
 /// `PATCH /v1/tasks/{task_id}`.
@@ -595,7 +651,10 @@ pub async fn append_message_handler(
     executor: web::Data<Arc<AgentOrchestrator>>,
 ) -> HttpResponse {
     let task_id = path.into_inner();
-    let message = body.into_inner().message;
+    let message = match message_from_value(body.into_inner().message) {
+        Ok(message) => message,
+        Err(e) => return error(actix_web::http::StatusCode::BAD_REQUEST, e),
+    };
     let tasks = &executor.stores.task_store;
 
     let task = match tasks.get_task(&task_id).await {
@@ -883,6 +942,41 @@ mod tests {
         assert_eq!(plain.agent_id, None);
         assert_eq!(plain.metadata, json!({}));
         assert_eq!(invocation_metadata_to(&json!({})), None);
+    }
+
+    #[test]
+    fn short_form_parts_become_the_wire_form() {
+        let message = message_from_value(json!({
+            "role": "assistant",
+            "parts": [
+                {"Text": "hi"},
+                {"ToolCall": {"tool_call_id": "c1", "tool_name": "Bash", "input": {"command": "ls"}}},
+                {"ToolResult": {"tool_call_id": "c1", "result": {"out": "a b"}}},
+                {"ToolResult": {"tool_call_id": "c2", "tool_name": "Read", "parts": [{"part_type": "text", "data": "x"}]}},
+                {"Data": {"k": 1}},
+                {"part_type": "text", "data": "already wire"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(message.role, distri_types::MessageRole::Assistant);
+        assert!(!message.id.is_empty());
+        assert_eq!(message.parts.len(), 6);
+        assert!(matches!(&message.parts[0], Part::Text(t) if t == "hi"));
+        assert!(matches!(&message.parts[1], Part::ToolCall(c) if c.tool_name == "Bash"));
+        match &message.parts[2] {
+            Part::ToolResult(r) => {
+                assert_eq!(r.tool_call_id, "c1");
+                assert_eq!(r.tool_name, "");
+                assert!(matches!(&r.parts[0], Part::Data(v) if v["out"] == "a b"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(&message.parts[3], Part::ToolResult(r) if r.tool_name == "Read"));
+        assert!(matches!(&message.parts[4], Part::Data(v) if v["k"] == 1));
+        assert!(matches!(&message.parts[5], Part::Text(t) if t == "already wire"));
+
+        let err = message_from_value(json!({"role": "user", "parts": [{"Bogus": 1}]})).unwrap_err();
+        assert!(err.starts_with("invalid message"), "{err}");
     }
 
     #[test]

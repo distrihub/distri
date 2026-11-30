@@ -324,14 +324,27 @@ mod tests {
                 recorded.push(message.id);
             }
         }
+        assert_eq!(recorded.len(), 3, "{recorded:?}");
+        assert_eq!(recorded[0], message_id);
+        assert_eq!(recorded[1], "m-tool");
+
+        // The short part form is accepted and comes back in the wire form.
+        let (status, short) = post(
+            &app,
+            &format!("/v1/tasks/{task_id}/messages"),
+            json!({"message": {"id": "m-short", "role": "assistant", "parts": [
+                {"Text": "short"},
+                {"ToolResult": {"tool_call_id": "c1", "result": {"ok": true}}}
+            ]}}),
+        )
+        .await;
+        assert_eq!(status, 201, "{short}");
         assert_eq!(
-            recorded,
-            vec![
-                message_id.clone(),
-                "m-tool".to_string(),
-                recorded[2].clone()
-            ]
+            short["parts"][0],
+            json!({"part_type": "text", "data": "short"})
         );
+        assert_eq!(short["parts"][1]["part_type"], "tool_result");
+        assert_eq!(short["parts"][1]["data"]["parts"][0]["data"]["ok"], true);
 
         let (status, empty) = post(
             &app,
@@ -340,6 +353,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, 400, "{empty}");
+
+        let (status, bad) = post(
+            &app,
+            &format!("/v1/tasks/{task_id}/messages"),
+            json!({"message": {"role": "narrator", "parts": [{"Text": "x"}]}}),
+        )
+        .await;
+        assert_eq!(status, 400, "{bad}");
 
         let (status, missing) = post(
             &app,
