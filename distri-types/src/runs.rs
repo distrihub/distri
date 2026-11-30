@@ -629,6 +629,7 @@ mod tests {
                 context_window_tokens: None,
                 agent_id: None,
                 title: Some("List the files".into()),
+                metadata: None,
             },
         );
         let forest = build_run_tree(rows, &activity);
@@ -700,6 +701,7 @@ mod tests {
                         context_window_tokens: None,
                         agent_id: None,
                         title: None,
+                        metadata: None,
                     },
                 )
             })

@@ -5,6 +5,8 @@ mod cancel_task_test;
 #[cfg(test)]
 mod provider_store_test;
 #[cfg(test)]
+mod record_task_test;
+#[cfg(test)]
 mod thread_tokens_test;
 use std::{collections::HashMap, fmt::Display, sync::Arc};
 
@@ -210,6 +212,14 @@ fn to_thread_summary(thread: &Thread) -> ThreadSummary {
         output_tokens: thread.output_tokens,
         total_tokens: thread.total_tokens,
     }
+}
+
+/// The stored invocation column as JSON; `{}` for an empty or unreadable one.
+fn invocation_value(text: &str) -> JsonValue {
+    serde_json::from_str(text)
+        .ok()
+        .filter(JsonValue::is_object)
+        .unwrap_or_else(|| JsonValue::Object(Default::default()))
 }
 
 fn to_task_message(model: &TaskMessageModel) -> Result<TaskMessage> {
@@ -2038,6 +2048,43 @@ where
             .context("failed to list tasks")?;
 
         Ok(rows.into_iter().map(to_task).collect())
+    }
+
+    async fn task_invocation(&self, task_id: &str) -> Result<Option<JsonValue>> {
+        let mut connection = self.conn().await?;
+        let row = tasks::table
+            .find(task_id)
+            .first::<TaskModel>(&mut connection)
+            .await
+            .optional()
+            .context("failed to load task")?;
+        Ok(row.map(|m| invocation_value(&m.invocation)))
+    }
+
+    async fn list_tasks_with_invocation(
+        &self,
+        context_id: Option<&str>,
+    ) -> Result<Vec<(Task, JsonValue)>> {
+        let mut connection = self.conn().await?;
+        let mut query = tasks::table.into_boxed();
+
+        if let Some(thread_id) = context_id {
+            query = query.filter(tasks::thread_id.eq(thread_id));
+        }
+
+        let rows = query
+            .order(tasks::created_at.asc())
+            .load::<TaskModel>(&mut connection)
+            .await
+            .context("failed to list tasks")?;
+
+        Ok(rows
+            .into_iter()
+            .map(|m| {
+                let invocation = invocation_value(&m.invocation);
+                (to_task(m), invocation)
+            })
+            .collect())
     }
 
     async fn list_run_tasks(

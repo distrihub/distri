@@ -25,6 +25,12 @@ use crate::agent::ToolsConfig;
 use crate::core::{Message, TaskStatus};
 use crate::events::ChildRun;
 
+/// Key of the caller-supplied metadata a task written through the record API
+/// keeps beside its [`Invocation`] in the task's stored invocation blob.
+/// `Invocation` ignores it on deserialize; `TaskActivity::apply_invocation`
+/// reads it.
+pub const RECORD_METADATA_KEY: &str = "metadata";
+
 // ── Top-level invocation ──────────────────────────────────────────────────
 
 /// One agent dispatch — synchronous or asynchronous, single or fan-out,

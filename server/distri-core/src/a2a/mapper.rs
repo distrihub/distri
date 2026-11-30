@@ -60,6 +60,17 @@ pub fn state_for(event: &AgentEvent) -> TaskState {
             _ => TaskState::Failed,
         },
         AgentEventType::RunParked { .. } => TaskState::InputRequired,
+        AgentEventType::TaskStatusChanged { status, .. } => {
+            use distri_types::TaskStatus as S;
+            match status {
+                S::Pending => TaskState::Submitted,
+                S::Running => TaskState::Working,
+                S::InputRequired => TaskState::InputRequired,
+                S::Completed => TaskState::Completed,
+                S::Failed => TaskState::Failed,
+                S::Canceled => TaskState::Canceled,
+            }
+        }
         _ => TaskState::Working,
     }
 }

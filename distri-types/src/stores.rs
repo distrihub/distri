@@ -394,6 +394,28 @@ pub trait TaskStore: Send + Sync {
     async fn list_running_tasks(&self, thread_id: Option<&str>) -> anyhow::Result<Vec<Task>>;
     async fn list_tasks(&self, thread_id: Option<&str>) -> anyhow::Result<Vec<Task>>;
 
+    /// The task's stored invocation blob (what was requested of it), `None`
+    /// for an unknown task. Default `None` for stores that keep no invocation.
+    async fn task_invocation(&self, _task_id: &str) -> anyhow::Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
+
+    /// [`list_tasks`](Self::list_tasks) with each task's stored invocation
+    /// blob beside it (`{}` when the store keeps none), so a caller can read
+    /// what was requested of each task — the record API's `metadata` — without
+    /// a lookup per task.
+    async fn list_tasks_with_invocation(
+        &self,
+        thread_id: Option<&str>,
+    ) -> anyhow::Result<Vec<(Task, serde_json::Value)>> {
+        Ok(self
+            .list_tasks(thread_id)
+            .await?
+            .into_iter()
+            .map(|t| (t, serde_json::Value::Object(Default::default())))
+            .collect())
+    }
+
     /// One page of runs (`GET /v1/runs`): the root tasks matching `query`,
     /// newest activity anywhere in the run first, `limit + 1` of them so the
     /// caller can set `has_more`, plus every descendant of each. Each row
@@ -466,6 +488,11 @@ pub struct TaskActivity {
     /// the stored invocation. `None` when the caller gave none.
     #[serde(default)]
     pub title: Option<String>,
+    /// Caller-supplied metadata of a task written through the record API
+    /// (`POST /v1/threads/{thread_id}/tasks`), from the stored invocation.
+    /// `None` for tasks an agent run created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 impl TaskActivity {
@@ -475,6 +502,9 @@ impl TaskActivity {
     /// an older shape) leaves both empty.
     pub fn apply_invocation(&mut self, invocation: &serde_json::Value) {
         use crate::invocation::{AgentRef, Invocation};
+        if let Some(metadata) = invocation.get(crate::invocation::RECORD_METADATA_KEY) {
+            self.metadata = Some(metadata.clone());
+        }
         let Ok(invocation) = Invocation::deserialize(invocation) else {
             return;
         };

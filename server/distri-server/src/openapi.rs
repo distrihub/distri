@@ -66,6 +66,12 @@ use utoipa::OpenApi;
         crate::routes::get_message_votes_handler,
         // Tasks
         crate::routes::list_tasks,
+        // Record API
+        crate::routes::record::create_thread_handler,
+        crate::routes::record::create_task_handler,
+        crate::routes::record::append_message_handler,
+        crate::routes::record::set_task_status_handler,
+        crate::routes::record::thread_events_handler,
         crate::routes::runs::list_runs,
         crate::routes::runs::get_run,
         // Tools
@@ -131,6 +137,12 @@ use utoipa::OpenApi;
         crate::routes::usage::get_usage_stats,
     ),
     components(schemas(
+        // Record API
+        crate::routes::record::CreateRecordThread,
+        crate::routes::record::CreateRecordTask,
+        crate::routes::record::AppendRecordMessage,
+        crate::routes::record::SetRecordTaskStatus,
+        crate::routes::record::RecordedTask,
         // Route-level types
         distri_types::decision::DecisionRequest,
         distri_types::decision::DecisionResponse,

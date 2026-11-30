@@ -109,7 +109,10 @@ define_routes! {
     TaskCompact       => "/tasks/{task_id}/compact" { POST: Execute },
     /// Live event stream (SSE) for one task — a monitor's per-child feed.
     TaskEvents        => "/tasks/{task_id}/events" { GET: Execute },
-    TaskGet           => "/tasks/{task_id}" { GET: Execute },
+    /// GET reads one task; PATCH sets its status (the record API).
+    TaskGet           => "/tasks/{task_id}" { GET: Execute, PATCH: Execute },
+    /// Record API: an external runtime appends a message to a task.
+    TaskMessages      => "/tasks/{task_id}/messages" { POST: Execute },
     /// Durable runs: the task's pending client calls (a reloaded client finds them).
     TaskPendingCalls  => "/tasks/{task_id}/pending-calls" { GET: Execute },
     /// Durable runs: a client claims a pending call before running it.
@@ -120,9 +123,15 @@ define_routes! {
     Tools             => "/tools" { GET: Execute },
 
     // ── Threads + messages (run surface) ────────────────────────────────────
-    Threads           => "/threads" { GET: Execute },
+    /// GET lists threads; POST creates one for an external runtime to
+    /// record into (the record API), idempotent on `external_id`.
+    Threads           => "/threads" { GET: Execute, POST: Execute },
     ThreadsAgents     => "/threads/agents" { GET: Execute },
     ThreadMessages    => "/threads/{thread_id}/messages" { GET: Execute },
+    /// Record API: a task to record messages into, idempotent on `id`.
+    ThreadTasks       => "/threads/{thread_id}/tasks" { POST: Execute },
+    /// Record API: every message and status change on the thread's tasks, as SSE.
+    ThreadEvents      => "/threads/{thread_id}/events" { GET: Execute },
     Thread            => "/threads/{thread_id}" { GET: Execute, PUT: Execute, DELETE: Execute },
     ThreadMessageRead => "/threads/{thread_id}/messages/{message_id}/read" { GET: Execute, POST: Execute },
     ThreadReadStatus  => "/threads/{thread_id}/read-status" { GET: Execute },

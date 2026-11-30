@@ -74,6 +74,7 @@ static-files = "0.3"
 
 [dev-dependencies]
 tempfile = "3.12"
+actix-http = "3"
 actix-web = { workspace = true, features = ["macros"] }
 actix-rt = { workspace = true }
 reqwest = { workspace = true }
