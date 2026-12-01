@@ -1739,7 +1739,7 @@ async fn list_tasks(
             let limit = query.limit.unwrap_or(50) as usize;
 
             // Sort by timestamp descending (most recent first)
-            tasks.sort_by(|a, b| b.0.updated_at.cmp(&a.0.updated_at));
+            tasks.sort_by_key(|(t, _)| std::cmp::Reverse(t.updated_at));
 
             let end = std::cmp::min(offset + limit, tasks.len());
             let page = if offset >= tasks.len() {
