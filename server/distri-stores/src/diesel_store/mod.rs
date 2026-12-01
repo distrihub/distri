@@ -409,8 +409,23 @@ impl DieselStorePool<SqliteConnectionWrapper> {
     async fn sqlite_pool(database_url: &str, max_connections: u32) -> Result<SqlitePool> {
         tracing::debug!("Creating connection pool with URL: {}", database_url);
         let manager = SqliteManager::new(database_url);
+        // Every pooled connection, as it is made: WAL, a busy wait instead of SQLITE_BUSY at once (three writers at
+        // once failed every insert with busy_timeout 0), and NORMAL sync (a commit per message under FULL ran at
+        // 163 rows/s against 10,160; WAL keeps the file consistent either way).
         let pool = SqlitePool::builder(manager)
             .max_size(max_connections as usize)
+            .post_create(diesel_async::pooled_connection::deadpool::Hook::async_fn(
+                |conn: &mut SqliteConnectionWrapper, _| {
+                Box::pin(async move {
+                    conn.batch_execute(
+                        "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000; PRAGMA synchronous=NORMAL;",
+                    )
+                    .await
+                    .map_err(|e| {
+                        diesel_async::pooled_connection::deadpool::HookError::Message(e.to_string().into())
+                    })
+                })
+            }))
             .build()
             .context("failed to build SQLite pool")?;
 
