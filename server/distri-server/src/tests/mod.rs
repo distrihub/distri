@@ -4,6 +4,7 @@ pub mod connections_test;
 pub mod decisions_test;
 pub mod llm_execute_test;
 pub mod notes_test;
+pub mod record_test;
 pub mod skills_test;
 pub mod spans_test;
 pub mod thread_tokens_test;

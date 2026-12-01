@@ -435,6 +435,23 @@ pub enum AgentEventType {
         step_id: String,
         call: serde_json::Value,
     },
+
+    /// A whole message written to the task by an external runtime through the
+    /// record API (`POST /v1/tasks/{task_id}/messages`), not streamed by an
+    /// agent run. Followers of the task's event stream get it as one event.
+    MessageRecorded {
+        message: crate::core::Message,
+    },
+
+    /// The task's status was set from outside the run (`PATCH /v1/tasks/{task_id}`).
+    /// `id` names the change on the thread's event stream (SSE `id:`), so a
+    /// follower can resume after it.
+    TaskStatusChanged {
+        id: String,
+        status: crate::core::TaskStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 /// `RunError.code` of a run that needs the user to connect or authorize an
@@ -478,6 +495,8 @@ impl AgentEventType {
             AgentEventType::WorkflowPaused { .. } => "workflow_paused",
             AgentEventType::StepOp { .. } => "step_op",
             AgentEventType::ScriptCall { .. } => "script_call",
+            AgentEventType::MessageRecorded { .. } => "message_recorded",
+            AgentEventType::TaskStatusChanged { .. } => "task_status_changed",
         }
     }
 }

@@ -43,6 +43,7 @@ pub mod models;
 pub mod notes;
 pub mod prompt_templates;
 pub mod providers;
+pub mod record;
 pub mod runs;
 pub mod secrets;
 pub mod session;
@@ -94,7 +95,15 @@ pub fn distri(cfg: &mut web::ServiceConfig) {
     .service(web::resource(Route::TaskCompact.path()).route(web::post().to(compact_task_handler)))
     // Specific /tasks/{id}/events before the bare /tasks/{id} resource.
     .service(web::resource(Route::TaskEvents.path()).route(web::get().to(task_events_handler)))
-    .service(web::resource(Route::TaskGet.path()).route(web::get().to(get_task_handler)))
+    .service(
+        web::resource(Route::TaskGet.path())
+            .route(web::get().to(get_task_handler))
+            .route(web::patch().to(record::set_task_status_handler)),
+    )
+    .service(
+        web::resource(Route::TaskMessages.path())
+            .route(web::post().to(record::append_message_handler)),
+    )
     .service(
         web::resource(Route::TaskPendingCalls.path())
             .route(web::get().to(task_pending_calls_handler)),
@@ -110,9 +119,24 @@ pub fn distri(cfg: &mut web::ServiceConfig) {
     .service(web::resource(Route::Tools.path()).route(web::get().to(list_tools)))
     // Webhook endpoint for triggering agents
     // Thread endpoints
-    .service(web::resource(Route::Threads.path()).route(web::get().to(list_threads_handler)))
+    .service(
+        web::resource(Route::Threads.path())
+            .route(web::get().to(list_threads_handler))
+            .route(web::post().to(record::create_thread_handler)),
+    )
     .service(web::resource(Route::ThreadsAgents.path()).route(web::get().to(list_agents_by_usage)))
-    .service(web::resource(Route::ThreadMessages.path()).route(web::get().to(get_thread_messages)))
+    .service(
+        web::resource(Route::ThreadMessages.path())
+            .route(web::get().to(get_thread_messages))
+            .route(web::post().to(record::append_thread_message_handler)),
+    )
+    .service(
+        web::resource(Route::ThreadTasks.path()).route(web::post().to(record::create_task_handler)),
+    )
+    .service(
+        web::resource(Route::ThreadEvents.path())
+            .route(web::get().to(record::thread_events_handler)),
+    )
     .service(
         web::resource(Route::Thread.path())
             .route(web::get().to(get_thread_handler))
@@ -1630,8 +1654,15 @@ struct ListTasksQuery {
     /// Scope to the sub-tree rooted at this task (root + all descendants) —
     /// how a monitor asks "what are the children of task X doing?".
     parent_task_id: Option<String>,
-    /// Filter by schema status (`pending`/`running`/`completed`/`failed`/`canceled`).
+    /// Filter by status: the schema name (`pending`/`running`/`input_required`/
+    /// `completed`/`failed`/`canceled`) or the A2A name the record API uses
+    /// (`submitted`/`working`/`input-required`/…).
     status: Option<String>,
+    /// Only tasks the record API created with this `metadata.to`.
+    to: Option<String>,
+    /// Only tasks whose stored invocation names this agent (a recorded
+    /// task's `agent_id`).
+    from: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -1660,26 +1691,47 @@ async fn list_tasks(
     executor: web::Data<Arc<AgentOrchestrator>>,
 ) -> HttpResponse {
     let store = &executor.stores.task_store;
+    // Each task with its stored invocation: what `?to=` matches and where a
+    // recorded task's agent, title and metadata come from.
     let fetched = if let Some(root) = query.parent_task_id.as_deref() {
         // Sub-tree scope: root + descendants; drop the root itself so the
         // response is "the children of X" (the caller already has X).
-        store.list_descendant_tasks(root).await.map(|tasks| {
-            tasks
-                .into_iter()
-                .filter(|t| t.id != root)
-                .collect::<Vec<_>>()
-        })
+        match store.list_descendant_tasks(root).await {
+            Ok(tasks) => {
+                let mut rows = Vec::with_capacity(tasks.len());
+                for t in tasks.into_iter().filter(|t| t.id != root) {
+                    let invocation = store
+                        .task_invocation(&t.id)
+                        .await
+                        .unwrap_or(None)
+                        .unwrap_or_else(|| json!({}));
+                    rows.push((t, invocation));
+                }
+                Ok(rows)
+            }
+            Err(e) => Err(e),
+        }
     } else {
-        store.list_tasks(query.thread_id.as_deref()).await
+        store
+            .list_tasks_with_invocation(query.thread_id.as_deref())
+            .await
     };
     match fetched {
         Ok(mut tasks) => {
+            // A thread's own messages hang on a carrier row; it is not a task.
+            tasks.retain(|(_, invocation)| !record::is_thread_messages_task(invocation));
             if let Some(status) = query.status.as_deref() {
-                tasks.retain(|t| {
-                    serde_json::to_value(&t.status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(|s| s == status))
-                        .unwrap_or(false)
+                let wanted = record::parse_status(status);
+                tasks.retain(|(t, _)| wanted.as_ref() == Some(&t.status));
+            }
+            if let Some(from) = query.from.as_deref() {
+                tasks.retain(|(_, invocation)| {
+                    record::invocation_agent_id(invocation).as_deref() == Some(from)
+                });
+            }
+            if let Some(to) = query.to.as_deref() {
+                tasks.retain(|(_, invocation)| {
+                    record::invocation_metadata_to(invocation) == Some(to)
                 });
             }
             // Apply pagination
@@ -1687,7 +1739,7 @@ async fn list_tasks(
             let limit = query.limit.unwrap_or(50) as usize;
 
             // Sort by timestamp descending (most recent first)
-            tasks.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+            tasks.sort_by_key(|(t, _)| std::cmp::Reverse(t.updated_at));
 
             let end = std::cmp::min(offset + limit, tasks.len());
             let page = if offset >= tasks.len() {
@@ -1699,9 +1751,11 @@ async fn list_tasks(
             // Enrich the page with each task's latest activity (preview +
             // last_event_at). Page-sized, so the N+1 stays bounded.
             let mut enriched = Vec::with_capacity(page.len());
-            for t in page {
+            for (t, invocation) in page {
                 let activity = store.task_activity(&t.id).await.unwrap_or(None);
-                enriched.push(task_with_activity(t, activity));
+                let mut row = task_with_activity(t, activity);
+                row.activity.apply_invocation(invocation);
+                enriched.push(row);
             }
             HttpResponse::Ok().json(enriched)
         }
@@ -1731,7 +1785,13 @@ async fn get_task_handler(
                 .task_activity(&task.id)
                 .await
                 .unwrap_or(None);
-            HttpResponse::Ok().json(task_with_activity(&task, activity))
+            let mut row = task_with_activity(&task, activity);
+            // A recorded task's agent, title and metadata, from its invocation.
+            if let Ok(Some(invocation)) = executor.stores.task_store.task_invocation(&task.id).await
+            {
+                row.activity.apply_invocation(&invocation);
+            }
+            HttpResponse::Ok().json(row)
         }
         Ok(None) => {
             HttpResponse::NotFound().json(json!({ "error": format!("task '{task_id}' not found") }))
