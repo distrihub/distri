@@ -70,6 +70,7 @@ use utoipa::OpenApi;
         crate::routes::record::create_thread_handler,
         crate::routes::record::create_task_handler,
         crate::routes::record::append_message_handler,
+        crate::routes::record::append_thread_message_handler,
         crate::routes::record::set_task_status_handler,
         crate::routes::record::thread_events_handler,
         crate::routes::runs::list_runs,

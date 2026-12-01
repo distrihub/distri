@@ -225,17 +225,66 @@ pub fn invocation_metadata_to(invocation: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// What `GET /v1/tasks?from=` matches: the agent of the task's stored
+/// invocation (a recorded task's `agent_id`).
+pub fn invocation_agent_id(invocation: &Value) -> Option<String> {
+    Invocation::deserialize(invocation)
+        .ok()
+        .and_then(|i| i.primary_agent_id().map(str::to_string))
+}
+
+/// Key, beside the invocation, marking the task that carries a thread's
+/// messages written with no task (`POST /v1/threads/{thread_id}/messages`).
+const THREAD_MESSAGES_KEY: &str = "thread_messages";
+
+/// Id of the task that carries a thread's messages with no task: one per
+/// thread, made on first use. Messages are stored per task, so a thread's
+/// own messages need a row to hang on; it is terminal from the start so the
+/// thread never looks live because of it, and the task lists leave it out.
+pub fn thread_messages_task_id(thread_id: &str) -> String {
+    format!("{thread_id}:thread")
+}
+
+/// Whether a stored invocation blob is the carrier of a thread's own
+/// messages (see [`thread_messages_task_id`]).
+pub fn is_thread_messages_task(invocation: &Value) -> bool {
+    invocation
+        .get(THREAD_MESSAGES_KEY)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The thread's carrier task, created when the thread has none yet.
+async fn ensure_thread_messages_task(
+    executor: &AgentOrchestrator,
+    thread_id: &str,
+) -> anyhow::Result<Task> {
+    let tasks = &executor.stores.task_store;
+    let id = thread_messages_task_id(thread_id);
+    if let Some(task) = tasks.get_task(&id).await? {
+        return Ok(task);
+    }
+    tasks
+        .create_task(
+            CreateTaskInput::local(thread_id)
+                .with_id(id)
+                .with_status(TaskStatus::Completed)
+                .with_invocation(json!({ THREAD_MESSAGES_KEY: true })),
+        )
+        .await
+}
+
 // ── The thread event hub ─────────────────────────────────────────────────
 
 /// One event on a thread's live feed (`GET /v1/threads/{thread_id}/events`).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ThreadEvent {
-    /// A message appended to one of the thread's tasks. The SSE `id` is the
-    /// message's id.
+    /// A message appended to one of the thread's tasks, or to the thread
+    /// itself (`task_id` null). The SSE `id` is the message's id.
     Message {
         thread_id: String,
-        task_id: String,
+        task_id: Option<String>,
         message: Message,
     },
     /// A task's status set through the record API, including the `working`
@@ -702,7 +751,87 @@ pub async fn append_message_handler(
     }
     THREAD_EVENTS.publish(ThreadEvent::Message {
         thread_id: task.thread_id.clone(),
-        task_id: task.id.clone(),
+        task_id: Some(task.id.clone()),
+        message: message.clone(),
+    });
+    HttpResponse::Created().json(message)
+}
+
+/// `POST /v1/threads/{thread_id}/messages`: a message on the thread with no
+/// task (a note). Shown in the thread's messages and events like any other,
+/// with no task id.
+#[utoipa::path(
+    post,
+    path = "/v1/threads/{thread_id}/messages",
+    tag = "Threads",
+    params(("thread_id" = String, Path, description = "Thread ID")),
+    request_body = AppendRecordMessage,
+    responses(
+        (status = 201, description = "The stored message, with its id and created_at"),
+        (status = 400, description = "A message with no parts, or not a message"),
+        (status = 404, description = "Unknown thread")
+    )
+)]
+pub async fn append_thread_message_handler(
+    path: web::Path<String>,
+    body: web::Json<AppendRecordMessage>,
+    executor: web::Data<Arc<AgentOrchestrator>>,
+) -> HttpResponse {
+    let thread_id = path.into_inner();
+    let message = match message_from_value(body.into_inner().message) {
+        Ok(message) => message,
+        Err(e) => return error(actix_web::http::StatusCode::BAD_REQUEST, e),
+    };
+    let thread = match executor.stores.thread_store.get_thread(&thread_id).await {
+        Ok(Some(thread)) => thread,
+        Ok(None) => return not_found("thread", &thread_id),
+        Err(e) => return internal("Failed to read the thread", e),
+    };
+    if message.parts.is_empty() {
+        return error(
+            actix_web::http::StatusCode::BAD_REQUEST,
+            "message has no parts",
+        );
+    }
+    let carrier = match ensure_thread_messages_task(&executor, &thread_id).await {
+        Ok(task) => task,
+        Err(e) => return internal("Failed to open the thread's messages", e),
+    };
+    if let Err(e) = executor
+        .stores
+        .task_store
+        .add_message_to_task(&carrier.id, &message)
+        .await
+    {
+        return internal("Failed to store the message", e);
+    }
+    if let Some(text) = message.parts.iter().find_map(|p| match p {
+        Part::Text(text) => Some(text.as_str()),
+        _ => None,
+    }) {
+        if let Err(e) = executor
+            .stores
+            .thread_store
+            .update_thread_with_message(&thread_id, text)
+            .await
+        {
+            tracing::warn!(error = %e, thread_id = %thread_id, "thread preview not updated");
+        }
+    }
+    let agent_id = message.agent_id.clone().unwrap_or(thread.agent_id);
+    let recorded = AgentEventType::MessageRecorded {
+        message: message.clone(),
+    };
+    if let Err(e) = executor
+        .broadcaster()
+        .publish(&carrier.id, agent_event(&carrier, &agent_id, recorded))
+        .await
+    {
+        return internal("Failed to publish the message", e);
+    }
+    THREAD_EVENTS.publish(ThreadEvent::Message {
+        thread_id,
+        task_id: None,
         message: message.clone(),
     });
     HttpResponse::Created().json(message)
@@ -778,13 +907,14 @@ fn history_events(thread_id: &str, history: Vec<(Task, Vec<TaskMessage>)>) -> Ve
     let mut events: Vec<ThreadEvent> = history
         .into_iter()
         .flat_map(|(task, messages)| {
+            let carrier = task.id == thread_messages_task_id(thread_id);
             let task_id = task.id;
             messages
                 .into_iter()
                 .filter_map(move |entry| match entry {
                     TaskMessage::Message(message) => Some(ThreadEvent::Message {
                         thread_id: thread_id.to_string(),
-                        task_id: task_id.clone(),
+                        task_id: (!carrier).then(|| task_id.clone()),
                         message,
                     }),
                     TaskMessage::Event(event) => match event.event {
@@ -984,7 +1114,7 @@ mod tests {
         let message = Message::user("hi".into(), None);
         let event = ThreadEvent::Message {
             thread_id: "th".into(),
-            task_id: "t".into(),
+            task_id: Some("t".into()),
             message: message.clone(),
         };
         assert_eq!(event.kind(), "message");
@@ -1040,11 +1170,16 @@ mod tests {
         let history = vec![
             (task("a"), vec![other, msg("m1", 10), status("s1", 30)]),
             (task("b"), vec![msg("m2", 20)]),
+            (task(&thread_messages_task_id("th")), vec![msg("note", 25)]),
         ];
-        let ids: Vec<String> = history_events("th", history)
-            .iter()
-            .map(|e| e.id().to_string())
-            .collect();
-        assert_eq!(ids, vec!["m1", "m2", "s1"]);
+        let events = history_events("th", history);
+        let ids: Vec<String> = events.iter().map(|e| e.id().to_string()).collect();
+        assert_eq!(ids, vec!["m1", "m2", "note", "s1"]);
+        // The thread's own message carries no task id.
+        assert!(matches!(
+            &events[2],
+            ThreadEvent::Message { task_id: None, .. }
+        ));
+        assert!(matches!(&events[1], ThreadEvent::Message { task_id: Some(t), .. } if t == "b"));
     }
 }

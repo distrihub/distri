@@ -127,7 +127,9 @@ define_routes! {
     /// record into (the record API), idempotent on `external_id`.
     Threads           => "/threads" { GET: Execute, POST: Execute },
     ThreadsAgents     => "/threads/agents" { GET: Execute },
-    ThreadMessages    => "/threads/{thread_id}/messages" { GET: Execute },
+    /// GET lists the thread's messages (A2A shape); POST writes one with no
+    /// task (the record API).
+    ThreadMessages    => "/threads/{thread_id}/messages" { GET: Execute, POST: Execute },
     /// Record API: a task to record messages into, idempotent on `id`.
     ThreadTasks       => "/threads/{thread_id}/tasks" { POST: Execute },
     /// Record API: every message and status change on the thread's tasks, as SSE.

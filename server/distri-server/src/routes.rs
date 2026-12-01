@@ -125,7 +125,11 @@ pub fn distri(cfg: &mut web::ServiceConfig) {
             .route(web::post().to(record::create_thread_handler)),
     )
     .service(web::resource(Route::ThreadsAgents.path()).route(web::get().to(list_agents_by_usage)))
-    .service(web::resource(Route::ThreadMessages.path()).route(web::get().to(get_thread_messages)))
+    .service(
+        web::resource(Route::ThreadMessages.path())
+            .route(web::get().to(get_thread_messages))
+            .route(web::post().to(record::append_thread_message_handler)),
+    )
     .service(
         web::resource(Route::ThreadTasks.path()).route(web::post().to(record::create_task_handler)),
     )
@@ -1656,6 +1660,9 @@ struct ListTasksQuery {
     status: Option<String>,
     /// Only tasks the record API created with this `metadata.to`.
     to: Option<String>,
+    /// Only tasks whose stored invocation names this agent (a recorded
+    /// task's `agent_id`).
+    from: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -1711,9 +1718,16 @@ async fn list_tasks(
     };
     match fetched {
         Ok(mut tasks) => {
+            // A thread's own messages hang on a carrier row; it is not a task.
+            tasks.retain(|(_, invocation)| !record::is_thread_messages_task(invocation));
             if let Some(status) = query.status.as_deref() {
                 let wanted = record::parse_status(status);
                 tasks.retain(|(t, _)| wanted.as_ref() == Some(&t.status));
+            }
+            if let Some(from) = query.from.as_deref() {
+                tasks.retain(|(_, invocation)| {
+                    record::invocation_agent_id(invocation).as_deref() == Some(from)
+                });
             }
             if let Some(to) = query.to.as_deref() {
                 tasks.retain(|(_, invocation)| {
@@ -1771,7 +1785,13 @@ async fn get_task_handler(
                 .task_activity(&task.id)
                 .await
                 .unwrap_or(None);
-            HttpResponse::Ok().json(task_with_activity(&task, activity))
+            let mut row = task_with_activity(&task, activity);
+            // A recorded task's agent, title and metadata, from its invocation.
+            if let Ok(Some(invocation)) = executor.stores.task_store.task_invocation(&task.id).await
+            {
+                row.activity.apply_invocation(&invocation);
+            }
+            HttpResponse::Ok().json(row)
         }
         Ok(None) => {
             HttpResponse::NotFound().json(json!({ "error": format!("task '{task_id}' not found") }))

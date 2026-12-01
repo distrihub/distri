@@ -502,6 +502,130 @@ mod tests {
 
         let (_, none) = get(&app, &format!("/v1/tasks?thread_id={thread_id}&to=nobody")).await;
         assert_eq!(none.as_array().unwrap().len(), 0);
+
+        // from= matches the task's agent.
+        post(
+            &app,
+            &format!("/v1/threads/{thread_id}/tasks"),
+            json!({"agent_id": "hub", "name": "from the hub", "metadata": {"to": "claude-code"}}),
+        )
+        .await;
+        let (_, from_hub) = get(&app, &format!("/v1/tasks?thread_id={thread_id}&from=hub")).await;
+        let from_hub = from_hub.as_array().unwrap();
+        assert_eq!(from_hub.len(), 1, "{from_hub:?}");
+        assert_eq!(from_hub[0]["title"], "from the hub");
+        let (_, from_cc) = get(
+            &app,
+            &format!("/v1/tasks?thread_id={thread_id}&from=claude-code"),
+        )
+        .await;
+        assert_eq!(from_cc.as_array().unwrap().len(), 2, "{from_cc}");
+        let (_, both) = get(
+            &app,
+            &format!("/v1/tasks?thread_id={thread_id}&from=hub&to=claude-code"),
+        )
+        .await;
+        assert_eq!(both.as_array().unwrap().len(), 1, "{both}");
+        let (_, nobody) = get(
+            &app,
+            &format!("/v1/tasks?thread_id={thread_id}&from=nobody"),
+        )
+        .await;
+        assert_eq!(nobody.as_array().unwrap().len(), 0);
+    }
+
+    // ── POST /v1/threads/{thread_id}/messages ───────────────────────────
+
+    #[actix_web::test]
+    async fn thread_message_without_a_task_is_stored_shown_and_streamed() {
+        let orchestrator = make_orchestrator().await;
+        let app = app(orchestrator.clone()).await;
+        let (thread_id, task_id) = thread_and_task(&app).await;
+
+        let (status, note) = post(
+            &app,
+            &format!("/v1/threads/{thread_id}/messages"),
+            json!({"message": {"id": "note-1", "role": "user", "parts": [{"Text": "a note on the thread"}]}}),
+        )
+        .await;
+        assert_eq!(status, 201, "{note}");
+        assert_eq!(note["id"], "note-1");
+        assert_eq!(
+            note["parts"][0],
+            json!({"part_type": "text", "data": "a note on the thread"})
+        );
+
+        // In the thread's messages, and not as a task of the thread.
+        let (status, history) = get(&app, &format!("/v1/threads/{thread_id}/messages")).await;
+        assert_eq!(status, 200, "{history}");
+        assert!(history.to_string().contains("note-1"), "{history}");
+        let (_, tasks) = get(&app, &format!("/v1/tasks?thread_id={thread_id}")).await;
+        let ids: Vec<&str> = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec![task_id.as_str()], "{tasks}");
+        // The thread stays not-live because of it.
+        let (_, thread) = get(&app, &format!("/v1/threads/{thread_id}")).await;
+        assert_eq!(thread["active_task_id"], task_id, "{thread}");
+
+        // On the thread's events with no task id, replayed and live.
+        let req = test::TestRequest::get()
+            .uri(&format!("/v1/threads/{thread_id}/events"))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        let body = resp.into_body();
+        post(
+            &app,
+            &format!("/v1/threads/{thread_id}/messages"),
+            json!({"message": {"id": "note-2", "role": "assistant", "parts": [{"Text": "live note"}]}}),
+        )
+        .await;
+        let text = read_sse_until(body, "id: note-2", Duration::from_secs(2)).await;
+        let got = frames(&text);
+        let note1 = got
+            .iter()
+            .find(|(_, id, _)| id == "note-1")
+            .expect("replayed");
+        assert_eq!(note1.0, "message");
+        assert!(note1.2["task_id"].is_null(), "{}", note1.2);
+        assert_eq!(note1.2["thread_id"], thread_id);
+        let note2 = got.iter().find(|(_, id, _)| id == "note-2").expect("live");
+        assert!(note2.2["task_id"].is_null(), "{}", note2.2);
+
+        let (status, missing) = post(
+            &app,
+            "/v1/threads/no-such-thread/messages",
+            json!({"message": {"role": "user", "parts": [{"Text": "x"}]}}),
+        )
+        .await;
+        assert_eq!(status, 404, "{missing}");
+        let (status, empty) = post(
+            &app,
+            &format!("/v1/threads/{thread_id}/messages"),
+            json!({"message": {"role": "user", "parts": []}}),
+        )
+        .await;
+        assert_eq!(status, 400, "{empty}");
+    }
+
+    // ── GET /v1/tasks/{task_id} ─────────────────────────────────────────
+
+    #[actix_web::test]
+    async fn get_task_carries_the_recorded_fields() {
+        let app = app(make_orchestrator().await).await;
+        let (thread_id, task_id) = thread_and_task(&app).await;
+        let (status, task) = get(&app, &format!("/v1/tasks/{task_id}")).await;
+        assert_eq!(status, 200, "{task}");
+        assert_eq!(task["thread_id"], thread_id);
+        assert_eq!(task["status"], "running");
+        assert_eq!(task["agent_id"], "claude-code");
+        assert_eq!(task["title"], "turn 1");
+        assert_eq!(task["metadata"]["to"], "hub");
+        let (status, _) = get(&app, "/v1/tasks/no-such-task").await;
+        assert_eq!(status, 404);
     }
 
     // ── GET /v1/threads/{thread_id}/events ──────────────────────────────
@@ -683,7 +807,7 @@ mod tests {
         let message = Message::user("once".into(), None);
         let event = ThreadEvent::Message {
             thread_id: thread_id.clone(),
-            task_id: "t".into(),
+            task_id: Some("t".into()),
             message: message.clone(),
         };
         // Published between subscribe and the history read: in both.
