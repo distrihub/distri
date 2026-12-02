@@ -9,7 +9,7 @@ mod tests {
     use actix_web::{test, web, App};
     use distri_core::initialize_stores;
     use distri_core::AgentOrchestratorBuilder;
-    use distri_types::configuration::{
+    use distri_shared::configuration::{
         DbConnectionConfig, MetadataStoreConfig, ServerConfig, StoreConfig,
     };
     use serde_json::{json, Value};
@@ -38,9 +38,9 @@ mod tests {
             .await
             .expect("stores");
         stores.connection_store =
-            Some(conn_store as Arc<dyn distri_types::stores::ConnectionStore>);
+            Some(conn_store as Arc<dyn distri_shared::stores::ConnectionStore>);
         stores.connection_token_store =
-            Some(token_store as Arc<dyn distri_types::stores::ConnectionTokenStore>);
+            Some(token_store as Arc<dyn distri_shared::stores::ConnectionTokenStore>);
 
         Arc::new(
             AgentOrchestratorBuilder::default()

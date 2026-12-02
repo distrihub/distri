@@ -16,8 +16,8 @@
 //!    these to the workspace secret store under
 //!    `connection.<id>.oauth_client_id` / `_secret` (same slot as BYOK).
 
-use distri_types::auth::AuthError;
-use distri_types::connections::OAuthProviderConfig;
+use distri_shared::auth::AuthError;
+use distri_shared::connections::OAuthProviderConfig;
 use reqwest::{header::WWW_AUTHENTICATE, Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;

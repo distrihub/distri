@@ -15,12 +15,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use distri_types::configuration::DefinitionOverrides;
-use distri_types::durable::{
+use distri_shared::configuration::DefinitionOverrides;
+use distri_shared::durable::{
     Claim, PendingCallStore, PendingStep, RunInputs, RunPrincipal, RunQueue, RunState,
     SkillSnapshotState, WaitingOn, WakeNotifier,
 };
-use distri_types::{Part, ToolCall, ToolResponse};
+use distri_shared::{Part, ToolCall, ToolResponse};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::agent::ExecutorContext;
@@ -133,8 +133,8 @@ impl DurableRuntime {
             notifier,
             resume_hook,
             worker_id: format!("worker-{}", uuid::Uuid::new_v4()),
-            lease: Duration::from_secs(distri_types::durable::DEFAULT_LEASE_SECS),
-            renew_every: Duration::from_secs(distri_types::durable::LEASE_RENEW_EVERY_SECS),
+            lease: Duration::from_secs(distri_shared::durable::DEFAULT_LEASE_SECS),
+            renew_every: Duration::from_secs(distri_shared::durable::LEASE_RENEW_EVERY_SECS),
         }
     }
 
@@ -374,7 +374,7 @@ pub async fn run_inputs_from_context(
             .filter(|t| t.is_external())
             .map(|t| {
                 let def = t.get_tool_definition();
-                distri_types::ExternalTool {
+                distri_shared::ExternalTool {
                     name: def.name,
                     description: def.description,
                     parameters: def.parameters,
@@ -414,7 +414,7 @@ pub async fn run_inputs_from_context(
         reply_to: ctx
             .channel_id
             .clone()
-            .map(|channel_id| distri_types::ReplyTo {
+            .map(|channel_id| distri_shared::ReplyTo {
                 channel_id,
                 kind: ctx.channel_kind.clone().unwrap_or_default(),
             }),
@@ -461,7 +461,7 @@ pub fn context_from_inputs(
         workspace_id: p.workspace_id.clone(),
         channel_id: p.channel_id.clone(),
         channel_kind: p.channel_kind.clone(),
-        tenant_context: distri_types::TenantContext::new(p.user_id.clone(), ws_uuid),
+        tenant_context: distri_shared::TenantContext::new(p.user_id.clone(), ws_uuid),
         browser_session_id: inputs.browser_session_id.clone(),
         additional_attributes: inputs.additional_attributes.clone(),
         orchestrator: Some(orchestrator),

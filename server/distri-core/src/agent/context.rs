@@ -1,7 +1,7 @@
 use crate::agent::pricing;
 use crate::hooks_runtime::HookRegistry;
 use distri_stores::SessionStoreExt;
-use distri_types::{
+use distri_shared::{
     AgentContextSize, AgentPlan, ContextBudget, ContextSize, ContextUsage, ExecutionHistoryEntry,
     ExecutionResult, ModelSettings, Part, PlanStep, RunUsage, ScratchpadEntry, ScratchpadEntryType,
 };
@@ -38,7 +38,7 @@ pub enum ForkType {
     NewThread,
 }
 
-pub use distri_types::{AdditionalAttributes, ExecutorContextMetadata};
+pub use distri_shared::{AdditionalAttributes, ExecutorContextMetadata};
 
 #[derive(Debug, Clone, Default)]
 pub struct PromptTemplateOverride {
@@ -101,7 +101,7 @@ pub struct ExecutorContext {
     pub channel_kind: Option<String>,
     /// Tenant context for multi-tenant operations
     /// Stores can use this to filter data by tenant
-    pub tenant_context: distri_types::TenantContext,
+    pub tenant_context: distri_shared::TenantContext,
     /// Browser session ID passed in request metadata, if any
     pub browser_session_id: Option<String>,
     pub additional_attributes: Option<AdditionalAttributes>,
@@ -130,7 +130,7 @@ pub struct ExecutorContext {
     pub parent_task_id: Option<String>,
     /// For a child run: the call that started it, its title and type. Stamped
     /// on every event this context emits.
-    pub child: Option<distri_types::ChildRun>,
+    pub child: Option<distri_shared::ChildRun>,
     /// How many `invoke` hops separate this run from the root run (root = 0).
     pub depth: u32,
     /// Outer run_id when this context was spawned by a RemoteAgent.
@@ -157,11 +157,11 @@ pub struct ExecutorContext {
     pub dry_run: bool,
     /// Runtime mode determines built-in agent tool selection.
     /// Set from metadata at context creation, inherited by child contexts.
-    pub runtime_mode: distri_types::RuntimeMode,
+    pub runtime_mode: distri_shared::RuntimeMode,
     /// LRU cache for file read deduplication (returns FILE_UNCHANGED_STUB for unchanged files)
-    pub file_read_cache: Arc<RwLock<distri_types::FileReadCache>>,
+    pub file_read_cache: Arc<RwLock<distri_shared::FileReadCache>>,
     /// Tracks which tool results have been replaced with persisted previews (for prompt cache stability)
-    pub content_replacement_state: Arc<RwLock<distri_types::ContentReplacementState>>,
+    pub content_replacement_state: Arc<RwLock<distri_shared::ContentReplacementState>>,
     /// Agent span created by OtelHooks::before_execute; consumed once by StandardAgent::invoke_stream.
     ///
     /// Single-owner contract: only StandardAgent::invoke_stream calls take_otel_agent_span().
@@ -193,18 +193,18 @@ pub struct ExecutorContext {
     /// A2A extensions the request activated (`A2A-Extensions` header or
     /// `Message.extensions`; all of distri's for a 0.x caller). Inherited by
     /// sub-agents.
-    pub a2a_extensions: distri_types::a2a_extensions::ActiveExtensions,
+    pub a2a_extensions: distri_shared::a2a_extensions::ActiveExtensions,
     /// Resolved agent version (provenance). Recorded on the agent span.
     pub agent_version: Option<String>,
     /// The saved version this run is pinned to (`name@N`); `None` runs the
     /// latest. Not inherited by sub-agents (they name their own reference).
     pub agent_version_no: Option<u32>,
     /// Who sent the request that started this run. Inherited by sub-agents
-    /// and copied onto every [`distri_types::LlmCallUsage`] for attribution.
-    pub caller: Option<distri_types::RequestCaller>,
+    /// and copied onto every [`distri_shared::LlmCallUsage`] for attribution.
+    pub caller: Option<distri_shared::RequestCaller>,
     /// Inbound distributed-trace context. When present (top-level runs only),
     /// the agent's root span and all descendants inherit this trace_id.
-    pub trace_context: Option<distri_types::TraceContext>,
+    pub trace_context: Option<distri_shared::TraceContext>,
     /// Explicit display name for the agent (root) span. When Some and non-empty,
     /// it overrides the default `execute {agent}` span name. Child contexts may
     /// inherit the parent's value or default to None.
@@ -246,7 +246,7 @@ impl Default for ExecutorContext {
     fn default() -> Self {
         let user_id = uuid::Uuid::new_v4().to_string();
         let workspace_id = None;
-        let tenant_context = distri_types::TenantContext::new(user_id.clone(), workspace_id);
+        let tenant_context = distri_shared::TenantContext::new(user_id.clone(), workspace_id);
 
         Self {
             thread_id: uuid::Uuid::new_v4().to_string(),
@@ -287,10 +287,10 @@ impl Default for ExecutorContext {
             hook_registry: Arc::new(RwLock::new(None)),
             default_model_settings: None,
             dry_run: false,
-            runtime_mode: distri_types::RuntimeMode::default(),
-            file_read_cache: Arc::new(RwLock::new(distri_types::FileReadCache::new(200))),
+            runtime_mode: distri_shared::RuntimeMode::default(),
+            file_read_cache: Arc::new(RwLock::new(distri_shared::FileReadCache::new(200))),
             content_replacement_state: Arc::new(RwLock::new(
-                distri_types::ContentReplacementState::default(),
+                distri_shared::ContentReplacementState::default(),
             )),
             otel_agent_span: Arc::new(StdMutex::new(None)),
             skill_tracker: Arc::new(RwLock::new(
@@ -1471,9 +1471,9 @@ impl ExecutorContext {
     ) -> Option<&'static str> {
         let cache = self.file_read_cache.read().await;
         match cache.check(path, offset, limit, mtime_ns) {
-            distri_types::CacheCheck::Unchanged => {
+            distri_shared::CacheCheck::Unchanged => {
                 tracing::debug!("File read cache hit (unchanged): {}", path);
-                Some(distri_types::FILE_UNCHANGED_STUB)
+                Some(distri_shared::FILE_UNCHANGED_STUB)
             }
             _ => None,
         }
@@ -1612,7 +1612,7 @@ impl ExecutorContext {
                 let tokens_after = manager.estimate_scratchpad_tokens(&trimmed);
                 let entries_affected = entries.len() - trimmed.len();
                 result = crate::agent::context_size_manager::CompactionResult {
-                    tier: Some(distri_types::events::CompactionTier::Trim),
+                    tier: Some(distri_shared::events::CompactionTier::Trim),
                     tokens_before: result.tokens_before,
                     tokens_after,
                     entries_affected,
@@ -1642,7 +1642,7 @@ impl ExecutorContext {
             // executor is wired (e.g. the manual `/compact` HTTP path).
             let mut summary_text: Option<String> = None;
             let mut final_entries = result.entries.clone();
-            if matches!(tier, distri_types::events::CompactionTier::Summarize) {
+            if matches!(tier, distri_shared::events::CompactionTier::Summarize) {
                 let executor_guard = self.summary_executor.read().await;
                 if let Some(executor) = executor_guard.clone() {
                     drop(executor_guard);
@@ -1652,7 +1652,7 @@ impl ExecutorContext {
                     // trimmed tail.
                     let kept_ids: std::collections::HashSet<i64> =
                         result.entries.iter().map(|e| e.timestamp).collect();
-                    let dropped: Vec<distri_types::ScratchpadEntry> = entries
+                    let dropped: Vec<distri_shared::ScratchpadEntry> = entries
                         .iter()
                         .filter(|e| !kept_ids.contains(&e.timestamp))
                         .cloned()
@@ -1670,12 +1670,12 @@ impl ExecutorContext {
                             // Prepend the summary as a Summary scratchpad entry
                             // so build_native_history_messages renders the
                             // `[Context summary — N earlier entries compacted]` line.
-                            let summary_entry = distri_types::ScratchpadEntry {
+                            let summary_entry = distri_shared::ScratchpadEntry {
                                 timestamp: dropped
                                     .first()
                                     .map(|e| e.timestamp)
                                     .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
-                                entry_type: distri_types::ScratchpadEntryType::Summary(
+                                entry_type: distri_shared::ScratchpadEntryType::Summary(
                                     summary.clone(),
                                 ),
                                 task_id: self.task_id.clone(),
@@ -1740,7 +1740,7 @@ impl ExecutorContext {
             let duration_ms = start.elapsed().as_millis() as u64;
 
             // A summarised or reset context is queued for the agent's memory reflection.
-            if !matches!(tier, distri_types::events::CompactionTier::Trim) {
+            if !matches!(tier, distri_shared::events::CompactionTier::Trim) {
                 crate::agent::agent_memory::reflect::queue_on_compaction(
                     self,
                     tier,
@@ -1816,7 +1816,7 @@ impl ExecutorContext {
     /// Called after Tier 2 LLM summarization produces a summary text.
     pub async fn store_compaction_summary(
         &self,
-        summary: distri_types::CompactionSummary,
+        summary: distri_shared::CompactionSummary,
     ) -> Result<(), AgentError> {
         let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
             "Orchestrator not initialized".to_string(),
@@ -1851,10 +1851,10 @@ impl ExecutorContext {
         let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
             "Orchestrator not initialized".to_string(),
         ))?;
-        let entry = distri_types::ScratchpadEntry {
+        let entry = distri_shared::ScratchpadEntry {
             timestamp: at,
-            entry_type: distri_types::ScratchpadEntryType::SkillContext(
-                distri_types::SkillContextEntry {
+            entry_type: distri_shared::ScratchpadEntryType::SkillContext(
+                distri_shared::SkillContextEntry {
                     skill_id: skill_id.into(),
                     content: content.into(),
                     reinjected_at: at,
@@ -1939,8 +1939,8 @@ impl ExecutorContext {
             };
 
             match skill.context {
-                distri_types::stores::ContextExecutionType::Inline => {
-                    let template_data = distri_types::prompt::TemplateData {
+                distri_shared::stores::ContextExecutionType::Inline => {
+                    let template_data = distri_shared::prompt::TemplateData {
                         runtime_mode: self.runtime_mode.as_template_name(),
                         ..Default::default()
                     };
@@ -1979,7 +1979,7 @@ impl ExecutorContext {
                     tracing::info!(skill_id = %skill_id, "preload_skills: injected inline skill at startup");
                     injected.push(skill_id.clone());
                 }
-                distri_types::stores::ContextExecutionType::Fork => {
+                distri_shared::stores::ContextExecutionType::Fork => {
                     // Metadata-driven fork-as-subtask: a fork-type skill named in
                     // `load_skills` spawns an isolated child task up-front (no
                     // `load_skill` round-trip) and folds the child's *gist* back
@@ -2035,16 +2035,16 @@ impl ExecutorContext {
     /// Store a CompactionSummary as a scratchpad entry
     pub async fn store_summary_entry(
         &self,
-        summary: &distri_types::CompactionSummary,
+        summary: &distri_shared::CompactionSummary,
     ) -> Result<(), AgentError> {
         let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
             "Orchestrator not initialized".to_string(),
         ))?;
         let scratchpad_store = orchestrator.stores.scratchpad_store.clone();
 
-        let entry = distri_types::ScratchpadEntry {
+        let entry = distri_shared::ScratchpadEntry {
             timestamp: chrono::Utc::now().timestamp_millis(),
-            entry_type: distri_types::ScratchpadEntryType::Summary(summary.clone()),
+            entry_type: distri_shared::ScratchpadEntryType::Summary(summary.clone()),
             task_id: self.task_id.clone(),
             parent_task_id: self.parent_task_id.clone(),
             entry_kind: Some("summary".to_string()),
@@ -2057,7 +2057,7 @@ impl ExecutorContext {
     /// Get raw scratchpad entries for the current task
     pub async fn get_scratchpad_entries(
         &self,
-    ) -> Result<Vec<distri_types::ScratchpadEntry>, AgentError> {
+    ) -> Result<Vec<distri_shared::ScratchpadEntry>, AgentError> {
         let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
             "Orchestrator not initialized".to_string(),
         ))?;
@@ -2076,7 +2076,7 @@ impl ExecutorContext {
 
     pub fn get_session_store(
         &self,
-    ) -> Result<&Arc<dyn distri_types::stores::SessionStore>, AgentError> {
+    ) -> Result<&Arc<dyn distri_shared::stores::SessionStore>, AgentError> {
         self.stores
             .as_ref()
             .and_then(|s| Some(&s.session_store))

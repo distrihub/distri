@@ -28,7 +28,7 @@
 
 use crate::types::{StepMark, WorkflowDefinition};
 use chrono::{DateTime, Utc};
-use distri_types::TaskStatus;
+use distri_shared::TaskStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -113,7 +113,7 @@ pub struct PauseInfo {
     pub deadline: Option<DateTime<Utc>>,
     /// Who the step was handed to (`attach`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attached: Option<distri_types::workflow_ops::AttachTarget>,
+    pub attached: Option<distri_shared::workflow_ops::AttachTarget>,
     /// The attached agent's task and thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug_task_id: Option<String>,
@@ -232,7 +232,7 @@ pub struct WorkflowStepState {
     pub items: Option<Vec<crate::types::ForEachItem>>,
     /// What a `code` step's script asked of the run (`@distri/runtime`), in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub script_calls: Vec<distri_types::script_sdk::ScriptCallRecord>,
+    pub script_calls: Vec<distri_shared::script_sdk::ScriptCallRecord>,
 }
 
 impl WorkflowStepState {

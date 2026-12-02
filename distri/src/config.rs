@@ -4,7 +4,7 @@
 //! The actual implementation is in `distri-types` to allow reuse across packages.
 
 // Re-export from distri-types
-pub use distri_types::DistriConfig;
+pub use distri_shared::DistriConfig;
 
 /// Trait for building HTTP clients from DistriClientConfig.
 /// This trait is defined in distri-client because it depends on reqwest.

@@ -28,7 +28,7 @@
 //!
 //! ## Output
 //!
-//! [`InvocationResult::Scalar`](distri_types::invocation::InvocationResult)
+//! [`InvocationResult::Scalar`](distri_shared::invocation::InvocationResult)
 //! — single dispatch, single result. Returned as one `Part::Data`.
 
 use std::sync::Arc;
@@ -41,11 +41,11 @@ use serde_json::Value;
 use crate::agent::ExecutorContext;
 use crate::tools::ExecutorContextTool;
 use crate::AgentError;
-use distri_types::invocation::{
+use distri_shared::invocation::{
     AgentRef, ContextScope, ExecutorHint, Invocation, Join, Target, ToolPolicy,
 };
-use distri_types::{ChildRun, Message};
-use distri_types::{Part, RuntimeMode, Tool, ToolCall, ToolContext};
+use distri_shared::{ChildRun, Message};
+use distri_shared::{Part, RuntimeMode, Tool, ToolCall, ToolContext};
 
 // ── LLM-facing input ──────────────────────────────────────────────────────
 //
@@ -194,7 +194,7 @@ pub const ALWAYS_AVAILABLE_BUILTINS: &[&str] = &[
     "distri_server_runner",
     // Ad-hoc agent base: invoke_agent with AgentRef::AdHoc resolves here
     // and applies overrides at dispatch time.
-    distri_types::invocation::ADHOC_BASE_AGENT,
+    distri_shared::invocation::ADHOC_BASE_AGENT,
     "plan",
     "explore",
 ];

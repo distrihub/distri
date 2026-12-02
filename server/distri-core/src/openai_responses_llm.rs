@@ -20,7 +20,7 @@ use crate::{
     AgentError,
 };
 use distri_parsers::{StreamParseResult, ToolCallParser};
-use distri_types::{FileType, LlmDefinition, ModelProvider, ToolCallFormat};
+use distri_shared::{FileType, LlmDefinition, ModelProvider, ToolCallFormat};
 use futures::StreamExt;
 use serde_json::Value;
 use tracing::Instrument as _;
@@ -566,7 +566,7 @@ impl OpenAIResponsesLLMExecutor {
             .finish_ok(Some(responses_provider_usage(&response.usage)))
             .await;
 
-        let usage = Some(distri_types::TokenUsage {
+        let usage = Some(distri_shared::TokenUsage {
             input_tokens,
             output_tokens,
             total_tokens: response.usage.total_tokens,
@@ -1101,7 +1101,7 @@ impl OpenAIResponsesLLMExecutor {
 /// Get the secret store from the executor context
 fn get_secret_store(
     context: &Arc<ExecutorContext>,
-) -> Option<Arc<dyn distri_types::stores::SecretStore>> {
+) -> Option<Arc<dyn distri_shared::stores::SecretStore>> {
     if let Some(ref stores) = context.stores {
         return stores.secret_store.clone();
     }

@@ -1,10 +1,10 @@
-use distri_types::{parse_agent_markdown_content, AgentError};
+use distri_shared::{parse_agent_markdown_content, AgentError};
 use std::path::Path;
 use tokio::fs;
 
 pub async fn load_agents_from_dir<P: AsRef<Path>>(
     dir: P,
-) -> Result<Vec<distri_types::StandardDefinition>, AgentError> {
+) -> Result<Vec<distri_shared::StandardDefinition>, AgentError> {
     let dir_path = dir.as_ref();
 
     if !dir_path.exists() {

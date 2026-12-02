@@ -44,8 +44,8 @@ pub async fn get_debug_context_def(
 
     // Convert agent config to StandardDefinition
     let agent_def = match agent_config {
-        distri_types::configuration::AgentConfig::StandardAgent(def) => def,
-        distri_types::configuration::AgentConfig::WorkflowAgent(_) => {
+        distri_shared::configuration::AgentConfig::StandardAgent(def) => def,
+        distri_shared::configuration::AgentConfig::WorkflowAgent(_) => {
             return Err(anyhow::anyhow!(
                 "Debug mode is not supported for workflow agents"
             ));
@@ -75,7 +75,7 @@ pub async fn generate_agent_response(
 
     let (context, mut agent_def) = get_debug_context_def(executor, agent_name, verbose).await?;
     if raw {
-        agent_def.tool_format = distri_types::ToolCallFormat::None;
+        agent_def.tool_format = distri_shared::ToolCallFormat::None;
     }
     let planner = UnifiedPlanner::new(
         agent_def.clone(),
@@ -92,7 +92,7 @@ pub async fn generate_agent_response(
         .map_err(|e| anyhow::anyhow!("Failed to generate planning prompt: {}", e))?;
 
     // Create plan config for LLM streaming
-    let mut plan_config = distri_types::PlanConfig::default();
+    let mut plan_config = distri_shared::PlanConfig::default();
     plan_config.model_settings = agent_def.model_settings().cloned();
 
     // Use the planner's streaming method to get LLM response

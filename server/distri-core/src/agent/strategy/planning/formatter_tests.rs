@@ -1,6 +1,6 @@
 use super::*;
 use crate::types::{AgentStrategy, Message};
-use distri_types::{
+use distri_shared::{
     Action, ExecutionHistoryEntry, ExecutionStatus, ModelProvider, ModelSettings, PlanStep,
     ScratchpadEntry, ScratchpadEntryType, ToolCall, ToolResponse,
 };
@@ -15,7 +15,7 @@ fn base_agent_definition(
         instructions: "Be helpful".to_string(),
         model_settings: Some(ModelSettings {
             model: "test-model".to_string(),
-            inner: distri_types::ModelSettingsInner {
+            inner: distri_shared::ModelSettingsInner {
                 provider,
                 ..Default::default()
             },
@@ -199,7 +199,7 @@ fn sample_image_tool_result_entry(
     timestamp: i64,
     image_marker: &str,
 ) -> ScratchpadEntry {
-    use distri_types::{FileType, ToolResponse};
+    use distri_shared::{FileType, ToolResponse};
     let tool_result = ToolResponse {
         tool_call_id: format!("tc-{}", step_id),
         tool_name: "db_get".to_string(),
@@ -250,7 +250,7 @@ fn sample_image_tool_result_entry(
 /// not the prompt builder's.
 #[test]
 fn native_history_preserves_inline_images_for_every_entry() {
-    use distri_types::FileType;
+    use distri_shared::FileType;
     let entries = vec![
         sample_image_tool_result_entry("step-old", 1, "OLD-IMAGE-BYTES"),
         sample_image_tool_result_entry("step-latest", 2, "LATEST-IMAGE-BYTES"),
@@ -296,7 +296,7 @@ fn native_history_preserves_inline_images_for_every_entry() {
 /// image must be preserved.
 #[test]
 fn single_execution_entry_keeps_inline_image() {
-    use distri_types::FileType;
+    use distri_shared::FileType;
     let entries = vec![sample_image_tool_result_entry("only", 1, "ONLY-BYTES")];
     let messages = MessageFormatter::build_native_history_messages(&entries);
     let tool_msg = messages
@@ -400,7 +400,7 @@ async fn non_openai_prefers_system_and_user_only() {
 #[test]
 fn collect_tool_prompts_skips_deferred() {
     let defs = vec![
-        distri_types::ToolDefinition {
+        distri_shared::ToolDefinition {
             name: "Bash".into(),
             description: "Run shell".into(),
             parameters: json!({}),
@@ -408,7 +408,7 @@ fn collect_tool_prompts_skips_deferred() {
             examples: None,
             output_schema: None,
         },
-        distri_types::ToolDefinition {
+        distri_shared::ToolDefinition {
             name: "browser__open".into(),
             description: "Scrape web".into(),
             parameters: json!({}),
@@ -416,7 +416,7 @@ fn collect_tool_prompts_skips_deferred() {
             examples: None,
             output_schema: None,
         },
-        distri_types::ToolDefinition {
+        distri_shared::ToolDefinition {
             name: "final".into(),
             description: "Final answer".into(),
             parameters: json!({}),
@@ -451,7 +451,7 @@ fn collect_tool_prompts_skips_deferred() {
 #[test]
 fn tool_prompts_render_in_handlebars_template() {
     let defs = vec![
-        distri_types::ToolDefinition {
+        distri_shared::ToolDefinition {
             name: "Glob".into(),
             description: "Find files".into(),
             parameters: json!({}),
@@ -459,7 +459,7 @@ fn tool_prompts_render_in_handlebars_template() {
             examples: None,
             output_schema: None,
         },
-        distri_types::ToolDefinition {
+        distri_shared::ToolDefinition {
             name: "Grep".into(),
             description: "Search".into(),
             parameters: json!({}),
@@ -490,8 +490,8 @@ fn tool_prompts_render_in_handlebars_template() {
 #[tokio::test]
 async fn lazy_partial_resolution_from_db() {
     use crate::AgentOrchestratorBuilder;
-    use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
-    use distri_types::stores::NewPromptTemplate;
+    use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+    use distri_shared::stores::NewPromptTemplate;
 
     // 1. Create orchestrator with in-memory SQLite
     let db_name = uuid::Uuid::new_v4();
@@ -583,8 +583,8 @@ async fn lazy_partial_resolution_from_db() {
 #[tokio::test]
 async fn edited_db_partial_is_picked_up_on_next_render() {
     use crate::AgentOrchestratorBuilder;
-    use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
-    use distri_types::stores::{NewPromptTemplate, UpdatePromptTemplate};
+    use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+    use distri_shared::stores::{NewPromptTemplate, UpdatePromptTemplate};
 
     let db_url = format!("file:{}?mode=memory&cache=shared", uuid::Uuid::new_v4());
     let store_config = StoreConfig {
@@ -652,7 +652,7 @@ async fn edited_db_partial_is_picked_up_on_next_render() {
 #[tokio::test]
 async fn lazy_partial_skips_already_registered_builtins() {
     use crate::AgentOrchestratorBuilder;
-    use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+    use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
 
     let db_name = uuid::Uuid::new_v4();
     let db_url = format!("file:{}?mode=memory&cache=shared", db_name);
@@ -701,7 +701,7 @@ async fn lazy_partial_skips_already_registered_builtins() {
 #[tokio::test]
 async fn lazy_partial_missing_from_db_fails_in_strict_mode() {
     use crate::AgentOrchestratorBuilder;
-    use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+    use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
 
     let db_name = uuid::Uuid::new_v4();
     let db_url = format!("file:{}?mode=memory&cache=shared", db_name);
@@ -743,7 +743,7 @@ async fn lazy_partial_missing_from_db_fails_in_strict_mode() {
 fn task_entry(task_id: &str, parent_task_id: Option<&str>, ts: i64) -> ScratchpadEntry {
     ScratchpadEntry {
         timestamp: ts,
-        entry_type: ScratchpadEntryType::Task(vec![distri_types::Part::Text(format!(
+        entry_type: ScratchpadEntryType::Task(vec![distri_shared::Part::Text(format!(
             "task {task_id} entry {ts}"
         ))]),
         task_id: task_id.to_string(),

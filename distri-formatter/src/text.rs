@@ -4,7 +4,7 @@
 //! with no ANSI codes, no spinners, no terminal manipulation, no image rendering.
 
 use chrono::Local;
-use distri_types::{AgentEvent, AgentEventType, ToolResponse};
+use distri_shared::{AgentEvent, AgentEventType, ToolResponse};
 
 use crate::state::{
     ChatState, MessageState, StepState, ToolCallState, ToolCallStatus, format_tool_call,
@@ -274,8 +274,8 @@ impl Formatter for TextFormatter {
             .parts
             .iter()
             .filter_map(|p| match p {
-                distri_types::Part::Text(t) => Some(t.as_str()),
-                distri_types::Part::Data(_) => {
+                distri_shared::Part::Text(t) => Some(t.as_str()),
+                distri_shared::Part::Data(_) => {
                     Some("") // skip data parts in plain text
                 }
                 _ => None,
@@ -322,7 +322,7 @@ impl Formatter for TextFormatter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::{AgentEvent, AgentEventType, MessageRole};
+    use distri_shared::{AgentEvent, AgentEventType, MessageRole};
 
     fn make_event(event: AgentEventType) -> AgentEvent {
         AgentEvent {

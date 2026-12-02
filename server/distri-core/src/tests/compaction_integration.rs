@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{
+use distri_shared::{
     ExecutionHistoryEntry, ExecutionResult, ExecutionStatus, Part, ScratchpadEntry,
     ScratchpadEntryType, SkillContextEntry,
 };
@@ -157,7 +157,7 @@ async fn skill_content_survives_tier3_emergency_reset() {
     assert!(
         matches!(
             result.tier,
-            Some(distri_types::events::CompactionTier::Reset)
+            Some(distri_shared::events::CompactionTier::Reset)
         ),
         "Expected Tier 3 Reset, got {:?}",
         result.tier
@@ -472,7 +472,7 @@ struct AlwaysSummary;
 impl crate::llm::LLMExecutorTrait for AlwaysSummary {
     async fn execute(
         &self,
-        _messages: &[distri_types::Message],
+        _messages: &[distri_shared::Message],
     ) -> Result<crate::llm::LLMResponse, crate::AgentError> {
         Ok(crate::llm::LLMResponse {
             finish_reason: async_openai::types::chat::FinishReason::Stop,
@@ -485,7 +485,7 @@ impl crate::llm::LLMExecutorTrait for AlwaysSummary {
     }
     async fn execute_stream(
         &self,
-        messages: &[distri_types::Message],
+        messages: &[distri_shared::Message],
         _context: Arc<ExecutorContext>,
     ) -> Result<crate::llm::StreamResult, crate::AgentError> {
         let r = self.execute(messages).await?;
@@ -501,9 +501,9 @@ impl crate::llm::LLMExecutorTrait for AlwaysSummary {
 async fn e3_memory_and_rules_survive_every_compaction_tier() {
     use crate::agent::agent_memory::{prepare_run, set_session, workspace_key, MemorySession};
     use crate::agent::strategy::planning::UnifiedPlanner;
-    use distri_types::events::CompactionTier;
-    use distri_types::memory::{MemoryAuthor, MemoryConfig, MemoryOp, MemoryPlan, SignalKind};
-    use distri_types::{Message, MessageRole, StandardDefinition};
+    use distri_shared::events::CompactionTier;
+    use distri_shared::memory::{MemoryAuthor, MemoryConfig, MemoryOp, MemoryPlan, SignalKind};
+    use distri_shared::{Message, MessageRole, StandardDefinition};
 
     let ctx = make_test_context().await;
     let orch = ctx.orchestrator.clone().unwrap();

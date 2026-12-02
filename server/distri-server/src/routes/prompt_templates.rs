@@ -1,6 +1,6 @@
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::stores::{NewPromptTemplate, UpdatePromptTemplate};
+use distri_shared::stores::{NewPromptTemplate, UpdatePromptTemplate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -18,7 +18,7 @@ pub struct SyncPromptTemplatesRequest {
 pub struct SyncPromptTemplatesResponse {
     pub created: usize,
     pub updated: usize,
-    pub templates: Vec<distri_types::stores::PromptTemplateRecord>,
+    pub templates: Vec<distri_shared::stores::PromptTemplateRecord>,
 }
 
 pub fn configure_prompt_template_routes(cfg: &mut web::ServiceConfig) {

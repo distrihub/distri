@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use distri_types::{
+use distri_shared::{
     AgentEvent, AgentEventType, LlmCallStatus, LlmCallUsage, SpendCheck, SpendPolicy,
 };
 use serde_json::json;

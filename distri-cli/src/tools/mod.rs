@@ -8,7 +8,7 @@ use distri_cli::local_events::{LocalEvents, LocalToolEventKind, LogLevel};
 use distri_cli::local_tools;
 pub use distri_cli::local_tools::{register_all, register_approval_handler};
 use distri_cli::script_tools::{self, Discovery, EventSink, ScriptToolHost, ScriptToolsConfig};
-use distri_types::ToolDefinition;
+use distri_shared::ToolDefinition;
 
 use crate::{COLOR_BRIGHT_GREEN, COLOR_BRIGHT_MAGENTA, COLOR_BRIGHT_YELLOW, COLOR_RESET};
 

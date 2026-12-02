@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use distri_types::{Action, AgentPlan, Part, PlanStep};
+use distri_shared::{Action, AgentPlan, Part, PlanStep};
 
 use crate::{
     agent::{strategy::planning::PlanningStrategy, types::MAX_ITERATIONS, ExecutorContext},
@@ -212,7 +212,7 @@ impl PlanningStrategy for CodePlanner {
             .register_partial(
                 "todo_instructions",
                 include_str!(
-                    "../../../../../../distri-types/prompt_templates/partials/todo_instructions.hbs"
+                    "../../../../../../distri-shared/prompt_templates/partials/todo_instructions.hbs"
                 ),
             )
             .unwrap();

@@ -8,7 +8,7 @@
 //! ```
 
 use super::{StreamParseResult, ToolCallParser};
-use distri_types::{AgentError, ToolCall};
+use distri_shared::{AgentError, ToolCall};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -10,7 +10,7 @@
 //! there is no table to prune. The cost is no revocation before expiry —
 //! rotate the secret to invalidate every outstanding token at once.
 //!
-//! Wire shape is the shared [`distri_types::TokenResponse`], the same
+//! Wire shape is the shared [`distri_shared::TokenResponse`], the same
 //! contract the cloud serves and `Distri::issue_token()` already parses.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -121,14 +121,14 @@ impl TokenAuth {
     }
 
     /// Mint a fresh access + refresh pair.
-    pub fn mint_pair(&self) -> distri_types::TokenResponse {
+    pub fn mint_pair(&self) -> distri_shared::TokenResponse {
         self.mint_pair_at(Utc::now().timestamp())
     }
 
     /// Mint a pair as of `now` (unix seconds). Split out so tests can pin time.
-    pub fn mint_pair_at(&self, now: i64) -> distri_types::TokenResponse {
+    pub fn mint_pair_at(&self, now: i64) -> distri_shared::TokenResponse {
         let access_exp = now + self.access_ttl_secs;
-        distri_types::TokenResponse {
+        distri_shared::TokenResponse {
             access_token: self.mint(TokenKind::Access, now, access_exp),
             refresh_token: self.mint(TokenKind::Refresh, now, now + self.refresh_ttl_secs),
             expires_at: access_exp,
@@ -177,7 +177,7 @@ impl TokenAuth {
 
     /// Exchange a valid refresh token for a fresh pair. The deployment
     /// secret is not needed here — that is the point of a refresh token.
-    pub fn refresh(&self, refresh_token: &str) -> Result<distri_types::TokenResponse, TokenError> {
+    pub fn refresh(&self, refresh_token: &str) -> Result<distri_shared::TokenResponse, TokenError> {
         self.refresh_at(refresh_token, Utc::now().timestamp())
     }
 
@@ -186,7 +186,7 @@ impl TokenAuth {
         &self,
         refresh_token: &str,
         now: i64,
-    ) -> Result<distri_types::TokenResponse, TokenError> {
+    ) -> Result<distri_shared::TokenResponse, TokenError> {
         self.verify_at(refresh_token, TokenKind::Refresh, now)?;
         Ok(self.mint_pair_at(now))
     }

@@ -59,7 +59,7 @@ pub struct RunOptions {
     pub tags: Option<HashMap<String, String>>,
     /// Inbound distributed-trace context forwarded in
     /// `ExecutorContextMetadata.trace_context` for remote-parent propagation.
-    pub trace_context: Option<distri_types::TraceContext>,
+    pub trace_context: Option<distri_shared::TraceContext>,
 }
 
 /// Resolve the agent name for a run, defaulting to [`DEFAULT_RUN_AGENT`].

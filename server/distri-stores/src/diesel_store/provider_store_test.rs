@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use crate::diesel_store::{DieselStoreBuilder, SqliteConnectionWrapper};
-use distri_types::stores::{
+use distri_shared::stores::{
     CustomModelEntry, CustomProviderConfig, ProviderStore, SecretStore, UpsertProviderRequest,
 };
 
@@ -230,14 +230,14 @@ async fn stored_default_model_resolves_through_the_provider_store_trait() {
     // What a run sees: the trait exposes the whole settings row, so the
     // default model resolves with its endpoint and key filled in.
     let settings = provider_store.get_server_settings().await.unwrap();
-    let ms = distri_types::stores::resolve_default_model_settings(&settings, &secret_store)
+    let ms = distri_shared::stores::resolve_default_model_settings(&settings, &secret_store)
         .await
         .unwrap()
         .expect("stored default_model should resolve");
 
     assert_eq!(ms.model, "acme-1");
     match ms.inner.provider {
-        distri_types::ModelProvider::OpenAICompatible {
+        distri_shared::ModelProvider::OpenAICompatible {
             ref base_url,
             ref api_key,
             ..

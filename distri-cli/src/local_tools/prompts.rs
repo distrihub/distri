@@ -1,7 +1,7 @@
 //! Per-tool prompt instructions (injected into the system prompt via {{tool_prompts}}).
 //! Mirrors claude-code's per-tool prompt() pattern.
 
-pub use distri_types::coding_tools::{BASH_PROMPT, EDIT_PROMPT, READ_PROMPT, WRITE_PROMPT};
+pub use distri_shared::coding_tools::{BASH_PROMPT, EDIT_PROMPT, READ_PROMPT, WRITE_PROMPT};
 
 pub const GLOB_PROMPT: &str = r#"Fast file pattern matching tool that works with any codebase size.
 - Supports glob patterns like `**/*.js` or `src/**/*.ts`.

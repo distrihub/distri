@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use distri_types::dynamic_tool::DynamicToolFactory;
-use distri_types::{Part, Tool, ToolCall};
+use distri_shared::dynamic_tool::DynamicToolFactory;
+use distri_shared::{Part, Tool, ToolCall};
 use serde_json::json;
 
 use crate::agent::ExecutorContext;

@@ -2,7 +2,7 @@
 //!
 //! These handlers share the JSON contract of
 //! `distri-cloud/cloud/src/handlers/spans.rs` for the read path — `GET /spans`
-//! is OTLP-formatted JSON via the shared `distri_types::api::spans::spans_to_otlp`
+//! is OTLP-formatted JSON via the shared `distri_shared::api::spans::spans_to_otlp`
 //! so both servers emit the identical shape the `distri` client's trace viewer
 //! reads.  The wire shape is:
 //!
@@ -17,8 +17,8 @@
 
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::api::spans::{spans_to_otlp, TracesResponse};
-use distri_types::stores::SpanQuery;
+use distri_shared::api::spans::{spans_to_otlp, TracesResponse};
+use distri_shared::stores::SpanQuery;
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;

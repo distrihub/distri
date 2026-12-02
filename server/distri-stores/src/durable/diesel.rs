@@ -16,7 +16,7 @@ use diesel::prelude::*;
 use diesel::query_builder::QueryFragment;
 use diesel_async::methods::ExecuteDsl;
 use diesel_async::{AsyncConnection, AsyncConnectionCore, RunQueryDsl};
-use distri_types::durable::{
+use distri_shared::durable::{
     CallResult, Claim, ClientClaimOutcome, CompleteOutcome, NewPendingCall, ParkOutcome,
     PendingCall, PendingCallKind, PendingCallStore, PendingStatus, QueueEntry, RunInputs, RunQueue,
     RunState, WaitingOn,

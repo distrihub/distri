@@ -4,7 +4,7 @@
 //! that holds strongly-typed fields pulled from the `Part::Data(json)` payload.
 //! `ToolFields::format_plain` produces clean, LLM-friendly scratchpad text.
 
-use distri_types::{Part, ToolResponse};
+use distri_shared::{Part, ToolResponse};
 
 // ---------------------------------------------------------------------------
 // ToolFields enum
@@ -419,7 +419,7 @@ fn truncate_to_budget(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::ToolResponse;
+    use distri_shared::ToolResponse;
     use serde_json::json;
 
     fn make_data_response(tool_name: &str, data: serde_json::Value) -> ToolResponse {

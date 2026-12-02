@@ -2,8 +2,8 @@
 #[cfg(feature = "sqlite")]
 mod tests {
     use crate::diesel_store::DieselStoreBuilder;
-    use distri_types::stores::ThreadStore;
-    use distri_types::{CreateThreadRequest, Thread};
+    use distri_shared::stores::ThreadStore;
+    use distri_shared::{CreateThreadRequest, Thread};
 
     async fn test_store() -> DieselStoreBuilder<crate::diesel_store::SqliteConnectionWrapper> {
         let db_name = uuid::Uuid::new_v4();
@@ -84,7 +84,7 @@ mod tests {
             .await
             .expect("Failed to create thread");
 
-        let filter = distri_types::stores::ThreadListFilter::default();
+        let filter = distri_shared::stores::ThreadListFilter::default();
         let result = thread_store
             .list_threads(&filter, Some(10), Some(0))
             .await

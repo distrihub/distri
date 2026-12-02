@@ -18,7 +18,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use distri::ExternalToolRegistry;
-use distri_types::{AgentEvent, Part, ToolCall, ToolDefinition, ToolResponse};
+use distri_shared::{AgentEvent, Part, ToolCall, ToolDefinition, ToolResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -66,7 +66,7 @@ pub fn register_all(
 
 /// ToolDefinitions for the built-in local tools (with prompt instructions).
 pub fn tool_definitions() -> Vec<ToolDefinition> {
-    use distri_types::coding_tools;
+    use distri_shared::coding_tools;
     vec![
         ToolDefinition {
             name: coding_tools::BASH.into(),

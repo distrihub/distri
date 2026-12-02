@@ -1,8 +1,8 @@
 use actix_web::{web, HttpResponse};
-use distri_types::stores::{
+use distri_shared::stores::{
     ProviderStore, TestProviderRequest, TestProviderResponse, UpsertProviderRequest,
 };
-use distri_types::{models::Model, ModelProvider, SecretKeyDefinition};
+use distri_shared::{models::Model, ModelProvider, SecretKeyDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -186,7 +186,7 @@ async fn probe_models(base_url: &str, api_key: &str) -> Result<Vec<String>, Stri
 /// the server," which is enough to confirm the key is valid. A provider
 /// can narrow this via `accept_status`.
 async fn probe_with_config(
-    cfg: &distri_types::ProviderTestConfig,
+    cfg: &distri_shared::ProviderTestConfig,
     base_url: &str,
     api_key: &str,
 ) -> Result<(), String> {
@@ -261,7 +261,7 @@ async fn test_provider(
     // Per-provider override: providers without a `/models` endpoint (fal.ai)
     // ship a `test` block in their catalog file. When present we use it;
     // otherwise we fall back to the OpenAI-style `/models` probe.
-    let result = if let Some(cfg) = distri_types::lookup_provider_test_config(&provider_id) {
+    let result = if let Some(cfg) = distri_shared::lookup_provider_test_config(&provider_id) {
         match probe_with_config(&cfg, &endpoint.base_url, &endpoint.api_key).await {
             Ok(()) => {
                 // The override probe doesn't list models — surface the

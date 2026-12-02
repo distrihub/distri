@@ -1,6 +1,6 @@
 use crate::ArtifactWrapper;
 use anyhow::Result;
-use distri_types::{filesystem::FileSystemOps, Tool, ToolContext};
+use distri_shared::{filesystem::FileSystemOps, Tool, ToolContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -121,11 +121,11 @@ impl Tool for ListArtifactsTool {
 
     async fn execute(
         &self,
-        _tool_call: distri_types::ToolCall,
+        _tool_call: distri_shared::ToolCall,
         context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         // Use ArtifactNamespace to get thread and task paths
-        let namespace = distri_types::ArtifactNamespace::new(
+        let namespace = distri_shared::ArtifactNamespace::new(
             context.thread_id.clone(),
             Some(context.task_id.clone()),
         );
@@ -166,7 +166,7 @@ impl Tool for ListArtifactsTool {
             "✅ ListArtifactsTool: Found {} artifacts",
             all_artifacts.len()
         );
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             all_artifacts,
         )?)])
     }
@@ -219,13 +219,13 @@ impl Tool for ReadArtifactTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: ReadArtifactParams = serde_json::from_value(tool_call.input)?;
 
         // Use ArtifactNamespace to get thread and task paths
-        let namespace = distri_types::ArtifactNamespace::new(
+        let namespace = distri_shared::ArtifactNamespace::new(
             context.thread_id.clone(),
             Some(context.task_id.clone()),
         );
@@ -256,7 +256,7 @@ impl Tool for ReadArtifactTool {
                 {
                     Ok(result) => {
                         tracing::info!("✅ ReadArtifactTool: Found artifact at path: {}", path);
-                        return Ok(vec![distri_types::Part::Data(serde_json::to_value(
+                        return Ok(vec![distri_shared::Part::Data(serde_json::to_value(
                             result,
                         )?)]);
                     }
@@ -315,15 +315,15 @@ impl Tool for SearchArtifactsTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: SearchArtifactsParams = serde_json::from_value(tool_call.input)?;
         let base_path = ArtifactBasePath::from_context(&context)
             .ok_or(anyhow::anyhow!("artifact_base_path is empty in metadata"))?;
         let wrapper = ArtifactWrapper::new(self.filesystem.clone(), base_path).await?;
         let result = wrapper.search_artifacts(&params.pattern).await?;
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             result,
         )?)])
     }
@@ -366,15 +366,15 @@ impl Tool for DeleteArtifactTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: DeleteArtifactParams = serde_json::from_value(tool_call.input)?;
         let base_path = ArtifactBasePath::from_context(&context)
             .ok_or(anyhow::anyhow!("artifact_base_path is empty in metadata"))?;
         let wrapper = ArtifactWrapper::new(self.filesystem.clone(), base_path).await?;
         wrapper.cleanup_task_folder().await?;
-        Ok(vec![distri_types::Part::Data(
+        Ok(vec![distri_shared::Part::Data(
             serde_json::json!({"success": true, "filename": params.filename}),
         )])
     }

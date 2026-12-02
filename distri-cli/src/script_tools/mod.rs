@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use distri::ExternalToolRegistry;
-use distri_types::script_tool::ToolExport;
-use distri_types::{AgentEvent, Part, ToolCall, ToolDefinition, ToolResponse};
+use distri_shared::script_tool::ToolExport;
+use distri_shared::{AgentEvent, Part, ToolCall, ToolDefinition, ToolResponse};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 

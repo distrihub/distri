@@ -3,7 +3,7 @@ use crate::tools::ExecutorContextTool;
 use crate::types::ToolCall;
 use crate::AgentError;
 use base64::{engine::general_purpose, Engine as _};
-use distri_types::{FileMetadata, Part, Tool, ToolContext};
+use distri_shared::{FileMetadata, Part, Tool, ToolContext};
 use serde_json::{json, Value};
 use std::sync::Arc;
 

@@ -1738,7 +1738,7 @@ dependencies = [
  "dashmap 6.1.0",
  "distri-a2a",
  "distri-formatter",
- "distri-types",
+ "distri-shared",
  "distri-workflow",
  "flate2",
  "futures-util",
@@ -1778,7 +1778,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
- "distri-types",
+ "distri-shared",
  "hmac",
  "oauth2",
  "open",
@@ -1814,7 +1814,7 @@ dependencies = [
  "distri",
  "distri-a2a",
  "distri-formatter",
- "distri-types",
+ "distri-shared",
  "dotenv",
  "flate2",
  "fuzzy-matcher",
@@ -1869,8 +1869,8 @@ dependencies = [
  "distri-filesystem",
  "distri-formatter",
  "distri-parsers",
+ "distri-shared",
  "distri-stores",
- "distri-types",
  "distri-workflow",
  "dotenv",
  "futures",
@@ -1919,7 +1919,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
- "distri-types",
+ "distri-shared",
  "futures",
  "glob",
  "grep",
@@ -1942,7 +1942,7 @@ version = "0.5.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
- "distri-types",
+ "distri-shared",
  "serde",
  "serde_json",
  "tracing",
@@ -1956,7 +1956,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "crossbeam-channel",
- "distri-types",
+ "distri-shared",
  "futures",
  "handlebars",
  "jsonschema 0.45.0",
@@ -1999,7 +1999,7 @@ dependencies = [
  "distri-auth",
  "distri-core",
  "distri-filesystem",
- "distri-types",
+ "distri-shared",
  "distri-workflow",
  "dotenv",
  "env_logger",
@@ -2038,7 +2038,7 @@ dependencies = [
  "distri-core",
  "distri-filesystem",
  "distri-server",
- "distri-types",
+ "distri-shared",
  "dotenv",
  "openssl",
  "opentelemetry 0.28.0",
@@ -2056,36 +2056,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "distri-stores"
-version = "0.5.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "dashmap 5.5.3",
- "diesel",
- "diesel-async",
- "diesel_migrations",
- "dirs 6.0.0",
- "distri-auth",
- "distri-filesystem",
- "distri-types",
- "futures",
- "handlebars",
- "libsqlite3-sys",
- "pq-sys",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "distri-types"
+name = "distri-shared"
 version = "0.5.0"
 dependencies = [
  "actix-web",
@@ -2123,13 +2094,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "distri-stores"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dashmap 5.5.3",
+ "diesel",
+ "diesel-async",
+ "diesel_migrations",
+ "dirs 6.0.0",
+ "distri-auth",
+ "distri-filesystem",
+ "distri-shared",
+ "futures",
+ "handlebars",
+ "libsqlite3-sys",
+ "pq-sys",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "distri-workflow"
 version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "distri-types",
+ "distri-shared",
  "jsonschema 0.28.3",
  "serde",
  "serde_json",
@@ -3676,7 +3676,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "base64 0.22.1",
- "distri-types",
+ "distri-shared",
  "futures",
  "futures-util",
  "reqwest 0.13.2",

@@ -11,7 +11,7 @@ use distri_core::agent::AgentOrchestrator;
 use utoipa::OpenApi;
 use utoipa_scalar::Servable;
 
-use distri_types::configuration::ServerConfig;
+use distri_shared::configuration::ServerConfig;
 use serde_json::json;
 use std::sync::Arc;
 

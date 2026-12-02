@@ -7,9 +7,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use distri_types::configuration::DefinitionOverrides;
-use distri_types::durable::{Claim, ParkOutcome, RunState, MAX_SEGMENT_ATTEMPTS};
-use distri_types::{AgentEvent, AgentEventType, Message, MessageRole, TaskStatus};
+use distri_shared::configuration::DefinitionOverrides;
+use distri_shared::durable::{Claim, ParkOutcome, RunState, MAX_SEGMENT_ATTEMPTS};
+use distri_shared::{AgentEvent, AgentEventType, Message, MessageRole, TaskStatus};
 use futures::StreamExt;
 
 use super::{context_from_inputs, restore_state, DurableRun, DurableRuntime, SegmentKind};
@@ -120,7 +120,7 @@ impl RunWorker {
         if let Some(orch) = self.orchestrator.upgrade() {
             for call in expired
                 .iter()
-                .filter(|c| c.kind == distri_types::PendingCallKind::WorkflowStep)
+                .filter(|c| c.kind == distri_shared::PendingCallKind::WorkflowStep)
             {
                 orch.on_workflow_pause_expired(call).await;
             }
@@ -279,7 +279,7 @@ async fn run_segment_inner(
     orch: Arc<AgentOrchestrator>,
     runtime: Arc<DurableRuntime>,
     claim: Claim,
-    mut inputs: distri_types::RunInputs,
+    mut inputs: distri_shared::RunInputs,
     stored_state: RunState,
     start: SegmentStart,
 ) -> Option<SegmentStart> {
@@ -358,7 +358,7 @@ async fn run_segment_inner(
     let ctx = {
         let mut c = (*ctx).clone();
         c.durable = Some(run.clone());
-        c.run_id = distri_types::run_id_for_attempt(&c.run_id, claim.attempt);
+        c.run_id = distri_shared::run_id_for_attempt(&c.run_id, claim.attempt);
         Arc::new(c)
     };
     if kind != SegmentKind::Fresh {
@@ -461,7 +461,7 @@ pub(crate) async fn triggering_user_message(
             .filter(|(row, _)| row.id == task_id)
             .flat_map(|(_, msgs)| msgs)
             .filter_map(|m| match m {
-                distri_types::TaskMessage::Message(m) if m.role == MessageRole::User => Some(m),
+                distri_shared::TaskMessage::Message(m) if m.role == MessageRole::User => Some(m),
                 _ => None,
             })
             .next_back();

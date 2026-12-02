@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::script_sdk::{clean_error, ScriptCall, ScriptCallError, RUN_TOKEN_PREFIX};
+use distri_shared::script_sdk::{clean_error, ScriptCall, ScriptCallError, RUN_TOKEN_PREFIX};
 use serde_json::json;
 
 /// The run token of a request: `Authorization: Bearer dsr_…`.

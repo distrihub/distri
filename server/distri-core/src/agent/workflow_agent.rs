@@ -12,7 +12,7 @@ use crate::{
     AgentError,
 };
 use async_trait::async_trait;
-use distri_types::configuration::WorkflowAgentDefinition;
+use distri_shared::configuration::WorkflowAgentDefinition;
 use distri_workflow::*;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -64,13 +64,13 @@ pub(crate) async fn create_wait_task(
     context: &Arc<ExecutorContext>,
     run_task_id: &str,
 ) -> Option<String> {
-    use distri_types::stores::CreateTaskInput;
+    use distri_shared::stores::CreateTaskInput;
     let orchestrator = context.orchestrator.as_ref()?;
     let task_store = orchestrator.stores.task_store.clone();
     let wait_task_id = uuid::Uuid::new_v4().to_string();
     let input = CreateTaskInput::local(&context.thread_id)
         .with_id(&wait_task_id)
-        .with_status(distri_types::TaskStatus::InputRequired);
+        .with_status(distri_shared::TaskStatus::InputRequired);
     if let Err(e) = task_store.create_task(input).await {
         tracing::warn!(
             error = %e,
@@ -93,7 +93,7 @@ pub(crate) async fn create_wait_task(
     Some(wait_task_id)
 }
 
-use distri_types::channel_commands::{ChannelButton, ChannelReply, ReplyButtonSpec};
+use distri_shared::channel_commands::{ChannelButton, ChannelReply, ReplyButtonSpec};
 
 /// Resolve a `StepKind::Reply` into a concrete `ChannelReply` against
 /// the workflow context. `buttons_from` resolves to an array; each
@@ -187,11 +187,11 @@ impl BaseAgent for WorkflowAgent {
             if !matches!(e, AgentError::Canceled)
                 && !matches!(
                     context.get_status().await,
-                    Some(distri_types::TaskStatus::Canceled)
+                    Some(distri_shared::TaskStatus::Canceled)
                 )
             {
                 context
-                    .update_status(distri_types::TaskStatus::Failed)
+                    .update_status(distri_shared::TaskStatus::Failed)
                     .await;
                 if let Some(store) = context
                     .orchestrator
@@ -199,11 +199,11 @@ impl BaseAgent for WorkflowAgent {
                     .and_then(|o| o.workflow_store.clone())
                 {
                     let _ = store
-                        .set_run_status(&context.task_id, &distri_types::TaskStatus::Failed)
+                        .set_run_status(&context.task_id, &distri_shared::TaskStatus::Failed)
                         .await;
                 }
                 context
-                    .emit(distri_types::AgentEventType::RunError {
+                    .emit(distri_shared::AgentEventType::RunError {
                         message: e.to_string(),
                         code: Some(crate::a2a::agent_run_error_code(e).to_string()),
                         usage: Some(context.get_total_usage().await),
@@ -217,10 +217,10 @@ impl BaseAgent for WorkflowAgent {
         let usage = context.get_total_usage().await;
         let success = !matches!(
             context.get_status().await,
-            Some(distri_types::TaskStatus::Failed)
+            Some(distri_shared::TaskStatus::Failed)
         );
         context
-            .emit(distri_types::AgentEventType::RunFinished {
+            .emit(distri_shared::AgentEventType::RunFinished {
                 success,
                 total_steps: 0,
                 failed_steps: 0,
@@ -244,11 +244,11 @@ impl BaseAgent for WorkflowAgent {
         &self.definition.description
     }
 
-    fn get_definition(&self) -> distri_types::configuration::AgentConfig {
-        distri_types::configuration::AgentConfig::WorkflowAgent(self.definition.clone())
+    fn get_definition(&self) -> distri_shared::configuration::AgentConfig {
+        distri_shared::configuration::AgentConfig::WorkflowAgent(self.definition.clone())
     }
 
-    fn get_tools(&self) -> Vec<Arc<dyn distri_types::Tool>> {
+    fn get_tools(&self) -> Vec<Arc<dyn distri_shared::Tool>> {
         vec![]
     }
 
@@ -326,7 +326,7 @@ pub(crate) fn hydrate_run(
 ) -> WorkflowRun {
     let mut run = WorkflowRun::new(state.definition);
     run.context = state.context;
-    run.status = distri_types::TaskStatus::Running;
+    run.status = distri_shared::TaskStatus::Running;
     if !run.context.is_object() {
         run.context = serde_json::json!({});
     }
@@ -363,7 +363,7 @@ pub(crate) fn hydrate_run(
             (_, Some(StepMark::Skipped)) => {
                 steps.insert(step.id.clone(), serde_json::Value::Null);
             }
-            (distri_types::TaskStatus::Completed, _) => {
+            (distri_shared::TaskStatus::Completed, _) => {
                 steps.insert(
                     step.id.clone(),
                     saved.result.clone().unwrap_or(serde_json::Value::Null),
@@ -371,7 +371,7 @@ pub(crate) fn hydrate_run(
             }
             // Skipped by a branch, `when` or the entry point: whatever the context had (a
             // preset result) stays.
-            (distri_types::TaskStatus::Canceled, _) => {}
+            (distri_shared::TaskStatus::Canceled, _) => {}
             // Not done (pending after a reset, running, paused, failed): no output.
             _ => {
                 steps.remove(&step.id);
@@ -402,7 +402,7 @@ impl WorkflowAgent {
         // Save user message to thread (like StandardAgent does)
         context.save_message(&message).await;
         context
-            .update_status(distri_types::TaskStatus::Running)
+            .update_status(distri_shared::TaskStatus::Running)
             .await;
 
         let workflow_store = context
@@ -439,7 +439,7 @@ impl WorkflowAgent {
                 .parts
                 .iter()
                 .find_map(|p| {
-                    if let distri_types::Part::Text(text) = p {
+                    if let distri_shared::Part::Text(text) = p {
                         serde_json::from_str::<WorkflowInput>(text).ok()
                     } else {
                         None
@@ -497,7 +497,7 @@ impl WorkflowAgent {
 
         if let Some(store) = workflow_store.as_ref() {
             let _ = store
-                .set_run_status(&context.task_id, &distri_types::TaskStatus::Running)
+                .set_run_status(&context.task_id, &distri_shared::TaskStatus::Running)
                 .await;
         }
 
@@ -518,7 +518,7 @@ impl WorkflowAgent {
 
         // Load the workflow's state (kept between runs) as the `state` namespace.
         if let Some(orchestrator) = context.orchestrator.as_ref() {
-            let key = distri_types::WorkflowStateKey::new(
+            let key = distri_shared::WorkflowStateKey::new(
                 context.workspace_id.as_deref(),
                 &context.agent_id,
             );
@@ -611,7 +611,7 @@ impl WorkflowAgent {
 #[cfg(test)]
 mod hydrate_tests {
     use super::*;
-    use distri_types::TaskStatus;
+    use distri_shared::TaskStatus;
 
     fn def() -> WorkflowDefinition {
         serde_json::from_value(serde_json::json!({
@@ -695,7 +695,7 @@ mod hydrate_tests {
 #[cfg(test)]
 mod reply_step_tests {
     use super::*;
-    use distri_types::channel_commands::{ChannelButton, ReplyButtonSpec};
+    use distri_shared::channel_commands::{ChannelButton, ReplyButtonSpec};
 
     #[test]
     fn resolves_static_text_and_buttons() {

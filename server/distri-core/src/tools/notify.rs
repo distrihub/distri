@@ -1,5 +1,5 @@
 //! `notify`: an agent sends a message to its owner (their Telegram / WhatsApp chat) or to a
-//! channel, through the host's [`distri_types::Notifier`]. The same delivery as the workflow
+//! channel, through the host's [`distri_shared::Notifier`]. The same delivery as the workflow
 //! `notify` step. Opt in with `builtin = ["notify"]`.
 
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::agent::ExecutorContext;
 use crate::tools::ExecutorContextTool;
 use crate::AgentError;
-use distri_types::{Part, TaskStatus, ToolCall};
+use distri_shared::{Part, TaskStatus, ToolCall};
 
 #[derive(Debug, Deserialize)]
 struct NotifyInput {
@@ -24,7 +24,7 @@ struct NotifyInput {
 pub struct NotifyTool;
 
 #[async_trait]
-impl distri_types::Tool for NotifyTool {
+impl distri_shared::Tool for NotifyTool {
     fn get_name(&self) -> String {
         "notify".to_string()
     }
@@ -53,7 +53,7 @@ impl distri_types::Tool for NotifyTool {
     async fn execute(
         &self,
         _tool_call: ToolCall,
-        _context: Arc<distri_types::ToolContext>,
+        _context: Arc<distri_shared::ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         anyhow::bail!("NotifyTool requires executor context")
     }
@@ -78,8 +78,8 @@ impl ExecutorContextTool for NotifyTool {
                 "notify is not available on this server (no notifier configured)".to_string(),
             ));
         }
-        let target = distri_types::NotifyTarget::parse(input.to.as_deref().unwrap_or("owner"));
-        let reply = distri_types::channel_commands::ChannelReply {
+        let target = distri_shared::NotifyTarget::parse(input.to.as_deref().unwrap_or("owner"));
+        let reply = distri_shared::channel_commands::ChannelReply {
             text: input.text,
             buttons: vec![],
         };

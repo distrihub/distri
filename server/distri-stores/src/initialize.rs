@@ -10,9 +10,9 @@ use crate::diesel_store::PgStoreBuilder;
 #[cfg(feature = "sqlite")]
 use crate::diesel_store::SqliteStoreBuilder;
 use anyhow::{Result, anyhow};
-use distri_types::configuration::{DbConnectionConfig, StoreType};
-pub use distri_types::stores::*;
-use distri_types::{ToolAuthStore, configuration::StoreConfig};
+use distri_shared::configuration::{DbConnectionConfig, StoreType};
+pub use distri_shared::stores::*;
+use distri_shared::{ToolAuthStore, configuration::StoreConfig};
 
 type StoreInitializerFuture = Pin<Box<dyn Future<Output = Result<Arc<dyn StoreFactory>>> + Send>>;
 

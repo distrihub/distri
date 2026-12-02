@@ -14,7 +14,7 @@
 //! with parameters as nested elements.
 
 use super::{StreamParseResult, ToolCallParser};
-use distri_types::{AgentError, ToolCall};
+use distri_shared::{AgentError, ToolCall};
 use serde_json::{Map, Value};
 
 pub struct XmlParser {

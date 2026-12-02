@@ -1,6 +1,6 @@
 use crate::agent::token_estimator::{EstimationMethod, TokenEstimator};
-use distri_types::events::CompactionTier;
-use distri_types::{ScratchpadEntry, ScratchpadEntryType};
+use distri_shared::events::CompactionTier;
+use distri_shared::{ScratchpadEntry, ScratchpadEntryType};
 use serde::{Deserialize, Serialize};
 
 /// Configuration for context size management
@@ -463,7 +463,7 @@ impl ContextSizeManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::{ExecutionHistoryEntry, ExecutionResult, ExecutionStatus, Part};
+    use distri_shared::{ExecutionHistoryEntry, ExecutionResult, ExecutionStatus, Part};
 
     fn create_test_task_entry() -> ScratchpadEntry {
         ScratchpadEntry {
@@ -745,7 +745,7 @@ mod tests {
     fn create_skill_context_entry(timestamp: i64, task_id: &str) -> ScratchpadEntry {
         ScratchpadEntry {
             timestamp,
-            entry_type: ScratchpadEntryType::SkillContext(distri_types::SkillContextEntry {
+            entry_type: ScratchpadEntryType::SkillContext(distri_shared::SkillContextEntry {
                 skill_id: "rubric".to_string(),
                 content: "# Rubric Skill\nJSON examples and format spec...".to_string(),
                 reinjected_at: timestamp,

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use distri_types::durable::{
+use distri_shared::durable::{
     CallResult, Claim, ClientClaimOutcome, CompleteOutcome, NewPendingCall, ParkOutcome,
     PendingCall, PendingCallStore, PendingStatus, QueueEntry, RunInputs, RunQueue, RunState,
     WaitingOn, WakeNotifier,

@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use distri_types::connections::{AuthScope, Connection, ConnectionAuth, CustomField};
-use distri_types::stores::InitializedStores;
+use distri_shared::connections::{AuthScope, Connection, ConnectionAuth, CustomField};
+use distri_shared::stores::InitializedStores;
 
 /// The resolved material needed to authenticate a downstream request using a
 /// specific connection. Returned by [`ConnectionResolver::resolve`].
@@ -467,11 +467,11 @@ pub fn default_resolver() -> Arc<dyn ConnectionResolver> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::connections::{
+    use distri_shared::connections::{
         AuthScope, Connection, ConnectionAuth, ConnectionKind, ConnectionStatus, ConnectionToken,
         CustomField, NewConnection,
     };
-    use distri_types::stores::{ConnectionStore, ConnectionTokenStore};
+    use distri_shared::stores::{ConnectionStore, ConnectionTokenStore};
     use uuid::Uuid;
 
     // ── Minimal in-memory stores ──────────────────────────────────────
@@ -515,9 +515,9 @@ mod tests {
     struct MemTokenStore {
         ws_tokens: tokio::sync::RwLock<std::collections::HashMap<String, ConnectionToken>>,
         user_sessions: tokio::sync::RwLock<
-            std::collections::HashMap<(String, String), distri_types::auth::AuthSession>,
+            std::collections::HashMap<(String, String), distri_shared::auth::AuthSession>,
         >,
-        next_refreshed: tokio::sync::RwLock<Option<distri_types::auth::AuthSession>>,
+        next_refreshed: tokio::sync::RwLock<Option<distri_shared::auth::AuthSession>>,
     }
 
     impl MemTokenStore {
@@ -533,7 +533,7 @@ mod tests {
             &self,
             conn_id: &str,
             user_id: &str,
-            session: distri_types::auth::AuthSession,
+            session: distri_shared::auth::AuthSession,
         ) {
             self.user_sessions
                 .write()
@@ -541,7 +541,7 @@ mod tests {
                 .insert((conn_id.to_string(), user_id.to_string()), session);
         }
 
-        async fn set_next_refreshed(&self, session: distri_types::auth::AuthSession) {
+        async fn set_next_refreshed(&self, session: distri_shared::auth::AuthSession) {
             *self.next_refreshed.write().await = Some(session);
         }
     }
@@ -563,7 +563,7 @@ mod tests {
             &self,
             connection: &Connection,
             user_id: &str,
-        ) -> anyhow::Result<Option<distri_types::auth::AuthSession>> {
+        ) -> anyhow::Result<Option<distri_shared::auth::AuthSession>> {
             Ok(self
                 .user_sessions
                 .read()
@@ -576,7 +576,7 @@ mod tests {
             &self,
             connection: &Connection,
             user_id: &str,
-        ) -> anyhow::Result<Option<distri_types::auth::AuthSession>> {
+        ) -> anyhow::Result<Option<distri_shared::auth::AuthSession>> {
             let next = self.next_refreshed.read().await.clone();
             if let Some(s) = next.as_ref() {
                 self.user_sessions
@@ -601,16 +601,16 @@ mod tests {
     struct MemSecretStore(tokio::sync::RwLock<std::collections::HashMap<String, String>>);
 
     #[async_trait]
-    impl distri_types::stores::SecretStore for MemSecretStore {
-        async fn list(&self) -> anyhow::Result<Vec<distri_types::stores::SecretRecord>> {
+    impl distri_shared::stores::SecretStore for MemSecretStore {
+        async fn list(&self) -> anyhow::Result<Vec<distri_shared::stores::SecretRecord>> {
             Ok(vec![])
         }
         async fn get(
             &self,
             key: &str,
-        ) -> anyhow::Result<Option<distri_types::stores::SecretRecord>> {
+        ) -> anyhow::Result<Option<distri_shared::stores::SecretRecord>> {
             Ok(self.0.read().await.get(key).cloned().map(|value| {
-                distri_types::stores::SecretRecord {
+                distri_shared::stores::SecretRecord {
                     id: Uuid::new_v4().to_string(),
                     key: key.to_string(),
                     value,
@@ -621,10 +621,10 @@ mod tests {
         }
         async fn create(
             &self,
-            s: distri_types::stores::NewSecret,
-        ) -> anyhow::Result<distri_types::stores::SecretRecord> {
+            s: distri_shared::stores::NewSecret,
+        ) -> anyhow::Result<distri_shared::stores::SecretRecord> {
             self.0.write().await.insert(s.key.clone(), s.value.clone());
-            Ok(distri_types::stores::SecretRecord {
+            Ok(distri_shared::stores::SecretRecord {
                 id: Uuid::new_v4().to_string(),
                 key: s.key,
                 value: s.value,
@@ -636,7 +636,7 @@ mod tests {
             &self,
             _k: &str,
             _v: &str,
-        ) -> anyhow::Result<distri_types::stores::SecretRecord> {
+        ) -> anyhow::Result<distri_shared::stores::SecretRecord> {
             unimplemented!()
         }
         async fn delete(&self, _k: &str) -> anyhow::Result<()> {
@@ -659,9 +659,9 @@ mod tests {
         secrets: Vec<(String, String)>,
     ) -> (InitializedStores, Arc<MemTokenStore>) {
         let db_name = Uuid::new_v4();
-        let cfg = distri_types::configuration::StoreConfig {
-            metadata: distri_types::configuration::MetadataStoreConfig {
-                db_config: Some(distri_types::configuration::DbConnectionConfig {
+        let cfg = distri_shared::configuration::StoreConfig {
+            metadata: distri_shared::configuration::MetadataStoreConfig {
+                db_config: Some(distri_shared::configuration::DbConnectionConfig {
                     database_url: format!("file:{}?mode=memory&cache=shared", db_name),
                     ..Default::default()
                 }),
@@ -679,8 +679,8 @@ mod tests {
         (stores, token_store)
     }
 
-    fn make_provider_config(name: &str) -> distri_types::connections::OAuthProviderConfig {
-        distri_types::connections::OAuthProviderConfig {
+    fn make_provider_config(name: &str) -> distri_shared::connections::OAuthProviderConfig {
+        distri_shared::connections::OAuthProviderConfig {
             name: name.to_string(),
             display_name: None,
             authorization_url: format!("https://example.com/{name}/authorize"),
@@ -855,8 +855,8 @@ mod tests {
     fn user_session(
         access_token: &str,
         expires_in_secs: Option<i64>,
-    ) -> distri_types::auth::AuthSession {
-        distri_types::auth::AuthSession::new(
+    ) -> distri_shared::auth::AuthSession {
+        distri_shared::auth::AuthSession::new(
             access_token.to_string(),
             Some("Bearer".to_string()),
             expires_in_secs,

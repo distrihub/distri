@@ -11,8 +11,8 @@
 
 use std::sync::Arc;
 
-use distri_types::stores::{CreateTaskInput, TaskStore, ThreadStore};
-use distri_types::{CreateThreadRequest, MessageRole, Part, RuntimeMode, TaskStatus, ToolCall};
+use distri_shared::stores::{CreateTaskInput, TaskStore, ThreadStore};
+use distri_shared::{CreateThreadRequest, MessageRole, Part, RuntimeMode, TaskStatus, ToolCall};
 use serde_json::json;
 
 use crate::agent::types::{AgentEvent, AgentEventType};

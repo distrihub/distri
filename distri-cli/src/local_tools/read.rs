@@ -2,10 +2,10 @@ use std::path::Path;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use distri::ExternalToolRegistry;
-use distri_types::{AgentEvent, FileType, Part, ToolCall, ToolResponse};
+use distri_shared::{AgentEvent, FileType, Part, ToolCall, ToolResponse};
 use serde_json::json;
 
-use distri_types::coding_tools::ReadParams;
+use distri_shared::coding_tools::ReadParams;
 
 /// Register the `Read` tool for reading local files. Text files come back
 /// as line-numbered text in a `Part::Data`; images come back as a small
@@ -69,7 +69,7 @@ pub(super) fn register(
                 }
 
                 let text = String::from_utf8_lossy(&content);
-                let response = distri_types::coding_tools::read_text_result(
+                let response = distri_shared::coding_tools::read_text_result(
                     &params.file_path,
                     &text,
                     params.offset,

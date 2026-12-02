@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{
+use distri_shared::{
     AgentEventType, AgentPlan, CreateThreadRequest, ExecutionResult, PlanStep, StandardDefinition,
     TaskStatus,
 };
@@ -110,7 +110,7 @@ impl ExecutionStrategy for NoStepExecutor {
 
 async fn context_with_events() -> (
     Arc<ExecutorContext>,
-    tokio::sync::mpsc::Receiver<distri_types::AgentEvent>,
+    tokio::sync::mpsc::Receiver<distri_shared::AgentEvent>,
 ) {
     let orchestrator = Arc::new(
         AgentOrchestratorBuilder::default()

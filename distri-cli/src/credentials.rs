@@ -243,8 +243,8 @@ pub fn migrate_legacy_config() -> Result<()> {
     Ok(())
 }
 
-pub fn load_config_with_profile() -> distri_types::DistriConfig {
-    use distri_types::DistriConfig;
+pub fn load_config_with_profile() -> distri_shared::DistriConfig {
+    use distri_shared::DistriConfig;
     let profile_name = get_active_profile();
     let profile = load_profile(&profile_name)
         .unwrap_or_default()

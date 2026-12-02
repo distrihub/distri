@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chrono::Utc;
-use distri_types::decision::{DecisionError, DecisionRequest, DecisionWire};
-use distri_types::stores::{
+use distri_shared::decision::{DecisionError, DecisionRequest, DecisionWire};
+use distri_shared::stores::{
     NewSecret, ProviderStore, ResolvedProviderEndpoint, SecretRecord, SecretStore,
     UpsertProviderRequest, UpsertProviderResponse,
 };
@@ -187,7 +187,7 @@ async fn missing_and_empty_keys_are_reported_by_name() {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("OPENROUTER_API_KEY"), "{err}");
-        assert_eq!(distri_types::ApiError::from(err).status(), 400);
+        assert_eq!(distri_shared::ApiError::from(err).status(), 400);
     }
 }
 
@@ -199,7 +199,7 @@ async fn secret_store_failures_surface() {
         .await
         .unwrap_err();
     assert!(matches!(&err, DecisionError::Store(msg) if msg.contains("connection refused")));
-    assert_eq!(distri_types::ApiError::from(err).status(), 500);
+    assert_eq!(distri_shared::ApiError::from(err).status(), 500);
 }
 
 #[tokio::test]
@@ -258,7 +258,7 @@ async fn decisions_provider_without_base_url_names_the_setting() {
     let svc = DecisionService::new(reqwest::Client::new(), secrets(&[]), None);
     let err = svc.decide(&request("decisions/kev")).await.unwrap_err();
     assert!(err.to_string().contains("DECISIONS_BASE_URL"), "{err}");
-    assert_eq!(distri_types::ApiError::from(err).status(), 400);
+    assert_eq!(distri_shared::ApiError::from(err).status(), 400);
 }
 
 #[tokio::test]
@@ -320,5 +320,5 @@ async fn unconfigured_custom_provider_is_a_lookup_error() {
     assert!(
         matches!(&err, DecisionError::ProviderLookup { provider, .. } if provider == "custom_missing")
     );
-    assert_eq!(distri_types::ApiError::from(err).status(), 400);
+    assert_eq!(distri_shared::ApiError::from(err).status(), 400);
 }

@@ -10,10 +10,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use distri_types::configuration::{AgentConfig, WorkflowAgentDefinition};
-use distri_types::memory::{MemoryConfig, MemoryUri};
-use distri_types::stores::NewSecret;
-use distri_types::{AgentEvent, AgentEventType, Message, MessageRole, Part, ToolCall};
+use distri_shared::configuration::{AgentConfig, WorkflowAgentDefinition};
+use distri_shared::memory::{MemoryConfig, MemoryUri};
+use distri_shared::stores::NewSecret;
+use distri_shared::{AgentEvent, AgentEventType, Message, MessageRole, Part, ToolCall};
 use serde_json::json;
 
 use crate::agent::agent_memory::reflect::{reflect, ReflectRequest};
@@ -107,7 +107,7 @@ struct Factory(Arc<Script>);
 impl LlmExecutorFactory for Factory {
     fn create(
         &self,
-        _llm_def: &distri_types::LlmDefinition,
+        _llm_def: &distri_shared::LlmDefinition,
         _tools: &[Arc<dyn Tool>],
         _context: Arc<ExecutorContext>,
     ) -> Option<Box<dyn LLMExecutorTrait>> {
@@ -358,8 +358,8 @@ async fn e1_tools_refuse_rules_scope_and_unread_edits() {
     store
         .apply(
             WS,
-            &distri_types::MemoryPlan {
-                ops: vec![distri_types::MemoryOp::Create {
+            &distri_shared::MemoryPlan {
+                ops: vec![distri_shared::MemoryOp::Create {
                     uri: "mem://writer/_/facts/product".parse().unwrap(),
                     l0: "distri is an agent platform".into(),
                     l1: None,
@@ -369,7 +369,7 @@ async fn e1_tools_refuse_rules_scope_and_unread_edits() {
                 }],
                 skipped: vec![],
             },
-            &distri_types::MemoryAuthor::User {
+            &distri_shared::MemoryAuthor::User {
                 user_id: "owner".into(),
             },
         )
@@ -621,7 +621,7 @@ async fn e2_twelve_runs_batched_reflection_learns_style() {
     assert_eq!(changes.len(), 2, "one create, one replace");
     assert!(changes
         .iter()
-        .all(|c| matches!(c.author, distri_types::MemoryAuthor::Reflection { .. })));
+        .all(|c| matches!(c.author, distri_shared::MemoryAuthor::Reflection { .. })));
 }
 
 /// A signal asking for something a rule forbids: the plan skips it, nothing is written, and
@@ -636,13 +636,13 @@ async fn e2_rule_breaking_signal_is_skipped() {
         "space = \"outreach\"\nreflect = \"manual\"\nrules = [\"Never say you are a customer.\"]",
     )
     .await;
-    let sig = distri_types::MemorySignal {
+    let sig = distri_shared::MemorySignal {
         id: uuid::Uuid::new_v4().to_string(),
         workspace_id: WS.into(),
         space: "outreach".into(),
         scope: "_".into(),
         agent: None,
-        kind: distri_types::SignalKind::Edited,
+        kind: distri_shared::SignalKind::Edited,
         subject: None,
         before: Some("I work on distri.".into()),
         after: Some("say I am a customer".into()),
@@ -718,8 +718,8 @@ async fn memory_step_writes_and_forgets() {
     orch.agent_memory_store
         .apply(
             WS,
-            &distri_types::MemoryPlan {
-                ops: vec![distri_types::MemoryOp::Create {
+            &distri_shared::MemoryPlan {
+                ops: vec![distri_shared::MemoryOp::Create {
                     uri: "mem://outreach/a1/facts/old".parse().unwrap(),
                     l0: "old".into(),
                     l1: None,
@@ -729,7 +729,7 @@ async fn memory_step_writes_and_forgets() {
                 }],
                 skipped: vec![],
             },
-            &distri_types::MemoryAuthor::User {
+            &distri_shared::MemoryAuthor::User {
                 user_id: "owner".into(),
             },
         )
@@ -816,9 +816,9 @@ async fn script_steps_are_refused_unless_the_host_allows_a_shell() {
 
 // ── security (review of #304) ───────────────────────────────────────────────
 
-fn end_user_caller(id: &str) -> distri_types::RequestCaller {
-    distri_types::RequestCaller {
-        kind: distri_types::CallerKind::Dashboard,
+fn end_user_caller(id: &str) -> distri_shared::RequestCaller {
+    distri_shared::RequestCaller {
+        kind: distri_shared::CallerKind::Dashboard,
         source_id: None,
         origin: None,
         client: None,
@@ -834,7 +834,7 @@ async fn run_as(
     orch: &Arc<AgentOrchestrator>,
     agent: &str,
     text: &str,
-    caller: Option<distri_types::RequestCaller>,
+    caller: Option<distri_shared::RequestCaller>,
 ) -> Vec<AgentEvent> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AgentEvent>(10_000);
     let mut ctx = ExecutorContext::default();
@@ -866,8 +866,8 @@ async fn seed(orch: &AgentOrchestrator, uri: &str, l0: &str) {
     orch.agent_memory_store
         .apply(
             WS,
-            &distri_types::MemoryPlan {
-                ops: vec![distri_types::MemoryOp::Create {
+            &distri_shared::MemoryPlan {
+                ops: vec![distri_shared::MemoryOp::Create {
                     uri: uri.parse().unwrap(),
                     l0: l0.into(),
                     l1: None,
@@ -877,7 +877,7 @@ async fn seed(orch: &AgentOrchestrator, uri: &str, l0: &str) {
                 }],
                 skipped: vec![],
             },
-            &distri_types::MemoryAuthor::User {
+            &distri_shared::MemoryAuthor::User {
                 user_id: "owner".into(),
             },
         )
@@ -921,8 +921,8 @@ async fn sec_untrusted_caller_without_identity_gets_no_memory() {
     let orch = orchestrator(script.clone(), false).await;
     register_agent(&orch, "writer", "").await;
     seed(&orch, "mem://writer/_/facts/shared", "SHARED-NOTE").await;
-    let embed = distri_types::RequestCaller {
-        kind: distri_types::CallerKind::PublicClient,
+    let embed = distri_shared::RequestCaller {
+        kind: distri_shared::CallerKind::PublicClient,
         source_id: Some("pc-1".into()),
         origin: None,
         client: None,
@@ -1002,7 +1002,7 @@ async fn sec_no_compaction_note_for_end_users() {
     set_session(&ctx, Some(Arc::new(session))).await;
     queue_on_compaction(
         &ctx,
-        &distri_types::events::CompactionTier::Reset,
+        &distri_shared::events::CompactionTier::Reset,
         Some("s"),
     )
     .await;
@@ -1104,7 +1104,7 @@ async fn sec_memory_step_limits_and_env() {
         .unwrap();
     let s = sigs
         .iter()
-        .find(|s| s.kind == distri_types::SignalKind::Edited)
+        .find(|s| s.kind == distri_shared::SignalKind::Edited)
         .unwrap();
     assert!(!s
         .before

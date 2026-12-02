@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use distri_types::durable::{
+use distri_shared::durable::{
     CallResult, ClientClaimOutcome, CompleteOutcome, NewPendingCall, ParkOutcome, PendingCallKind,
     PendingCallStore, PendingStatus, RunInputs, RunQueue, RunState, WaitingOn,
 };
@@ -322,7 +322,7 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_conforms() {
-        use distri_types::stores::{CreateTaskInput, TaskStore};
+        use distri_shared::stores::{CreateTaskInput, TaskStore};
         let db = format!("file:{}?mode=memory&cache=shared", uuid::Uuid::new_v4());
         let builder = crate::diesel_store::SqliteStoreBuilder::sqlite(&db, 4)
             .await

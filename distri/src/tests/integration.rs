@@ -1,7 +1,7 @@
 use crate::{Distri, DistriConfig, LlmExecuteResponse, ProviderType, TtsSpeechRequest};
 use actix_web::{App, HttpResponse, HttpServer, dev::ServerHandle, web};
 use distri_a2a::{Message as A2aMessage, Part as A2aPart, SendMessageResponse, StreamResponse};
-use distri_types::{
+use distri_shared::{
     LLmContext, LlmDefinition, Message, MessageRole, ModelSettings, Part, ToolCall,
 };
 

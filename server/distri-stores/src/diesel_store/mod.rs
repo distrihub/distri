@@ -34,11 +34,11 @@ use diesel_async::pooled_connection::{AsyncDieselConnectionManager, PoolableConn
 #[cfg(feature = "sqlite")]
 use diesel_async::sync_connection_wrapper::SyncConnectionWrapper;
 use diesel_migrations::{EmbeddedMigrations, embed_migrations};
-use distri_types::auth::{AuthError, AuthSecret, AuthSession, OAuth2State, ToolAuthStore};
-use distri_types::connections::{AuthScope, Connection, ConnectionStatus, NewConnection};
-use distri_types::connections::{ConnectionAuth, ConnectionToken};
-use distri_types::stores::SessionSummary;
-use distri_types::stores::{
+use distri_shared::auth::{AuthError, AuthSecret, AuthSession, OAuth2State, ToolAuthStore};
+use distri_shared::connections::{AuthScope, Connection, ConnectionStatus, NewConnection};
+use distri_shared::connections::{ConnectionAuth, ConnectionToken};
+use distri_shared::stores::SessionSummary;
+use distri_shared::stores::{
     AgentStatsInfo, AgentStore, AgentUsageInfo, ConnectionStore, ConnectionTokenStore,
     ExternalToolCallsStore, FilterMessageType, MemoryStore, MessageFilter, MessageReadStatus,
     MessageVote, MessageVoteSummary, NewPromptTemplate, NewSecret, NewSkill, NoteStore,
@@ -47,7 +47,7 @@ use distri_types::stores::{
     ThreadListFilter, ThreadListResponse, ThreadStore, UpdatePromptTemplate, UpdateSkill,
     UpsertProviderRequest, UpsertProviderResponse, VoteMessageRequest, VoteType,
 };
-use distri_types::{
+use distri_shared::{
     AgentError, AgentEvent, AgentEventType, CreateThreadRequest, Message, ScratchpadEntry, Task,
     TaskEvent, TaskMessage, TaskStatus, Thread, ThreadSummary, ToolResponse, UpdateThreadRequest,
 };
@@ -599,7 +599,7 @@ where
         cursor: Option<String>,
         limit: Option<usize>,
     ) -> (
-        Vec<distri_types::configuration::AgentConfig>,
+        Vec<distri_shared::configuration::AgentConfig>,
         Option<String>,
     ) {
         let mut connection = match self.conn().await {
@@ -647,7 +647,7 @@ where
         (configs, next_cursor)
     }
 
-    async fn get(&self, name: &str) -> Option<distri_types::configuration::AgentConfig> {
+    async fn get(&self, name: &str) -> Option<distri_shared::configuration::AgentConfig> {
         let mut connection = self.conn().await.ok()?;
         agent_configs::table
             .find(name)
@@ -657,9 +657,9 @@ where
             .and_then(|row| serde_json::from_str(&row.config).ok())
     }
 
-    async fn register(&self, config: distri_types::configuration::AgentConfig) -> Result<()> {
-        if let distri_types::configuration::AgentConfig::StandardAgent(def) = &config {
-            distri_types::prompt::validate_template_content(&def.instructions).with_context(
+    async fn register(&self, config: distri_shared::configuration::AgentConfig) -> Result<()> {
+        if let distri_shared::configuration::AgentConfig::StandardAgent(def) = &config {
+            distri_shared::prompt::validate_template_content(&def.instructions).with_context(
                 || format!("agent '{}' has invalid handlebars instructions", def.name),
             )?;
         }
@@ -693,7 +693,7 @@ where
         Ok(())
     }
 
-    async fn update(&self, config: distri_types::configuration::AgentConfig) -> Result<()> {
+    async fn update(&self, config: distri_shared::configuration::AgentConfig) -> Result<()> {
         self.register(config).await
     }
 
@@ -1005,9 +1005,9 @@ where
         let mut connection = self.conn().await?;
 
         // Get tenant context for filtering
-        let user_id = distri_types::context::current_user_id()
+        let user_id = distri_shared::context::current_user_id()
             .ok_or_else(|| anyhow::anyhow!("User context required"))?;
-        let workspace_id = distri_types::context::current_workspace_id();
+        let workspace_id = distri_shared::context::current_workspace_id();
 
         #[derive(QueryableByName)]
         struct AgentCount {
@@ -1252,7 +1252,7 @@ where
         Ok(())
     }
 
-    async fn get_home_stats(&self) -> Result<distri_types::stores::HomeStats> {
+    async fn get_home_stats(&self) -> Result<distri_shared::stores::HomeStats> {
         let mut connection = self.conn().await?;
 
         // Count total agents
@@ -1290,10 +1290,10 @@ where
             .await
             .context("Failed to load latest threads")?;
 
-        let latest_threads: Vec<distri_types::stores::LatestThreadInfo> = latest_thread_rows
+        let latest_threads: Vec<distri_shared::stores::LatestThreadInfo> = latest_thread_rows
             .into_iter()
             .map(
-                |(id, title, aid, updated_at)| distri_types::stores::LatestThreadInfo {
+                |(id, title, aid, updated_at)| distri_shared::stores::LatestThreadInfo {
                     id,
                     title,
                     agent_id: aid.clone(),
@@ -1329,7 +1329,7 @@ where
         .await
         .optional()?;
 
-        let most_active_agent = most_active.map(|a| distri_types::stores::MostActiveAgent {
+        let most_active_agent = most_active.map(|a| distri_shared::stores::MostActiveAgent {
             id: a.agent_id,
             name: a.agent_name,
             thread_count: a.thread_count,
@@ -1387,9 +1387,9 @@ where
         .await
         .unwrap_or_default();
 
-        let recently_used_agents: Vec<distri_types::stores::RecentlyUsedAgent> = recent_agents
+        let recently_used_agents: Vec<distri_shared::stores::RecentlyUsedAgent> = recent_agents
             .into_iter()
-            .map(|r| distri_types::stores::RecentlyUsedAgent {
+            .map(|r| distri_shared::stores::RecentlyUsedAgent {
                 id: r.agent_id,
                 name: r.agent_name,
                 description: r.description,
@@ -1400,7 +1400,7 @@ where
             })
             .collect();
 
-        Ok(distri_types::stores::HomeStats {
+        Ok(distri_shared::stores::HomeStats {
             total_agents,
             total_threads,
             total_messages: total_messages.unwrap_or(0),
@@ -1423,7 +1423,7 @@ where
         message_id: &str,
     ) -> Result<MessageReadStatus> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let now = Utc::now();
 
         let mut connection = self.conn().await?;
@@ -1479,7 +1479,7 @@ where
         message_id: &str,
     ) -> Result<Option<MessageReadStatus>> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let mut connection = self.conn().await?;
 
         let row = message_reads::table
@@ -1502,7 +1502,7 @@ where
 
     async fn get_thread_read_status(&self, thread_id: &str) -> Result<Vec<MessageReadStatus>> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let mut connection = self.conn().await?;
 
         let rows = message_reads::table
@@ -1528,7 +1528,7 @@ where
 
     async fn vote_message(&self, request: VoteMessageRequest) -> Result<MessageVote> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let now = Utc::now();
 
         // Validate: downvotes require a comment
@@ -1613,7 +1613,7 @@ where
 
     async fn remove_vote(&self, thread_id: &str, message_id: &str) -> Result<()> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let mut connection = self.conn().await?;
 
         diesel::delete(
@@ -1635,7 +1635,7 @@ where
         message_id: &str,
     ) -> Result<Option<MessageVote>> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let mut connection = self.conn().await?;
 
         let row = message_votes::table
@@ -1669,7 +1669,7 @@ where
         message_id: &str,
     ) -> Result<MessageVoteSummary> {
         let user_id =
-            distri_types::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
+            distri_shared::context::current_user_id().unwrap_or_else(|| "anonymous".to_string());
         let mut connection = self.conn().await?;
 
         // Count upvotes
@@ -1780,7 +1780,7 @@ where
 
     /// Every task with the agent that runs it (typed `Invocation` target,
     /// else the thread's agent).
-    async fn run_task_rows(&self) -> Result<Vec<distri_types::RunTaskRow>> {
+    async fn run_task_rows(&self) -> Result<Vec<distri_shared::RunTaskRow>> {
         let mut connection = self.conn().await?;
         let models = tasks::table
             .order(tasks::created_at.asc())
@@ -1800,13 +1800,13 @@ where
             .into_iter()
             .map(|m| {
                 let invocation =
-                    serde_json::from_str::<distri_types::invocation::Invocation>(&m.invocation)
+                    serde_json::from_str::<distri_shared::invocation::Invocation>(&m.invocation)
                         .ok();
-                let agent_id = distri_types::runs::task_agent_id(
+                let agent_id = distri_shared::runs::task_agent_id(
                     invocation.as_ref(),
                     thread_agents.get(&m.thread_id).cloned(),
                 );
-                distri_types::RunTaskRow {
+                distri_shared::RunTaskRow {
                     task: to_task(m),
                     agent_id,
                 }
@@ -1823,7 +1823,7 @@ where
     diesel::query_builder::SqlQuery: QueryFragment<<Conn as AsyncConnectionCore>::Backend>,
     <Conn as AsyncConnectionCore>::Backend: diesel::backend::DieselReserveSpecialization,
 {
-    async fn create_task(&self, input: distri_types::stores::CreateTaskInput) -> Result<Task> {
+    async fn create_task(&self, input: distri_shared::stores::CreateTaskInput) -> Result<Task> {
         let mut connection = self.conn().await?;
         let task_id = input
             .task_id
@@ -2089,16 +2089,16 @@ where
 
     async fn list_run_tasks(
         &self,
-        query: &distri_types::RunListQuery,
-    ) -> Result<Vec<distri_types::RunTaskRow>> {
+        query: &distri_shared::RunListQuery,
+    ) -> Result<Vec<distri_shared::RunTaskRow>> {
         // The OSS store holds one user's tasks; page in memory.
         let rows = self.run_task_rows().await?;
-        Ok(distri_types::runs::page_run_rows(rows, query))
+        Ok(distri_shared::runs::page_run_rows(rows, query))
     }
 
-    async fn get_run_tasks(&self, task_id: &str) -> Result<Vec<distri_types::RunTaskRow>> {
+    async fn get_run_tasks(&self, task_id: &str) -> Result<Vec<distri_shared::RunTaskRow>> {
         let rows = self.run_task_rows().await?;
-        Ok(distri_types::runs::subtree_rows(rows, task_id))
+        Ok(distri_shared::runs::subtree_rows(rows, task_id))
     }
 
     async fn list_descendant_tasks(&self, root_task_id: &str) -> Result<Vec<Task>> {
@@ -3893,10 +3893,10 @@ where
     async fn resolve_provider_endpoint(
         &self,
         provider_id: &str,
-    ) -> Result<distri_types::stores::ResolvedProviderEndpoint> {
+    ) -> Result<distri_shared::stores::ResolvedProviderEndpoint> {
         let settings = self.load_settings().await?;
         let secret_store = DieselSecretStore::new(self.pool.clone_store_pool());
-        distri_types::stores::resolve_provider_test_endpoint(
+        distri_shared::stores::resolve_provider_test_endpoint(
             provider_id,
             &secret_store,
             &settings.custom_providers,
@@ -3994,7 +3994,7 @@ where
 
     async fn create(&self, template_data: NewPromptTemplate) -> Result<PromptTemplateRecord> {
         use crate::schema::prompt_templates::dsl::*;
-        distri_types::prompt::validate_template_content(&template_data.template).with_context(
+        distri_shared::prompt::validate_template_content(&template_data.template).with_context(
             || {
                 format!(
                     "prompt template '{}' has invalid handlebars syntax",
@@ -4037,7 +4037,7 @@ where
         update_data: UpdatePromptTemplate,
     ) -> Result<PromptTemplateRecord> {
         use crate::schema::prompt_templates::dsl::*;
-        distri_types::prompt::validate_template_content(&update_data.template).with_context(
+        distri_shared::prompt::validate_template_content(&update_data.template).with_context(
             || {
                 format!(
                     "prompt template '{}' has invalid handlebars syntax",
@@ -4257,16 +4257,16 @@ where
 {
     async fn list(
         &self,
-        filter: distri_types::stores::SkillFilter,
-    ) -> Result<distri_types::stores::SkillListResponse> {
+        filter: distri_shared::stores::SkillFilter,
+    ) -> Result<distri_shared::stores::SkillListResponse> {
         use crate::schema::skills::dsl::*;
-        use distri_types::stores::SkillScope;
+        use distri_shared::stores::SkillScope;
         let mut conn = self.conn().await?;
 
         // OSS only knows about local skills. Discover (external registries)
         // is a CLI-side concern and returns empty here.
         if matches!(filter.scope, SkillScope::Discover) {
-            return Ok(distri_types::stores::SkillListResponse {
+            return Ok(distri_shared::stores::SkillListResponse {
                 skills: vec![],
                 total: 0,
                 page: filter.page,
@@ -4306,13 +4306,13 @@ where
         let total_pages = (total + per_page - 1) / per_page;
         let offset = ((page - 1) * per_page) as usize;
 
-        let records: Vec<distri_types::stores::SkillListItem> = all_results
+        let records: Vec<distri_shared::stores::SkillListItem> = all_results
             .into_iter()
             .skip(offset)
             .take(per_page as usize)
             .map(|m| {
                 let r = to_skill_record(m);
-                distri_types::stores::SkillListItem {
+                distri_shared::stores::SkillListItem {
                     id: r.id,
                     workspace_slug: r.workspace_slug,
                     name: r.name,
@@ -4327,7 +4327,7 @@ where
             })
             .collect();
 
-        Ok(distri_types::stores::SkillListResponse {
+        Ok(distri_shared::stores::SkillListResponse {
             skills: records,
             total,
             page,
@@ -4368,7 +4368,7 @@ where
 
     async fn create(&self, skill: NewSkill) -> Result<SkillRecord> {
         use crate::schema::skills::dsl::*;
-        distri_types::prompt::validate_template_content(&skill.content)
+        distri_shared::prompt::validate_template_content(&skill.content)
             .with_context(|| format!("skill '{}' has invalid handlebars template", skill.name))?;
         let mut conn = self.conn().await?;
         let now = Utc::now().naive_utc();
@@ -4404,7 +4404,7 @@ where
     async fn update(&self, skill_id_val: &str, update: UpdateSkill) -> Result<SkillRecord> {
         use crate::schema::skills::dsl::*;
         if let Some(ref c) = update.content {
-            distri_types::prompt::validate_template_content(c).with_context(|| {
+            distri_shared::prompt::validate_template_content(c).with_context(|| {
                 format!("skill '{}' has invalid handlebars template", skill_id_val)
             })?;
         }
@@ -4531,7 +4531,7 @@ fn to_connection(model: ConnectionModel) -> anyhow::Result<Connection> {
         connected_by,
         auth_scope,
         auth,
-        kind: distri_types::connections::ConnectionKind::Default {
+        kind: distri_shared::connections::ConnectionKind::Default {
             skill_content: None,
         },
         is_system: model.is_system != 0,
@@ -4875,7 +4875,7 @@ where
 
 fn to_note_record(
     model: crate::models::NoteModel,
-) -> anyhow::Result<distri_types::api::notes::NoteRecord> {
+) -> anyhow::Result<distri_shared::api::notes::NoteRecord> {
     let tags: Vec<String> = serde_json::from_str(&model.tags).unwrap_or_default();
     let id = Uuid::parse_str(&model.id).map_err(|e| anyhow::anyhow!("invalid note id: {}", e))?;
     let workspace_id = Uuid::parse_str(&model.workspace_id)
@@ -4886,7 +4886,7 @@ fn to_note_record(
         .map(|s| Uuid::parse_str(s))
         .transpose()
         .map_err(|e| anyhow::anyhow!("invalid created_by: {}", e))?;
-    Ok(distri_types::api::notes::NoteRecord {
+    Ok(distri_shared::api::notes::NoteRecord {
         id,
         workspace_id,
         title: model.title,
@@ -4937,8 +4937,8 @@ where
 {
     async fn list(
         &self,
-        query: &distri_types::api::notes::ListNotesQuery,
-    ) -> anyhow::Result<Vec<distri_types::api::notes::NoteRecord>> {
+        query: &distri_shared::api::notes::ListNotesQuery,
+    ) -> anyhow::Result<Vec<distri_shared::api::notes::NoteRecord>> {
         use crate::schema::notes::dsl::*;
         let mut conn = self.conn().await?;
 
@@ -4953,7 +4953,7 @@ where
             .await
             .context("failed to list notes")?;
 
-        let records: Vec<distri_types::api::notes::NoteRecord> = rows
+        let records: Vec<distri_shared::api::notes::NoteRecord> = rows
             .into_iter()
             .map(to_note_record)
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -4988,7 +4988,7 @@ where
     async fn get(
         &self,
         note_id: Uuid,
-    ) -> anyhow::Result<Option<distri_types::api::notes::NoteRecord>> {
+    ) -> anyhow::Result<Option<distri_shared::api::notes::NoteRecord>> {
         use crate::schema::notes::dsl::*;
         let mut conn = self.conn().await?;
         let note_id_str = note_id.to_string();
@@ -5004,8 +5004,8 @@ where
 
     async fn create(
         &self,
-        req: distri_types::api::notes::CreateNoteRequest,
-    ) -> anyhow::Result<distri_types::api::notes::NoteRecord> {
+        req: distri_shared::api::notes::CreateNoteRequest,
+    ) -> anyhow::Result<distri_shared::api::notes::NoteRecord> {
         use crate::schema::notes::dsl::*;
         let mut conn = self.conn().await?;
         let now = Utc::now().naive_utc();
@@ -5044,8 +5044,8 @@ where
     async fn update(
         &self,
         note_id: Uuid,
-        req: distri_types::api::notes::UpdateNoteRequest,
-    ) -> anyhow::Result<Option<distri_types::api::notes::NoteRecord>> {
+        req: distri_shared::api::notes::UpdateNoteRequest,
+    ) -> anyhow::Result<Option<distri_shared::api::notes::NoteRecord>> {
         use crate::schema::notes::dsl::*;
         let mut conn = self.conn().await?;
         let note_id_str = note_id.to_string();
@@ -5108,9 +5108,9 @@ where
     async fn search(
         &self,
         query: &str,
-    ) -> anyhow::Result<Vec<distri_types::api::notes::NoteRecord>> {
+    ) -> anyhow::Result<Vec<distri_shared::api::notes::NoteRecord>> {
         // Delegate to list() with the search field set.
-        self.list(&distri_types::api::notes::ListNotesQuery {
+        self.list(&distri_shared::api::notes::ListNotesQuery {
             tag: None,
             search: Some(query.to_string()),
         })

@@ -3,7 +3,7 @@ use crate::agent::strategy::planning::scratchpad::format_scratchpad_with_task_fi
 use crate::llm::LLMExecutorTrait;
 use crate::types::Message;
 use crate::AgentError;
-use distri_types::{CompactionSummary, ScratchpadEntry, ScratchpadEntryType};
+use distri_shared::{CompactionSummary, ScratchpadEntry, ScratchpadEntryType};
 
 /// Summarization prompt template for Tier 2 compaction
 const SUMMARIZATION_PROMPT: &str = r#"Summarize this agent conversation history. Preserve:
@@ -96,7 +96,7 @@ mod tests {
     use crate::llm::LLMResponse;
     use crate::tests::mock_llm::{MockLLM, MockLLMExecutor, MockLLMScenario};
     use async_openai::types::chat::FinishReason;
-    use distri_types::{
+    use distri_shared::{
         ExecutionHistoryEntry, ExecutionResult, ExecutionStatus, Part, ScratchpadEntry,
         ScratchpadEntryType, SkillContextEntry,
     };

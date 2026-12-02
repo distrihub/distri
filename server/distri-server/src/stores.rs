@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use distri_types::api::notes::{CreateNoteRequest, ListNotesQuery, NoteRecord, UpdateNoteRequest};
-use distri_types::api::spans::{SpanRecord, TraceRecord};
-use distri_types::connections::{Connection, ConnectionStatus, ConnectionToken, NewConnection};
-use distri_types::stores::{
+use distri_shared::api::notes::{CreateNoteRequest, ListNotesQuery, NoteRecord, UpdateNoteRequest};
+use distri_shared::api::spans::{SpanRecord, TraceRecord};
+use distri_shared::connections::{Connection, ConnectionStatus, ConnectionToken, NewConnection};
+use distri_shared::stores::{
     ConnectionStore, ConnectionTokenStore, NoteStore, SpanQuery, SpanStore,
 };
 use tokio::sync::RwLock;

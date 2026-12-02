@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::debug;
 
-use distri_types::{
+use distri_shared::{
     ToolAuthStore,
     auth::{AuthError, AuthSecret, AuthSession, OAuth2State},
 };

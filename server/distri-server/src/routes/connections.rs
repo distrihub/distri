@@ -11,12 +11,12 @@
 
 use actix_web::{web, HttpRequest, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::api::connections::{
+use distri_shared::api::connections::{
     CreateConnectionRequest, CreateConnectionResponse, OAuthCallbackRequest, OAuthCallbackResponse,
     TokenResponse, UpdateConnectionRequest,
 };
 #[allow(unused_imports)]
-use distri_types::connections::{ConnectionToken, NewConnection};
+use distri_shared::connections::{ConnectionToken, NewConnection};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -47,7 +47,7 @@ pub struct ListConnectionsQuery {
 #[derive(Debug, Serialize)]
 pub struct ConnectionWithSkill {
     #[serde(flatten)]
-    pub connection: distri_types::connections::Connection,
+    pub connection: distri_shared::connections::Connection,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_content: Option<String>,
 }

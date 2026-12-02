@@ -32,7 +32,7 @@ dirs = "5.0"
 oauth2 = { version = "5", features = ["reqwest"], default-features = false }
 
 # Internal dependencies
-distri-types = { path = "../../distri-types", version = "0.5.0" }
+distri-shared = { version = "0.5.0", path = "../../distri-shared" }
 
 [dev-dependencies]
 tokio-test = "0.4"

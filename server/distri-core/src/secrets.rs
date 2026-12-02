@@ -6,7 +6,7 @@
 //! - Per-tenant secret isolation
 
 use crate::AgentError;
-use distri_types::{stores::SecretStore, ModelProvider};
+use distri_shared::{stores::SecretStore, ModelProvider};
 use std::sync::Arc;
 
 /// Result of secret resolution

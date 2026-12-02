@@ -7,7 +7,7 @@ use crate::{
     AgentError,
 };
 use distri_stores::SessionStoreExt;
-use distri_types::{AgentEventType, TodoList, TodoParams, Tool};
+use distri_shared::{AgentEventType, TodoList, TodoParams, Tool};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone)]
@@ -61,7 +61,7 @@ impl Tool for TodosTool {
         &self,
         _tool_call: ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         // This should never be called since needs_executor_context() returns true
         Err(anyhow::anyhow!(
             "TodosTool requires ExecutorContext, not ToolContext"
@@ -75,7 +75,7 @@ impl ExecutorContextTool for TodosTool {
         &self,
         tool_call: ToolCall,
         context: Arc<ExecutorContext>,
-    ) -> Result<Vec<distri_types::Part>, AgentError> {
+    ) -> Result<Vec<distri_shared::Part>, AgentError> {
         // Parse the request using Serde
         let params: TodoParams = serde_json::from_value(tool_call.input.clone())
             .map_err(|e| AgentError::ToolExecution(format!("Invalid todo parameters: {}", e)))?;
@@ -121,6 +121,6 @@ impl ExecutorContextTool for TodosTool {
             .await;
 
         // Convert response to JSON and wrap in Part::Data
-        Ok(vec![distri_types::Part::Data(Value::Null)])
+        Ok(vec![distri_shared::Part::Data(Value::Null)])
     }
 }

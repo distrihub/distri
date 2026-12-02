@@ -1,6 +1,6 @@
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::stores::{NewSkill, SkillFilter, SkillScope, UpdateSkill};
+use distri_shared::stores::{NewSkill, SkillFilter, SkillScope, UpdateSkill};
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;

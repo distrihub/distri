@@ -9,9 +9,9 @@ use std::sync::{Arc, LazyLock};
 use actix_web::{web, HttpMessage, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
 use distri_core::decision_service::DecisionService;
-use distri_types::decision::DecisionRequest;
-use distri_types::stores::ProviderStore;
-use distri_types::ApiError;
+use distri_shared::decision::DecisionRequest;
+use distri_shared::stores::ProviderStore;
+use distri_shared::ApiError;
 
 use crate::routes_catalog::Route;
 
@@ -71,7 +71,7 @@ pub async fn decide(
         orchestrator: Some(executor.get_ref().clone()),
         caller: http_request
             .extensions()
-            .get::<distri_types::RequestCaller>()
+            .get::<distri_shared::RequestCaller>()
             .cloned(),
         ..Default::default()
     };

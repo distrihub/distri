@@ -3,7 +3,7 @@
 //! actual task without a `load_skill` round-trip.
 
 use super::helpers::make_test_context;
-use distri_types::stores::{ContextExecutionType, NewSkill};
+use distri_shared::stores::{ContextExecutionType, NewSkill};
 
 /// An inline skill named in `load_skills` is rendered and injected up-front as
 /// a SkillContext scratchpad entry, and tracked for post-compaction reinjection.
@@ -46,7 +46,7 @@ async fn preload_injects_inline_skill_at_startup() {
     let has_skill_ctx = entries.iter().any(|e| {
         matches!(
             &e.entry_type,
-            distri_types::ScratchpadEntryType::SkillContext(s)
+            distri_shared::ScratchpadEntryType::SkillContext(s)
                 if s.content.contains("INLINE SKILL BODY")
         )
     });
@@ -82,7 +82,7 @@ async fn preload_forks_fork_skill_as_child_task() {
     // created. (The child's loop then fails on the missing LLM, which preload
     // swallows — we only assert the deterministic persistence side effect.)
     orchestrator
-        .register_agent_definition(distri_types::StandardDefinition {
+        .register_agent_definition(distri_shared::StandardDefinition {
             name: "default".to_string(),
             description: "preload fork test agent".to_string(),
             ..Default::default()
@@ -94,7 +94,7 @@ async fn preload_forks_fork_skill_as_child_task() {
     orchestrator
         .stores
         .thread_store
-        .create_thread(distri_types::CreateThreadRequest {
+        .create_thread(distri_shared::CreateThreadRequest {
             agent_id: "default".to_string(),
             title: Some("preload-fork".to_string()),
             thread_id: Some(ctx.thread_id.clone()),
@@ -165,7 +165,7 @@ async fn preload_forks_fork_skill_as_child_task() {
     assert!(
         !entries.iter().any(|e| matches!(
             &e.entry_type,
-            distri_types::ScratchpadEntryType::SkillContext(s) if s.content.contains("fork body")
+            distri_shared::ScratchpadEntryType::SkillContext(s) if s.content.contains("fork body")
         )),
         "fork skill body must not be injected inline into the parent"
     );

@@ -19,7 +19,7 @@
 
 use actix_web::{web, HttpResponse};
 use chrono::{Duration, Utc};
-use distri_types::api::usage::{
+use distri_shared::api::usage::{
     AppliedFilters, UsageBucket, UsageStatsQuery, UsageStatsResponse, UsageTotals,
 };
 

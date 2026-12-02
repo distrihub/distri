@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
-use distri_types::{Part, Tool, ToolCall};
+use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+use distri_shared::{Part, Tool, ToolCall};
 use serde_json::Value;
 
 use crate::{init_logging, tools::ToolContext};
@@ -65,7 +65,7 @@ async fn test_artifact_agent() {
     // Step 1: Execute parent agent - this should call test_tool
     let result = orchestrator
         .run_inline_agent(
-            distri_types::configuration::AgentConfig::StandardAgent(parent_agent.clone()),
+            distri_shared::configuration::AgentConfig::StandardAgent(parent_agent.clone()),
             "Run test tool and return me the value",
             context.clone(),
         )

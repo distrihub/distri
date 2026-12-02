@@ -18,8 +18,8 @@ use crate::servers::{mcp_apps, McpClientPool, McpToolHandle};
 use crate::tools::ExecutorContextTool;
 use crate::types::ToolCall;
 use crate::AgentError;
-use distri_types::tool::ToolContext;
-use distri_types::{Part, ResourceLink, Tool};
+use distri_shared::tool::ToolContext;
+use distri_shared::{Part, ResourceLink, Tool};
 
 #[derive(Clone)]
 pub struct McpToolAdapter {

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use distri_types::{McpClientTransport, McpServerHandle};
+use distri_shared::{McpClientTransport, McpServerHandle};
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientInfo, Implementation,
     ReadResourceRequestParams, Tool,

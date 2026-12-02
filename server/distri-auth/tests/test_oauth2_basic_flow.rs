@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 
 use distri_auth::providers::OAuth2Provider;
-use distri_types::auth::{AuthProvider, AuthType, OAuth2FlowType};
-use distri_types::connections::OAuthProviderConfig;
-use distri_types::connections::TokenAuthMethod;
+use distri_shared::auth::{AuthProvider, AuthType, OAuth2FlowType};
+use distri_shared::connections::OAuthProviderConfig;
+use distri_shared::connections::TokenAuthMethod;
 use serde_json::json;
 use wiremock::matchers::{body_string_contains, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};

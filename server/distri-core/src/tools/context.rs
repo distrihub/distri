@@ -1,4 +1,4 @@
-use distri_types::ToolContext;
+use distri_shared::ToolContext;
 
 use crate::agent::ExecutorContext;
 

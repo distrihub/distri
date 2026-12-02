@@ -25,10 +25,10 @@ use actix_web::{web, Either, HttpMessage, HttpRequest, HttpResponse};
 use actix_web_lab::sse::{self, Sse};
 use dashmap::DashMap;
 use distri_core::agent::AgentOrchestrator;
-use distri_types::events::ChildRun;
-use distri_types::invocation::{Invocation, Target, RECORD_METADATA_KEY};
-use distri_types::stores::{CreateTaskInput, ThreadListFilter};
-use distri_types::{
+use distri_shared::events::ChildRun;
+use distri_shared::invocation::{Invocation, Target, RECORD_METADATA_KEY};
+use distri_shared::stores::{CreateTaskInput, ThreadListFilter};
+use distri_shared::{
     AgentEvent, AgentEventType, CreateThreadRequest, Message, Part, Task, TaskMessage, TaskStatus,
     UpdateThreadRequest,
 };
@@ -1088,7 +1088,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert_eq!(message.role, distri_types::MessageRole::Assistant);
+        assert_eq!(message.role, distri_shared::MessageRole::Assistant);
         assert!(!message.id.is_empty());
         assert_eq!(message.parts.len(), 6);
         assert!(matches!(&message.parts[0], Part::Text(t) if t == "hi"));
@@ -1152,7 +1152,7 @@ mod tests {
             })
         };
         let status = |id: &str, at: i64| {
-            TaskMessage::Event(distri_types::TaskEvent {
+            TaskMessage::Event(distri_shared::TaskEvent {
                 event: AgentEventType::TaskStatusChanged {
                     id: id.into(),
                     status: TaskStatus::Completed,
@@ -1162,7 +1162,7 @@ mod tests {
                 is_final: false,
             })
         };
-        let other = TaskMessage::Event(distri_types::TaskEvent {
+        let other = TaskMessage::Event(distri_shared::TaskEvent {
             event: AgentEventType::RunStarted {},
             created_at: 1,
             is_final: false,

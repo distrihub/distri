@@ -3,7 +3,7 @@
 //! This module provides a unified parser architecture with streaming support
 //! for XML and JSONL formats, compatible with distri prompt templates.
 
-use distri_types::{AgentError, ToolCall, ToolCallFormat};
+use distri_shared::{AgentError, ToolCall, ToolCallFormat};
 
 /// Result of streaming parsing operation
 #[derive(Debug, Clone)]

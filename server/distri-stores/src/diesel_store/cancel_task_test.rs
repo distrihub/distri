@@ -2,8 +2,8 @@
 #[cfg(feature = "sqlite")]
 mod tests {
     use crate::diesel_store::DieselStoreBuilder;
-    use distri_types::stores::{CreateTaskInput, TaskStore, ThreadStore};
-    use distri_types::{CreateThreadRequest, TaskStatus};
+    use distri_shared::stores::{CreateTaskInput, TaskStore, ThreadStore};
+    use distri_shared::{CreateThreadRequest, TaskStatus};
 
     async fn test_store() -> DieselStoreBuilder<crate::diesel_store::SqliteConnectionWrapper> {
         let db_name = uuid::Uuid::new_v4();

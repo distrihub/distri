@@ -4,8 +4,8 @@ use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 use crate::provider_registry::ProviderRegistry;
-use distri_types::auth::{AuthError, OAuthHandler, ProviderRegistry as BaseProviderRegistry};
-use distri_types::AuthSession;
+use distri_shared::auth::{AuthError, OAuthHandler, ProviderRegistry as BaseProviderRegistry};
+use distri_shared::AuthSession;
 
 /// Provider-based session store that integrates authentication with MCP sessions
 /// This allows tools to authenticate via providers (google, github, etc.) rather than tool names

@@ -12,7 +12,7 @@ use serde_json::json;
 use crate::agent::ExecutorContext;
 use crate::tools::ExecutorContextTool;
 use crate::AgentError;
-use distri_types::{MessageRole, Part, ToolCall};
+use distri_shared::{MessageRole, Part, ToolCall};
 
 #[derive(Debug, Clone)]
 pub struct WorkflowTool {
@@ -28,7 +28,7 @@ impl WorkflowTool {
 }
 
 #[async_trait]
-impl distri_types::Tool for WorkflowTool {
+impl distri_shared::Tool for WorkflowTool {
     fn get_name(&self) -> String {
         self.workflow.clone()
     }
@@ -52,7 +52,7 @@ impl distri_types::Tool for WorkflowTool {
     async fn execute(
         &self,
         _tool_call: ToolCall,
-        _context: Arc<distri_types::ToolContext>,
+        _context: Arc<distri_shared::ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         anyhow::bail!("WorkflowTool requires executor context")
     }
@@ -67,7 +67,7 @@ impl ExecutorContextTool for WorkflowTool {
     ) -> Result<Vec<Part>, AgentError> {
         let orchestrator = context.get_orchestrator()?;
         match orchestrator.get_agent(&self.workflow).await {
-            Some(distri_types::configuration::AgentConfig::WorkflowAgent(_)) => {}
+            Some(distri_shared::configuration::AgentConfig::WorkflowAgent(_)) => {}
             Some(_) => {
                 return Err(AgentError::ToolExecution(format!(
                     "'{}' is not a workflow",

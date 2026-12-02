@@ -2,9 +2,9 @@ use chrono::Utc;
 use distri_a2a::{
     JsonRpcRequest, JsonRpcResponseFor, MessageSendParams, StreamResponse, TaskIdParams, methods,
 };
-use distri_types::dynamic_tool::DynamicToolFactory;
-use distri_types::http_request::HttpFactoryConfig;
-use distri_types::{AgentEvent, AgentEventType, Message, ToolCall, ToolResponse};
+use distri_shared::dynamic_tool::DynamicToolFactory;
+use distri_shared::http_request::HttpFactoryConfig;
+use distri_shared::{AgentEvent, AgentEventType, Message, ToolCall, ToolResponse};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -112,7 +112,7 @@ impl AgentStreamClient {
             return params;
         }
 
-        use distri_types::configuration::DefinitionOverrides;
+        use distri_shared::configuration::DefinitionOverrides;
 
         let meta = params.metadata.get_or_insert_with(Default::default);
         let mut overrides: DefinitionOverrides = meta
@@ -439,7 +439,7 @@ impl AgentStreamClient {
         let response = ToolResponse::from_parts(
             call.tool_call_id.clone(),
             call.tool_name.clone(),
-            vec![distri_types::Part::Text(text.to_string())],
+            vec![distri_shared::Part::Text(text.to_string())],
         );
         self.complete_tool(agent_id, &call.tool_call_id, response)
             .await
@@ -558,7 +558,7 @@ fn build_agent_event(
     context_id: Option<String>,
     task_id: Option<String>,
 ) -> Option<AgentEvent> {
-    let envelope: distri_types::AgentEventEnvelope = serde_json::from_value(meta.clone()).ok()?;
+    let envelope: distri_shared::AgentEventEnvelope = serde_json::from_value(meta.clone()).ok()?;
 
     let agent_id = if envelope.agent_id.is_empty() {
         stream_agent_id.to_string()
@@ -595,7 +595,7 @@ struct CompleteToolRequest {
 /// stream, runs client tools (durably when the server supports it), answers
 /// hooks and sends run config — so all of distri's.
 pub fn client_extensions() -> Vec<String> {
-    distri_types::a2a_extensions::DistriExtension::ALL
+    distri_shared::a2a_extensions::DistriExtension::ALL
         .iter()
         .map(|e| e.uri().to_string())
         .collect()
@@ -648,7 +648,7 @@ pub fn parse_sse_data(agent_id: &str, data: &str) -> Result<Option<StreamItem>, 
 
     let distri_message = match frame {
         StreamResponse::Message(msg) => Some(
-            distri_types::Message::try_from(msg)
+            distri_shared::Message::try_from(msg)
                 .map_err(|e| StreamError::InvalidResponse(e.to_string()))?,
         ),
         _ => None,

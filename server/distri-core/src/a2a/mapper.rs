@@ -21,17 +21,17 @@ use distri_a2a::{
     Artifact, Message, Metadata, Part, Role, StreamResponse, TaskArtifactUpdateEvent, TaskState,
     TaskStatus, TaskStatusUpdateEvent,
 };
-use distri_types::a2a_extensions::{
+use distri_shared::a2a_extensions::{
     stamp_created_at, ActiveExtensions, DistriExtension, PART_TYPE_KEY,
 };
-use distri_types::{AgentEventEnvelope, ToolCall};
+use distri_shared::{AgentEventEnvelope, ToolCall};
 use serde_json::Value;
 
 use crate::agent::{AgentEvent, AgentEventType};
 
 /// `RunError.code` for a run that needs the user to connect or authorize
 /// something (maps to `auth-required`).
-pub use distri_types::RUN_ERROR_AUTH_REQUIRED;
+pub use distri_shared::RUN_ERROR_AUTH_REQUIRED;
 
 /// Name of the artifact that carries the agent's streamed text.
 pub const RESPONSE_ARTIFACT_NAME: &str = "response";
@@ -61,7 +61,7 @@ pub fn state_for(event: &AgentEvent) -> TaskState {
         },
         AgentEventType::RunParked { .. } => TaskState::InputRequired,
         AgentEventType::TaskStatusChanged { status, .. } => {
-            use distri_types::TaskStatus as S;
+            use distri_shared::TaskStatus as S;
             match status {
                 S::Pending => TaskState::Submitted,
                 S::Running => TaskState::Working,
@@ -94,7 +94,7 @@ pub fn envelope_metadata(event: &AgentEvent, step_id: Option<&str>, is_final: bo
 }
 
 /// A distri artifact part as an A2A artifact.
-pub fn artifact_from_file(file: &distri_types::filesystem::FileMetadata) -> Artifact {
+pub fn artifact_from_file(file: &distri_shared::filesystem::FileMetadata) -> Artifact {
     let name = file.original_filename.clone().or_else(|| {
         file.relative_path
             .rsplit('/')
@@ -331,8 +331,8 @@ impl StreamMapper {
         };
         let mut parts = vec![Part::text(text)];
         for c in calls {
-            parts.push(distri_types::a2a_converters::part_to_a2a(
-                distri_types::Part::ToolCall(c.clone()),
+            parts.push(distri_shared::a2a_converters::part_to_a2a(
+                distri_shared::Part::ToolCall(c.clone()),
             ));
         }
         self.agent_message(parts)
@@ -346,7 +346,7 @@ impl StreamMapper {
         let mut frames = Vec::new();
         for result in results {
             for part in &result.parts {
-                let distri_types::Part::Artifact(file) = part else {
+                let distri_shared::Part::Artifact(file) = part else {
                     continue;
                 };
                 if !self.artifact_ids.insert(file.file_id.clone()) {
@@ -415,8 +415,8 @@ pub fn task_events_include(active: &ActiveExtensions, event: &AgentEvent) -> boo
 /// A status update for a stored event (thread history, replay): the
 /// envelope in metadata, ISO timestamp.
 pub fn status_update_for_stored(
-    event: &distri_types::TaskEvent,
-    task: &distri_types::Task,
+    event: &distri_shared::TaskEvent,
+    task: &distri_shared::Task,
 ) -> TaskStatusUpdateEvent {
     crate::a2a::to_a2a_task_update(event, task)
 }
@@ -443,7 +443,7 @@ pub fn create_task_status_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::a2a_extensions::ActiveExtensions;
+    use distri_shared::a2a_extensions::ActiveExtensions;
 
     fn event(e: AgentEventType) -> AgentEvent {
         AgentEvent {
@@ -462,7 +462,7 @@ mod tests {
         }
     }
 
-    fn file() -> distri_types::filesystem::FileMetadata {
+    fn file() -> distri_shared::filesystem::FileMetadata {
         serde_json::from_value(serde_json::json!({
             "file_id": "f1", "relative_path": "out/report.md", "size": 3,
             "content_type": "text/markdown", "original_filename": null,
@@ -476,10 +476,10 @@ mod tests {
         AgentEventType::ToolResults {
             step_id: "s".into(),
             parent_message_id: None,
-            results: vec![distri_types::ToolResponse::from_parts(
+            results: vec![distri_shared::ToolResponse::from_parts(
                 "c1".into(),
                 "save_artifact".into(),
-                vec![distri_types::Part::Artifact(file())],
+                vec![distri_shared::Part::Artifact(file())],
             )],
         }
     }
@@ -517,7 +517,7 @@ mod tests {
     /// adds nothing.
     #[test]
     fn created_at_only_with_event_stream() {
-        let key = distri_types::a2a_extensions::CREATED_AT_KEY;
+        let key = distri_shared::a2a_extensions::CREATED_AT_KEY;
         let mut std_m = StreamMapper::new("t", "c", ActiveExtensions::default());
         let frames = std_m.map(&event(results_with_artifact()));
         let StreamResponse::ArtifactUpdate(a) = &frames[0] else {

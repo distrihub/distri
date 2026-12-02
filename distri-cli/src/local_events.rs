@@ -24,7 +24,7 @@ pub enum LocalToolEventKind {
     },
     /// The handler finished: what goes back to the agent, or the error it
     /// will read.
-    Finished(Result<distri_types::ToolResponse, String>),
+    Finished(Result<distri_shared::ToolResponse, String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

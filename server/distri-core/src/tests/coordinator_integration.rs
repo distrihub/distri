@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{AgentEvent, AgentEventType, TaskStatus};
+use distri_shared::{AgentEvent, AgentEventType, TaskStatus};
 use futures_util::StreamExt;
 
 use crate::broadcast::in_process::{InProcessBroadcaster, InProcessCoordinator};
@@ -18,7 +18,7 @@ use crate::AgentOrchestratorBuilder;
 /// Build an InProcessCoordinator backed by a real in-memory TaskStore.
 async fn make_coordinator() -> (
     Arc<InProcessCoordinator>,
-    Arc<dyn distri_types::stores::TaskStore>,
+    Arc<dyn distri_shared::stores::TaskStore>,
 ) {
     let orchestrator = AgentOrchestratorBuilder::default()
         .with_store_config(test_store_config())

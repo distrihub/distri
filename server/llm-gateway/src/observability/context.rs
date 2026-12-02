@@ -6,7 +6,7 @@
 use crate::observability::types::{
     GenAiAgentSpan, GenAiInferenceSpan, GenAiOperation, GenAiToolSpan, GenAiToolType,
 };
-use distri_types::ModelSettings;
+use distri_shared::ModelSettings;
 
 /// Lightweight borrowed view of ExecutorContext fields needed for span creation.
 /// Callers (in distri-core) extract these fields and pass them here, avoiding

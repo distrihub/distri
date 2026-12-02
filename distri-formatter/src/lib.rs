@@ -9,7 +9,7 @@ pub mod text;
 // telegram_html) moved to distri-gateway. distri-formatter keeps only the
 // trait + shared state + default text renderer.
 
-use distri_types::{AgentEvent, ToolResponse};
+use distri_shared::{AgentEvent, ToolResponse};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -125,8 +125,8 @@ pub trait Formatter: Send + Sync {
     /// The final message replaces any previously accumulated content because
     /// the `final` tool's output IS the actual answer — earlier streamed text
     /// was the agent thinking aloud before calling tools.
-    fn handle_final_message(&mut self, message: &distri_types::Message) {
-        if message.role != distri_types::MessageRole::Assistant {
+    fn handle_final_message(&mut self, message: &distri_shared::Message) {
+        if message.role != distri_shared::MessageRole::Assistant {
             return;
         }
         if let Some(text) = message.as_text()
@@ -134,11 +134,11 @@ pub trait Formatter: Send + Sync {
         {
             // Replace accumulated content with the final answer.
             self.clear_content();
-            self.handle_event(&distri_types::AgentEvent {
+            self.handle_event(&distri_shared::AgentEvent {
                 timestamp: chrono::Utc::now(),
                 thread_id: String::new(),
                 run_id: String::new(),
-                event: distri_types::AgentEventType::TextMessageContent {
+                event: distri_shared::AgentEventType::TextMessageContent {
                     message_id: message.id.clone(),
                     step_id: String::new(),
                     delta: text,

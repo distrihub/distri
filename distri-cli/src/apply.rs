@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use distri::Distri;
-use distri_types::blueprint::{ApplyBlueprintRequest, ApplyBlueprintResponse, Blueprint};
+use distri_shared::blueprint::{ApplyBlueprintRequest, ApplyBlueprintResponse, Blueprint};
 
 pub struct ApplyArgs {
     pub target: Option<String>,

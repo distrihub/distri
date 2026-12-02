@@ -3,8 +3,8 @@ use std::future::Future;
 
 use anyhow::Result;
 use distri_a2a::{AgentCard, MessageSendParams};
-use distri_types::configuration::AgentConfigWithTools;
-use distri_types::{
+use distri_shared::configuration::AgentConfigWithTools;
+use distri_shared::{
     AgentEvent, ToolCall, ToolDefinition, ToolResponse, configuration::AgentConfig,
 };
 use serde::{Deserialize, Serialize};

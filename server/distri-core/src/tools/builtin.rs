@@ -1,4 +1,4 @@
-use distri_types::{Part, Tool, ToolContext};
+use distri_shared::{Part, Tool, ToolContext};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -329,7 +329,7 @@ impl ExecutorContextTool for ArtifactTool {
                     .parts
                     .into_iter()
                     .filter_map(|part| match part {
-                        distri_types::Part::Artifact(artifact) => Some(Part::Artifact(artifact)),
+                        distri_shared::Part::Artifact(artifact) => Some(Part::Artifact(artifact)),
                         _ => None,
                     })
                     .collect())

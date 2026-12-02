@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use distri::ExternalToolRegistry;
-use distri_types::{AgentEvent, Part, ToolCall, ToolResponse};
+use distri_shared::{AgentEvent, Part, ToolCall, ToolResponse};
 use serde::Deserialize;
 use serde_json::json;
 

@@ -1,4 +1,4 @@
-use distri_types::ToolDefinition;
+use distri_shared::ToolDefinition;
 
 pub fn get_tool_descriptions(tool_defs: &[ToolDefinition]) -> String {
     let mut out = String::new();

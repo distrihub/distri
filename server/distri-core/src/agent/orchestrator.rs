@@ -14,14 +14,14 @@ use distri_auth::OAuthHandler;
 use distri_filesystem::FileSystem;
 use distri_stores::{initialize_stores, InitializedStores};
 pub use distri_stores::{AgentStore, ThreadStore};
-use distri_types::configuration::AgentConfig;
-use distri_types::stores::{PromptTemplateStore, SecretStore};
-use distri_types::{configuration::StoreConfig, HookMutation};
-use distri_types::{
+use distri_shared::configuration::AgentConfig;
+use distri_shared::stores::{PromptTemplateStore, SecretStore};
+use distri_shared::{configuration::StoreConfig, HookMutation};
+use distri_shared::{
     configuration::{DefinitionOverrides, ObjectStorageConfig},
     LLmContext, OrchestratorTrait,
 };
-use distri_types::{
+use distri_shared::{
     LlmDefinition, ModelSettings, Part, ServerMetadataWrapper, ToolCall, ToolsConfig,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -41,11 +41,11 @@ pub struct AgentOrchestrator {
     pub mcp_registry: Arc<RwLock<McpServerRegistry>>,
 
     /// The session filesystem's root (artifacts, large tool results). Reached only through
-    /// [`AgentOrchestrator::session_filesystem`], which applies the host's [`distri_types::TenantScope`].
+    /// [`AgentOrchestrator::session_filesystem`], which applies the host's [`distri_shared::TenantScope`].
     session_filesystem_root: Arc<FileSystem>,
     /// What a multi-tenant host decides about artifacts and session values; `None` for a single
     /// tenant.
-    tenant_scope: Option<Arc<dyn distri_types::TenantScope>>,
+    tenant_scope: Option<Arc<dyn distri_shared::TenantScope>>,
     /// Optional workspace filesystem for HTTP file routes (not used by agent tools).
     /// Set by the hosting application if workspace file APIs are needed.
     pub workspace_filesystem: Option<Arc<FileSystem>>,
@@ -67,18 +67,18 @@ pub struct AgentOrchestrator {
     /// `SandboxLauncher`, scoped to a specific channel-only tool) — there
     /// is no automatic fallback that uses this for a plain runtime
     /// mismatch.
-    pub remote_task_runner: Option<Arc<dyn distri_types::RemoteTaskRunner>>,
+    pub remote_task_runner: Option<Arc<dyn distri_shared::RemoteTaskRunner>>,
     /// Optional hook that sees every top-level agent request after its
     /// runtime is resolved, and may refuse it. Wired by distri-cloud to
     /// enforce caller rules and record integration health; `None` in
     /// standalone servers.
-    pub request_observer: Option<Arc<dyn distri_types::AgentRequestObserver>>,
+    pub request_observer: Option<Arc<dyn distri_shared::AgentRequestObserver>>,
     /// Optional policy that refuses runs whose final model is not allowed
     /// for the workspace. `None` in standalone servers.
-    pub model_policy: Option<Arc<dyn distri_types::ModelPolicy>>,
+    pub model_policy: Option<Arc<dyn distri_shared::ModelPolicy>>,
     /// Optional budgets checked before every provider call. `None` in
     /// standalone servers.
-    pub spend_policy: Option<Arc<dyn distri_types::SpendPolicy>>,
+    pub spend_policy: Option<Arc<dyn distri_shared::SpendPolicy>>,
     /// Unified runtime for event broadcasting + task coordination.
     /// Always initialized — InProcessRuntime by default, RedisRuntime for cloud.
     pub runtime: Arc<dyn crate::broadcast::AgentRuntime>,
@@ -102,15 +102,15 @@ pub struct AgentOrchestrator {
     pub workflow_store: Option<Arc<dyn distri_workflow::WorkflowStore>>,
     /// Delivers `notify` steps and the `notify` tool. `None`: a notify step falls back to a
     /// channel reply on the run's own channel.
-    pub notifier: Option<Arc<dyn distri_types::Notifier>>,
+    pub notifier: Option<Arc<dyn distri_shared::Notifier>>,
     /// Runs workflow `code` steps. `None`: code steps fail with "no code runner".
-    pub code_runner: Option<Arc<dyn distri_types::CodeRunner>>,
+    pub code_runner: Option<Arc<dyn distri_shared::CodeRunner>>,
     /// Per-workflow state kept between runs (`{state.x}`, `set_state`). In memory unless the
     /// host gives a durable one.
-    pub workflow_state_store: Arc<dyn distri_types::WorkflowStateStore>,
+    pub workflow_state_store: Arc<dyn distri_shared::WorkflowStateStore>,
     /// Agent memory (`[memory]` spaces, signals, the change log). In memory unless the host
     /// gives a durable one (the cloud's Postgres store).
-    pub agent_memory_store: Arc<dyn distri_types::AgentMemoryStore>,
+    pub agent_memory_store: Arc<dyn distri_shared::AgentMemoryStore>,
     /// Whether workflow `script` steps may run a shell on this host. Off unless the host opts
     /// in (the OSS server run by the machine's owner does; the cloud never does).
     pub allow_host_shell: bool,
@@ -130,7 +130,7 @@ pub struct AgentOrchestrator {
     pub workflow_run_hook: Option<Arc<dyn distri_workflow::WorkflowRunHook>>,
     /// Where a paused workflow step's pending call lives: the host's store, else the durable
     /// runtime's, else an in-memory one (see `workflow_pending_calls`).
-    pub workflow_pending_calls: Arc<dyn distri_types::PendingCallStore>,
+    pub workflow_pending_calls: Arc<dyn distri_shared::PendingCallStore>,
     /// Agents attached to a paused workflow step, by the attached agent's task id: their
     /// `workflow_step_*` tools act on this run and step.
     pub workflow_debug_bindings:
@@ -150,7 +150,7 @@ impl std::fmt::Debug for AgentOrchestrator {
 
 impl AgentOrchestrator {
     /// The session filesystem (artifacts, large tool results) of the current tenant: the root,
-    /// scoped to the host's [`distri_types::TenantScope`] prefix when one is installed. Fails
+    /// scoped to the host's [`distri_shared::TenantScope`] prefix when one is installed. Fails
     /// when the host partitions it and no tenant is in context, rather than reading or writing
     /// the shared root.
     pub fn session_filesystem(&self) -> anyhow::Result<Arc<FileSystem>> {
@@ -165,7 +165,7 @@ impl AgentOrchestrator {
         }
     }
 
-    /// Move the artifacts written at the shared root before a [`distri_types::TenantScope`] was
+    /// Move the artifacts written at the shared root before a [`distri_shared::TenantScope`] was
     /// installed (`threads/{thread hash}/…`) under the prefix `prefix_for(thread hash)` names,
     /// such as the thread's workspace. A thread hash it does not know stays where it is (and is no
     /// longer served). Returns the number of files moved. A host runs it once at startup.
@@ -176,7 +176,7 @@ impl AgentOrchestrator {
     {
         let root = &self.session_filesystem_root;
         let folders: Vec<String> =
-            match distri_types::filesystem::FileSystemOps::list(root.as_ref(), "threads").await {
+            match distri_shared::filesystem::FileSystemOps::list(root.as_ref(), "threads").await {
                 Ok(listing) => listing
                     .entries
                     .into_iter()
@@ -214,7 +214,7 @@ impl AgentOrchestrator {
     }
 
     /// Whether the current caller may reach the artifacts of `namespace` over HTTP. Always true
-    /// without a [`distri_types::TenantScope`].
+    /// without a [`distri_shared::TenantScope`].
     pub async fn artifact_namespace_allowed(&self, namespace: &str) -> anyhow::Result<bool> {
         match &self.tenant_scope {
             None => Ok(true),
@@ -223,7 +223,7 @@ impl AgentOrchestrator {
     }
 
     /// Whether the current caller may read or write the session values of `session_id` over
-    /// HTTP. Always true without a [`distri_types::TenantScope`].
+    /// HTTP. Always true without a [`distri_shared::TenantScope`].
     pub async fn session_allowed(&self, session_id: &str) -> anyhow::Result<bool> {
         match &self.tenant_scope {
             None => Ok(true),
@@ -255,7 +255,7 @@ pub struct AgentOrchestratorBuilder {
     registry: Option<Arc<RwLock<McpServerRegistry>>>,
     additional_tools: Option<HashMap<String, Vec<Arc<dyn Tool>>>>,
     session_filesystem: Option<Arc<FileSystem>>,
-    tenant_scope: Option<Arc<dyn distri_types::TenantScope>>,
+    tenant_scope: Option<Arc<dyn distri_shared::TenantScope>>,
     session_storage_path: Option<std::path::PathBuf>,
     workspace_filesystem: Option<Arc<FileSystem>>,
     stores: Option<InitializedStores>,
@@ -264,25 +264,25 @@ pub struct AgentOrchestratorBuilder {
     hooks: Option<HashMap<String, Arc<dyn crate::agent::types::AgentHooks>>>,
     system_hooks: Vec<Arc<dyn crate::agent::types::AgentHooks>>,
     runtime: Option<Arc<dyn crate::broadcast::AgentRuntime>>,
-    remote_task_runner: Option<Arc<dyn distri_types::RemoteTaskRunner>>,
-    request_observer: Option<Arc<dyn distri_types::AgentRequestObserver>>,
-    model_policy: Option<Arc<dyn distri_types::ModelPolicy>>,
-    spend_policy: Option<Arc<dyn distri_types::SpendPolicy>>,
+    remote_task_runner: Option<Arc<dyn distri_shared::RemoteTaskRunner>>,
+    request_observer: Option<Arc<dyn distri_shared::AgentRequestObserver>>,
+    model_policy: Option<Arc<dyn distri_shared::ModelPolicy>>,
+    spend_policy: Option<Arc<dyn distri_shared::SpendPolicy>>,
     oauth_handler: Option<Arc<OAuthHandler>>,
     mcp_pool_provider: Option<Arc<dyn crate::servers::McpPoolProvider>>,
     run_tool_providers: Vec<Arc<dyn crate::tools::RunToolProvider>>,
     workflow_store: Option<Arc<dyn distri_workflow::WorkflowStore>>,
     workflow_trigger_registry: Option<Arc<dyn distri_workflow::WorkflowTriggerRegistry>>,
-    notifier: Option<Arc<dyn distri_types::Notifier>>,
-    code_runner: Option<Arc<dyn distri_types::CodeRunner>>,
-    workflow_state_store: Option<Arc<dyn distri_types::WorkflowStateStore>>,
-    agent_memory_store: Option<Arc<dyn distri_types::AgentMemoryStore>>,
+    notifier: Option<Arc<dyn distri_shared::Notifier>>,
+    code_runner: Option<Arc<dyn distri_shared::CodeRunner>>,
+    workflow_state_store: Option<Arc<dyn distri_shared::WorkflowStateStore>>,
+    agent_memory_store: Option<Arc<dyn distri_shared::AgentMemoryStore>>,
     allow_host_shell: bool,
     durable_runs: bool,
     durable_runtime: Option<crate::durable::DurableRuntime>,
     llm_executor_factory: Option<Arc<dyn crate::llm::LlmExecutorFactory>>,
     workflow_run_hook: Option<Arc<dyn distri_workflow::WorkflowRunHook>>,
-    workflow_pending_calls: Option<Arc<dyn distri_types::PendingCallStore>>,
+    workflow_pending_calls: Option<Arc<dyn distri_shared::PendingCallStore>>,
     script_sdk_url: Option<String>,
 }
 
@@ -340,8 +340,8 @@ impl AgentOrchestratorBuilder {
     }
 
     /// Partition the session filesystem per tenant, and decide who may reach an artifact
-    /// namespace or a session's values over HTTP (see [`distri_types::TenantScope`]).
-    pub fn with_tenant_scope(mut self, scope: Arc<dyn distri_types::TenantScope>) -> Self {
+    /// namespace or a session's values over HTTP (see [`distri_shared::TenantScope`]).
+    pub fn with_tenant_scope(mut self, scope: Arc<dyn distri_shared::TenantScope>) -> Self {
         self.tenant_scope = Some(scope);
         self
     }
@@ -409,32 +409,32 @@ impl AgentOrchestratorBuilder {
     /// for `Force(Remote)`; `Auto` dispatch never falls back to it.
     pub fn with_remote_task_runner(
         mut self,
-        runner: Arc<dyn distri_types::RemoteTaskRunner>,
+        runner: Arc<dyn distri_shared::RemoteTaskRunner>,
     ) -> Self {
         self.remote_task_runner = Some(runner);
         self
     }
 
-    /// Attach an [`AgentRequestObserver`](distri_types::AgentRequestObserver)
+    /// Attach an [`AgentRequestObserver`](distri_shared::AgentRequestObserver)
     /// that sees every top-level agent request before it runs.
     pub fn with_request_observer(
         mut self,
-        observer: Arc<dyn distri_types::AgentRequestObserver>,
+        observer: Arc<dyn distri_shared::AgentRequestObserver>,
     ) -> Self {
         self.request_observer = Some(observer);
         self
     }
 
-    /// Attach a [`ModelPolicy`](distri_types::ModelPolicy) that every run's
+    /// Attach a [`ModelPolicy`](distri_shared::ModelPolicy) that every run's
     /// final model must pass.
-    pub fn with_model_policy(mut self, policy: Arc<dyn distri_types::ModelPolicy>) -> Self {
+    pub fn with_model_policy(mut self, policy: Arc<dyn distri_shared::ModelPolicy>) -> Self {
         self.model_policy = Some(policy);
         self
     }
 
-    /// Attach a [`SpendPolicy`](distri_types::SpendPolicy) checked before
+    /// Attach a [`SpendPolicy`](distri_shared::SpendPolicy) checked before
     /// every provider call.
-    pub fn with_spend_policy(mut self, policy: Arc<dyn distri_types::SpendPolicy>) -> Self {
+    pub fn with_spend_policy(mut self, policy: Arc<dyn distri_shared::SpendPolicy>) -> Self {
         self.spend_policy = Some(policy);
         self
     }
@@ -474,7 +474,7 @@ impl AgentOrchestratorBuilder {
     /// step-level state; cloud wires `RedisWorkflowStore`, OSS/tests
     /// use `InMemoryWorkflowStore`.
     /// Deliver `notify` steps and the `notify` tool through `notifier`.
-    pub fn with_notifier(mut self, notifier: Arc<dyn distri_types::Notifier>) -> Self {
+    pub fn with_notifier(mut self, notifier: Arc<dyn distri_shared::Notifier>) -> Self {
         self.notifier = Some(notifier);
         self
     }
@@ -488,7 +488,7 @@ impl AgentOrchestratorBuilder {
     }
 
     /// Run workflow `code` steps through `runner`.
-    pub fn with_code_runner(mut self, runner: Arc<dyn distri_types::CodeRunner>) -> Self {
+    pub fn with_code_runner(mut self, runner: Arc<dyn distri_shared::CodeRunner>) -> Self {
         self.code_runner = Some(runner);
         self
     }
@@ -496,7 +496,7 @@ impl AgentOrchestratorBuilder {
     /// Keep workflow state (`set_state`, `{state.x}`) in `store` instead of memory.
     pub fn with_workflow_state_store(
         mut self,
-        store: Arc<dyn distri_types::WorkflowStateStore>,
+        store: Arc<dyn distri_shared::WorkflowStateStore>,
     ) -> Self {
         self.workflow_state_store = Some(store);
         self
@@ -505,7 +505,7 @@ impl AgentOrchestratorBuilder {
     /// Keep agent memory in `store` instead of process memory.
     pub fn with_agent_memory_store(
         mut self,
-        store: Arc<dyn distri_types::AgentMemoryStore>,
+        store: Arc<dyn distri_shared::AgentMemoryStore>,
     ) -> Self {
         self.agent_memory_store = Some(store);
         self
@@ -536,7 +536,7 @@ impl AgentOrchestratorBuilder {
     /// else in memory). A host with several servers gives a shared one.
     pub fn with_workflow_pending_calls(
         mut self,
-        store: Arc<dyn distri_types::PendingCallStore>,
+        store: Arc<dyn distri_shared::PendingCallStore>,
     ) -> Self {
         self.workflow_pending_calls = Some(store);
         self
@@ -618,7 +618,7 @@ impl AgentOrchestratorBuilder {
         } else {
             None
         };
-        let workflow_pending_calls: Arc<dyn distri_types::PendingCallStore> = self
+        let workflow_pending_calls: Arc<dyn distri_shared::PendingCallStore> = self
             .workflow_pending_calls
             .or_else(|| durable.as_ref().map(|d| d.pending_calls.clone()))
             .unwrap_or_else(|| distri_stores::DurableStores::in_memory().pending_calls);
@@ -649,10 +649,10 @@ impl AgentOrchestratorBuilder {
             code_runner: self.code_runner,
             workflow_state_store: self
                 .workflow_state_store
-                .unwrap_or_else(|| Arc::new(distri_types::InMemoryWorkflowStateStore::default())),
+                .unwrap_or_else(|| Arc::new(distri_shared::InMemoryWorkflowStateStore::default())),
             agent_memory_store: self
                 .agent_memory_store
-                .unwrap_or_else(|| Arc::new(distri_types::InMemoryAgentMemoryStore::default())),
+                .unwrap_or_else(|| Arc::new(distri_shared::InMemoryAgentMemoryStore::default())),
             allow_host_shell: self.allow_host_shell,
             durable,
             llm_executor_factory: self.llm_executor_factory,
@@ -756,7 +756,7 @@ impl AgentOrchestrator {
         &self,
         definition: crate::types::StandardDefinition,
     ) -> anyhow::Result<()> {
-        let config = distri_types::configuration::AgentConfig::StandardAgent(definition);
+        let config = distri_shared::configuration::AgentConfig::StandardAgent(definition);
         self.register_agent_config(config).await
     }
 
@@ -765,10 +765,10 @@ impl AgentOrchestrator {
     /// store so they appear in `list_agents` and the workspace tree.
     pub async fn register_agent_config(
         &self,
-        config: distri_types::configuration::AgentConfig,
+        config: distri_shared::configuration::AgentConfig,
     ) -> anyhow::Result<()> {
         tracing::debug!("🤖 Registering agent config: {}", config.get_name());
-        if let distri_types::configuration::AgentConfig::StandardAgent(ref definition) = config {
+        if let distri_shared::configuration::AgentConfig::StandardAgent(ref definition) = config {
             for (name, path) in &definition.partials {
                 match self.register_prompt_partial_file(name.clone(), path).await {
                     Ok(()) => {
@@ -806,9 +806,9 @@ impl AgentOrchestrator {
     /// check in `decide_dispatch` still applies to them.
     pub async fn prepare_agent_for_save(
         &self,
-        config: &mut distri_types::configuration::AgentConfig,
+        config: &mut distri_shared::configuration::AgentConfig,
     ) -> Result<(), String> {
-        use distri_types::configuration::AgentConfig;
+        use distri_shared::configuration::AgentConfig;
         match config {
             AgentConfig::StandardAgent(def) => {
                 if def.runtime.is_none() {
@@ -848,7 +848,7 @@ impl AgentOrchestrator {
                             self.get_agent(agent_id).await
                         {
                             let env = agent.inferred_environment();
-                            if env != distri_types::RuntimeMode::Cloud {
+                            if env != distri_shared::RuntimeMode::Cloud {
                                 return Err(format!(
                                     "workflow step '{}' runs '{}', which is a {} agent; workflows \
                                      can only run server agents",
@@ -1059,11 +1059,11 @@ impl AgentOrchestrator {
     /// Create an agent instance from a config using the factory
     pub async fn create_agent_from_config(
         &self,
-        config: distri_types::configuration::AgentConfig,
+        config: distri_shared::configuration::AgentConfig,
         context: Arc<ExecutorContext>,
     ) -> Result<Box<dyn BaseAgent>, AgentError> {
         match config {
-            distri_types::configuration::AgentConfig::StandardAgent(definition) => {
+            distri_shared::configuration::AgentConfig::StandardAgent(definition) => {
                 let external_tools = {
                     match context.dynamic_tools.clone() {
                         Some(tools) => tools.read().await.clone(),
@@ -1125,8 +1125,8 @@ impl AgentOrchestrator {
                         // Wildcard: load all skills from store
                         if let Some(skill_store) = self.stores.skill_store.as_ref() {
                             match skill_store
-                                .list(distri_types::stores::SkillFilter {
-                                    scope: distri_types::stores::SkillScope::All,
+                                .list(distri_shared::stores::SkillFilter {
+                                    scope: distri_shared::stores::SkillScope::All,
                                     ..Default::default()
                                 })
                                 .await
@@ -1134,7 +1134,7 @@ impl AgentOrchestrator {
                                 Ok(resp) => resp
                                     .skills
                                     .into_iter()
-                                    .map(|s| distri_types::AvailableSkill {
+                                    .map(|s| distri_shared::AvailableSkill {
                                         id: s.id,
                                         name: s.name,
                                         description: s.description,
@@ -1160,19 +1160,19 @@ impl AgentOrchestrator {
 
                     if !resolved_skills.is_empty() {
                         // Build the available skills description using budget-capped listing
-                        let frontmatters: Vec<distri_types::stores::SkillFrontmatter> =
+                        let frontmatters: Vec<distri_shared::stores::SkillFrontmatter> =
                             resolved_skills
                                 .iter()
-                                .map(|s| distri_types::stores::SkillFrontmatter {
+                                .map(|s| distri_shared::stores::SkillFrontmatter {
                                     name: s.name.clone(),
                                     description: s.description.clone(),
                                     ..Default::default()
                                 })
                                 .collect();
 
-                        let skills_description = distri_types::stores::format_skill_listing(
+                        let skills_description = distri_shared::stores::format_skill_listing(
                             &frontmatters,
-                            distri_types::stores::SKILL_LISTING_BUDGET,
+                            distri_shared::stores::SKILL_LISTING_BUDGET,
                         );
 
                         // Inject the skills list via dynamic_values so the {{> skills}} partial can render it
@@ -1235,10 +1235,10 @@ impl AgentOrchestrator {
                     for builtin_name in crate::tools::invoke_agent::ALWAYS_AVAILABLE_BUILTINS {
                         if let Some(agent_cfg) = self.get_agent(builtin_name).await {
                             let desc = match agent_cfg {
-                                distri_types::configuration::AgentConfig::StandardAgent(def) => {
+                                distri_shared::configuration::AgentConfig::StandardAgent(def) => {
                                     def.description.clone()
                                 }
-                                distri_types::configuration::AgentConfig::WorkflowAgent(def) => {
+                                distri_shared::configuration::AgentConfig::WorkflowAgent(def) => {
                                     def.description.clone()
                                 }
                             };
@@ -1269,10 +1269,10 @@ impl AgentOrchestrator {
                             let (all_agents, _) = self.list_agents(None, None).await;
                             for cfg in &all_agents {
                                 let (agent_name, desc) = match cfg {
-                                    distri_types::configuration::AgentConfig::StandardAgent(
+                                    distri_shared::configuration::AgentConfig::StandardAgent(
                                         def,
                                     ) => (def.name.clone(), def.description.clone()),
-                                    distri_types::configuration::AgentConfig::WorkflowAgent(
+                                    distri_shared::configuration::AgentConfig::WorkflowAgent(
                                         def,
                                     ) => (def.name.clone(), def.description.clone()),
                                 };
@@ -1289,10 +1289,10 @@ impl AgentOrchestrator {
                         }
                         let desc = if let Some(agent_cfg) = self.get_agent(name).await {
                             match agent_cfg {
-                                distri_types::configuration::AgentConfig::StandardAgent(def) => {
+                                distri_shared::configuration::AgentConfig::StandardAgent(def) => {
                                     def.description.clone()
                                 }
-                                distri_types::configuration::AgentConfig::WorkflowAgent(def) => {
+                                distri_shared::configuration::AgentConfig::WorkflowAgent(def) => {
                                     def.description.clone()
                                 }
                             }
@@ -1413,7 +1413,7 @@ impl AgentOrchestrator {
                 .await?;
                 Ok(Box::new(agent))
             }
-            distri_types::configuration::AgentConfig::WorkflowAgent(definition) => {
+            distri_shared::configuration::AgentConfig::WorkflowAgent(definition) => {
                 let hooks: Arc<dyn crate::agent::types::AgentHooks> = Arc::new(
                     crate::agent::hooks::CombinedHooks::new(self.system_hooks.clone()),
                 );
@@ -1440,7 +1440,7 @@ impl AgentOrchestrator {
                     let tools_config = definition
                         .tools
                         .clone()
-                        .unwrap_or_else(distri_types::ToolsConfig::default);
+                        .unwrap_or_else(distri_shared::ToolsConfig::default);
                     let external_tools: Vec<Arc<dyn Tool>> = match context.dynamic_tools.clone() {
                         Some(t) => t.read().await.clone(),
                         None => vec![],
@@ -1472,7 +1472,7 @@ impl AgentOrchestrator {
                         // webhook / scheduler / event dispatchers to
                         // rebuild an ExecutorContext at fire time.
                         let workspace_id =
-                            distri_types::context::current_workspace_id().map(|w| w.to_string());
+                            distri_shared::context::current_workspace_id().map(|w| w.to_string());
                         if let Err(e) = registry
                             .register(&definition.name, workspace_id.as_deref(), &workflow_def)
                             .await
@@ -1498,7 +1498,7 @@ impl AgentOrchestrator {
         definition: crate::types::StandardDefinition,
     ) -> anyhow::Result<()> {
         let agent_config =
-            distri_types::configuration::AgentConfig::StandardAgent(definition.clone());
+            distri_shared::configuration::AgentConfig::StandardAgent(definition.clone());
         self.stores
             .agent_store
             .update(agent_config)
@@ -1529,7 +1529,7 @@ impl AgentOrchestrator {
         Self::validate_agent_model(&agent_config)?;
 
         let declared_definition = match &agent_config {
-            distri_types::configuration::AgentConfig::StandardAgent(def) => Some(def.clone()),
+            distri_shared::configuration::AgentConfig::StandardAgent(def) => Some(def.clone()),
             _ => None,
         };
 
@@ -1583,13 +1583,13 @@ impl AgentOrchestrator {
         // whose `runtime` constraint doesn't match the caller fails fast
         // here with a clear error rather than hanging on a remote runner
         // this entry point can't use.
-        if let distri_types::configuration::AgentConfig::StandardAgent(ref definition) =
+        if let distri_shared::configuration::AgentConfig::StandardAgent(ref definition) =
             agent_config
         {
             crate::agent::invoke::decide_dispatch(
                 definition,
                 &context.runtime_mode,
-                &distri_types::invocation::ExecutorHint::Auto,
+                &distri_shared::invocation::ExecutorHint::Auto,
                 self.remote_task_runner.as_ref(),
             )?;
         }
@@ -1599,7 +1599,7 @@ impl AgentOrchestrator {
         // ship at least one tool. An empty client list silently produces an
         // LLM with zero external tools and confusing downstream errors —
         // fail fast at request entry.
-        if let distri_types::configuration::AgentConfig::StandardAgent(ref def) = agent_config {
+        if let distri_shared::configuration::AgentConfig::StandardAgent(ref def) = agent_config {
             if let Some(tools_cfg) = def.tools.as_ref() {
                 if let Some(ext) = tools_cfg.external.as_ref() {
                     if ext.iter().any(|t| t == "*") && context.external_tools_count().await == 0 {
@@ -1618,7 +1618,7 @@ impl AgentOrchestrator {
         // this above because their model lives inside the sandbox.
         Self::validate_agent_model(&agent_config)?;
         // Check if todos are enabled for this agent and initialize shared_todos if needed
-        if let distri_types::configuration::AgentConfig::StandardAgent(definition) = &agent_config {
+        if let distri_shared::configuration::AgentConfig::StandardAgent(definition) = &agent_config {
             if definition.should_use_browser() {
                 tracing::debug!("🌐 Browser enabled for agent: {}", agent_id);
             }
@@ -1642,13 +1642,13 @@ impl AgentOrchestrator {
 
     pub async fn run_inline_agent(
         &self,
-        agent_config: distri_types::configuration::AgentConfig,
+        agent_config: distri_shared::configuration::AgentConfig,
         task: &str,
         context: Arc<ExecutorContext>,
     ) -> Result<InvokeResult, AgentError> {
         // Same wildcard validation as call_agent_stream — inline agents must
         // also receive at least one external tool when declaring `external = ["*"]`.
-        if let distri_types::configuration::AgentConfig::StandardAgent(ref def) = agent_config {
+        if let distri_shared::configuration::AgentConfig::StandardAgent(ref def) = agent_config {
             if let Some(tools_cfg) = def.tools.as_ref() {
                 if let Some(ext) = tools_cfg.external.as_ref() {
                     if ext.iter().any(|t| t == "*") && context.external_tools_count().await == 0 {
@@ -1671,7 +1671,7 @@ impl AgentOrchestrator {
             id: uuid::Uuid::new_v4().to_string(),
             name: None,
             parts: vec![Part::Text(task.to_string())],
-            role: distri_types::MessageRole::User,
+            role: distri_shared::MessageRole::User,
             created_at: chrono::Utc::now().timestamp_millis(),
             agent_id: None,
             parts_metadata: None,
@@ -1743,10 +1743,10 @@ impl AgentOrchestrator {
 
     pub async fn list_threads(
         &self,
-        filter: &distri_types::stores::ThreadListFilter,
+        filter: &distri_shared::stores::ThreadListFilter,
         limit: Option<u32>,
         offset: Option<u32>,
-    ) -> Result<distri_types::stores::ThreadListResponse, AgentError> {
+    ) -> Result<distri_shared::stores::ThreadListResponse, AgentError> {
         self.stores
             .thread_store
             .list_threads(filter, limit, offset)
@@ -1757,7 +1757,7 @@ impl AgentOrchestrator {
     pub async fn get_agents_by_usage(
         &self,
         search: Option<&str>,
-    ) -> Result<Vec<distri_types::stores::AgentUsageInfo>, AgentError> {
+    ) -> Result<Vec<distri_shared::stores::AgentUsageInfo>, AgentError> {
         self.stores
             .thread_store
             .get_agents_by_usage(search)
@@ -1950,7 +1950,7 @@ impl AgentOrchestrator {
         exec_ctx: ExecutorContext,
     ) -> anyhow::Result<(
         Arc<ExecutorContext>,
-        tokio::sync::mpsc::Receiver<distri_types::AgentEvent>,
+        tokio::sync::mpsc::Receiver<distri_shared::AgentEvent>,
     )> {
         let coordinator = self.coordinator();
 
@@ -1958,7 +1958,7 @@ impl AgentOrchestrator {
 
         let mailbox = coordinator.take_mailbox(task_id).await.ok();
 
-        let (event_tx, event_rx) = tokio::sync::mpsc::channel::<distri_types::AgentEvent>(100);
+        let (event_tx, event_rx) = tokio::sync::mpsc::channel::<distri_shared::AgentEvent>(100);
         let mut wired_ctx = exec_ctx.clone_with_tx(event_tx);
         wired_ctx.cancellation_signal = Some(cancel_signal);
         if let Some(mb) = mailbox {
@@ -1974,7 +1974,7 @@ impl AgentOrchestrator {
     pub fn spawn_task_relay(
         &self,
         task_id: String,
-        mut event_rx: tokio::sync::mpsc::Receiver<distri_types::AgentEvent>,
+        mut event_rx: tokio::sync::mpsc::Receiver<distri_shared::AgentEvent>,
     ) {
         let runtime = self.runtime.clone();
         let executor = Arc::new(self.clone());
@@ -2133,7 +2133,7 @@ impl AgentOrchestrator {
         cursor: Option<String>,
         limit: Option<usize>,
     ) -> (
-        Vec<distri_types::configuration::AgentConfig>,
+        Vec<distri_shared::configuration::AgentConfig>,
         Option<String>,
     ) {
         let (agents, next_cursor) = self.stores.agent_store.list(cursor, limit).await;
@@ -2151,7 +2151,7 @@ impl AgentOrchestrator {
     /// no default is configured and the agent's own `model_settings` stand.
     ///
     /// A stored-but-unusable default is an error rather than a silent `None`:
-    /// see [`distri_types::stores::DefaultModelError`].
+    /// see [`distri_shared::stores::DefaultModelError`].
     pub async fn effective_default_model_settings(
         &self,
         injected: Option<ModelSettings>,
@@ -2181,7 +2181,7 @@ impl AgentOrchestrator {
             .get_server_settings()
             .await
             .map_err(|e| AgentError::Storage(e.to_string()))?;
-        distri_types::stores::resolve_default_model_settings(&settings, secret_store.as_ref())
+        distri_shared::stores::resolve_default_model_settings(&settings, secret_store.as_ref())
             .await
             .map_err(|e| AgentError::InvalidConfiguration(e.to_string()))
     }
@@ -2221,13 +2221,13 @@ impl AgentOrchestrator {
     /// here, not only the workspace default.
     pub async fn enforce_model_policy(
         &self,
-        agent_config: &distri_types::configuration::AgentConfig,
+        agent_config: &distri_shared::configuration::AgentConfig,
         workspace_id: Option<&str>,
     ) -> Result<(), AgentError> {
         let Some(policy) = self.model_policy.as_ref() else {
             return Ok(());
         };
-        let distri_types::configuration::AgentConfig::StandardAgent(def) = agent_config else {
+        let distri_shared::configuration::AgentConfig::StandardAgent(def) = agent_config else {
             return Ok(());
         };
         for ms in def
@@ -2246,11 +2246,11 @@ impl AgentOrchestrator {
 
     pub async fn hydrate_agent_model_settings(
         &self,
-        agent_config: &mut distri_types::configuration::AgentConfig,
+        agent_config: &mut distri_shared::configuration::AgentConfig,
     ) -> Result<(), AgentError> {
         let definition = match agent_config {
-            distri_types::configuration::AgentConfig::StandardAgent(def) => def,
-            distri_types::configuration::AgentConfig::WorkflowAgent(_) => return Ok(()),
+            distri_shared::configuration::AgentConfig::StandardAgent(def) => def,
+            distri_shared::configuration::AgentConfig::WorkflowAgent(_) => return Ok(()),
         };
         let Some(ref mut ms) = definition.model_settings else {
             return Ok(());
@@ -2265,13 +2265,13 @@ impl AgentOrchestrator {
     }
 
     pub fn apply_agent_overrides(
-        agent_config: &mut distri_types::configuration::AgentConfig,
+        agent_config: &mut distri_shared::configuration::AgentConfig,
         definition_overrides: Option<DefinitionOverrides>,
         default_model_settings: &Option<ModelSettings>,
     ) {
         let definition = match agent_config {
-            distri_types::configuration::AgentConfig::StandardAgent(ref mut def) => def,
-            distri_types::configuration::AgentConfig::WorkflowAgent(_) => {
+            distri_shared::configuration::AgentConfig::StandardAgent(ref mut def) => def,
+            distri_shared::configuration::AgentConfig::WorkflowAgent(_) => {
                 // Workflow agents don't support overrides or model merging
                 return;
             }
@@ -2309,13 +2309,13 @@ impl AgentOrchestrator {
 
     /// The one place an agent is loaded for a run (spec agent-versions V2):
     /// `name` (or `name@latest`) is the current definition, `name@N` the
-    /// saved version `N` from [`distri_types::stores::AgentStore::get_version`].
+    /// saved version `N` from [`distri_shared::stores::AgentStore::get_version`].
     /// An unknown agent is `NotFound`; an unknown version (or any `@N` on a
     /// host without history) is `AgentVersionNotFound`.
     pub async fn resolve_agent(
         &self,
-        agent: &distri_types::AgentRef,
-    ) -> Result<distri_types::configuration::AgentConfig, AgentError> {
+        agent: &distri_shared::AgentRef,
+    ) -> Result<distri_shared::configuration::AgentConfig, AgentError> {
         let Some(version_no) = agent.version_no() else {
             return self
                 .lookup_latest_agent(&agent.name)
@@ -2346,8 +2346,8 @@ impl AgentOrchestrator {
     pub async fn parse_run_ref(
         &self,
         agent_id: &str,
-    ) -> Result<distri_types::AgentRef, AgentError> {
-        let agent = distri_types::AgentRef::parse(agent_id)
+    ) -> Result<distri_shared::AgentRef, AgentError> {
+        let agent = distri_shared::AgentRef::parse(agent_id)
             .map_err(|e| AgentError::Validation(e.to_string()))?;
         if agent.version_no().is_some() {
             self.resolve_agent(&agent).await?;
@@ -2372,8 +2372,8 @@ impl AgentOrchestrator {
     pub async fn context_agent(
         &self,
         context: &ExecutorContext,
-    ) -> Option<distri_types::configuration::AgentConfig> {
-        self.resolve_agent(&distri_types::AgentRef::new(
+    ) -> Option<distri_shared::configuration::AgentConfig> {
+        self.resolve_agent(&distri_shared::AgentRef::new(
             context.agent_id.clone(),
             context.agent_version_no,
         ))
@@ -2387,11 +2387,11 @@ impl AgentOrchestrator {
     pub(crate) fn run_ref(
         agent_id: &str,
         context: &ExecutorContext,
-    ) -> Result<distri_types::AgentRef, AgentError> {
-        let agent = distri_types::AgentRef::parse(agent_id)
+    ) -> Result<distri_shared::AgentRef, AgentError> {
+        let agent = distri_shared::AgentRef::parse(agent_id)
             .map_err(|e| AgentError::Validation(e.to_string()))?;
         if agent.version_no().is_none() && agent.name == context.agent_id {
-            return Ok(distri_types::AgentRef::new(
+            return Ok(distri_shared::AgentRef::new(
                 agent.name,
                 context.agent_version_no,
             ));
@@ -2401,8 +2401,8 @@ impl AgentOrchestrator {
 
     /// An agent by name, id or reference (`name@N` loads that saved
     /// version; see [`Self::resolve_agent`]).
-    pub async fn get_agent(&self, name: &str) -> Option<distri_types::configuration::AgentConfig> {
-        match distri_types::AgentRef::parse(name) {
+    pub async fn get_agent(&self, name: &str) -> Option<distri_shared::configuration::AgentConfig> {
+        match distri_shared::AgentRef::parse(name) {
             Ok(agent) => self.resolve_agent(&agent).await.ok(),
             Err(_) => self.lookup_latest_agent(name).await,
         }
@@ -2412,7 +2412,7 @@ impl AgentOrchestrator {
     async fn lookup_latest_agent(
         &self,
         name: &str,
-    ) -> Option<distri_types::configuration::AgentConfig> {
+    ) -> Option<distri_shared::configuration::AgentConfig> {
         // Then try exact match in store (includes full package/agent names)
         if let Some(agent) = self.stores.agent_store.get(name).await {
             // Note: todos support is now handled via TodosDelegateTool in get_agent_tools
@@ -2451,7 +2451,7 @@ impl AgentOrchestrator {
     }
 
     fn agent_matches_simple_name(
-        agent: &distri_types::configuration::AgentConfig,
+        agent: &distri_shared::configuration::AgentConfig,
         target: &str,
     ) -> bool {
         let full_name = agent.get_name();
@@ -2466,30 +2466,30 @@ impl AgentOrchestrator {
     /// tree, each node carrying its state, agent and latest activity.
     pub async fn list_runs(
         &self,
-        query: distri_types::RunListQuery,
-    ) -> anyhow::Result<distri_types::RunListResponse> {
+        query: distri_shared::RunListQuery,
+    ) -> anyhow::Result<distri_shared::RunListResponse> {
         let rows = self.stores.task_store.list_run_tasks(&query).await?;
         let activity = self.run_activity(&rows).await?;
-        Ok(distri_types::runs::into_run_list(rows, &activity, &query))
+        Ok(distri_shared::runs::into_run_list(rows, &activity, &query))
     }
 
     /// The run rooted at `task_id` (a child id gives that child's subtree).
     /// `None` when the task is unknown to this tenant.
-    pub async fn get_run(&self, task_id: &str) -> anyhow::Result<Option<distri_types::RunSummary>> {
+    pub async fn get_run(&self, task_id: &str) -> anyhow::Result<Option<distri_shared::RunSummary>> {
         let rows = self.stores.task_store.get_run_tasks(task_id).await?;
         if rows.is_empty() {
             return Ok(None);
         }
         let activity = self.run_activity(&rows).await?;
-        Ok(distri_types::runs::build_run_tree(rows, &activity)
+        Ok(distri_shared::runs::build_run_tree(rows, &activity)
             .into_iter()
             .find(|r| r.task_id == task_id))
     }
 
     async fn run_activity(
         &self,
-        rows: &[distri_types::RunTaskRow],
-    ) -> anyhow::Result<std::collections::HashMap<String, distri_types::stores::TaskActivity>> {
+        rows: &[distri_shared::RunTaskRow],
+    ) -> anyhow::Result<std::collections::HashMap<String, distri_shared::stores::TaskActivity>> {
         let mut activity = std::collections::HashMap::with_capacity(rows.len());
         for row in rows {
             if let Some(a) = self.stores.task_store.task_activity(&row.task.id).await? {
@@ -2533,7 +2533,7 @@ impl AgentOrchestrator {
         // real time — otherwise the manual `/compact` endpoint would
         // succeed silently and the chat UI would stay stale until the
         // next agent turn.
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<distri_types::AgentEvent>(64);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<distri_shared::AgentEvent>(64);
         let broadcaster = self.runtime.broadcaster_arc();
         let relay_task_id = task.id.clone();
         let relay = tokio::spawn(async move {
@@ -2619,7 +2619,7 @@ impl AgentOrchestrator {
     pub async fn complete_tool(
         self: Arc<Self>,
         tool_call_id: &str,
-        tool_response: distri_types::ToolResponse,
+        tool_response: distri_shared::ToolResponse,
     ) -> Result<(), String> {
         self.complete_tool_call(tool_call_id, tool_response)
             .await
@@ -2631,7 +2631,7 @@ impl AgentOrchestrator {
     pub(crate) async fn complete_tool_legacy(
         self: Arc<Self>,
         tool_call_id: &str,
-        tool_response: distri_types::ToolResponse,
+        tool_response: distri_shared::ToolResponse,
     ) -> Result<(), String> {
         if let Some(workflow_store) = self.workflow_store.clone() {
             if let Ok(Some(task)) = self.stores.task_store.get_task(tool_call_id).await {
@@ -2708,7 +2708,7 @@ impl AgentOrchestrator {
         self: Arc<Self>,
         run_task_id: &str,
         wait_task_id: &str,
-        tool_response: distri_types::ToolResponse,
+        tool_response: distri_shared::ToolResponse,
         workflow_store: Arc<dyn distri_workflow::WorkflowStore>,
     ) -> Result<(), String> {
         let steps = workflow_store
@@ -2725,7 +2725,7 @@ impl AgentOrchestrator {
         let result = serde_json::to_value(&tool_response).map_err(|e| e.to_string())?;
         let now = chrono::Utc::now();
         let updated = distri_workflow::WorkflowStepState {
-            status: distri_types::TaskStatus::Completed,
+            status: distri_shared::TaskStatus::Completed,
             result: Some(result),
             error: None,
             completed_at: Some(now),
@@ -2739,13 +2739,13 @@ impl AgentOrchestrator {
 
         self.stores
             .task_store
-            .update_task_status(wait_task_id, distri_types::TaskStatus::Completed)
+            .update_task_status(wait_task_id, distri_shared::TaskStatus::Completed)
             .await
             .map_err(|e| e.to_string())?;
 
         self.stores
             .task_store
-            .update_task_status(run_task_id, distri_types::TaskStatus::Running)
+            .update_task_status(run_task_id, distri_shared::TaskStatus::Running)
             .await
             .map_err(|e| e.to_string())?;
 
@@ -2805,7 +2805,7 @@ impl AgentOrchestrator {
         let self_inner = self.clone();
         let run_task_id_for_ctx = run_task_id.clone();
 
-        distri_types::context::with_user_and_workspace(
+        distri_shared::context::with_user_and_workspace(
             user_id.clone(),
             workspace_uuid,
             async move {
@@ -2829,9 +2829,9 @@ impl AgentOrchestrator {
                     self_inner.clone(),
                     agent_id,
                     // A message must have a part; the workflow's resume path ignores it.
-                    distri_types::Message {
-                        role: distri_types::MessageRole::User,
-                        parts: vec![distri_types::Part::Text(
+                    distri_shared::Message {
+                        role: distri_shared::MessageRole::User,
+                        parts: vec![distri_shared::Part::Text(
                             r#"{"workflow_resume":true}"#.to_string(),
                         )],
                         ..Default::default()
@@ -2916,7 +2916,7 @@ impl AgentOrchestrator {
         // Convert Vec<Part> back to Value for API compatibility
         let value = if result.len() == 1 {
             match &result[0] {
-                distri_types::Part::Data(data) => data.clone(),
+                distri_shared::Part::Data(data) => data.clone(),
                 _ => serde_json::json!({"result": result}),
             }
         } else {
@@ -3078,13 +3078,13 @@ fn parse_structured_output(raw: &str) -> serde_json::Value {
 /// registry) without injecting env vars. Used by the top-level distri
 /// orchestrator, which authenticates via the `x-connection-id` proxy path.
 async fn resolve_declared_connections(
-    stores: &distri_types::stores::InitializedStores,
+    stores: &distri_shared::stores::InitializedStores,
     agent_name: &str,
-    requirements: &[distri_types::connections::ConnectionRequirement],
+    requirements: &[distri_shared::connections::ConnectionRequirement],
     context: &Arc<ExecutorContext>,
 ) -> Result<(), AgentError> {
     use crate::connections::{ConnectionResolver, DefaultResolver, ResolveCtx};
-    use distri_types::connections::Connection;
+    use distri_shared::connections::Connection;
 
     let conn_store = match stores.connection_store.as_ref() {
         Some(s) => s,
@@ -3124,7 +3124,7 @@ async fn resolve_declared_connections(
         // top-level distri orchestrator agent which manages user connections.
         if req.provider.as_deref() == Some("*") {
             for c in &ws_connections {
-                if c.status != distri_types::connections::ConnectionStatus::Connected {
+                if c.status != distri_shared::connections::ConnectionStatus::Connected {
                     continue;
                 }
                 // Hide the system-seeded DistriNative connection from the
@@ -3134,7 +3134,7 @@ async fn resolve_declared_connections(
                     continue;
                 }
                 let provider_tag = match &c.auth {
-                    distri_types::connections::ConnectionAuth::Oauth {
+                    distri_shared::connections::ConnectionAuth::Oauth {
                         provider, scopes, ..
                     } => format!(
                         ", provider: {}, scopes: [{}]",
@@ -3159,12 +3159,12 @@ async fn resolve_declared_connections(
             let mut found = None;
             for c in ws_connections.iter() {
                 let matches_provider = match &c.auth {
-                    distri_types::connections::ConnectionAuth::Oauth { provider: p, .. } => {
+                    distri_shared::connections::ConnectionAuth::Oauth { provider: p, .. } => {
                         p.name == provider
                     }
-                    distri_types::connections::ConnectionAuth::Custom { .. } => c.name == provider,
-                    distri_types::connections::ConnectionAuth::DistriNative => provider == "distri",
-                    distri_types::connections::ConnectionAuth::None => c.name == provider,
+                    distri_shared::connections::ConnectionAuth::Custom { .. } => c.name == provider,
+                    distri_shared::connections::ConnectionAuth::DistriNative => provider == "distri",
+                    distri_shared::connections::ConnectionAuth::None => c.name == provider,
                 };
                 if matches_provider {
                     found = Some(c.clone());
@@ -3212,7 +3212,7 @@ async fn resolve_declared_connections(
 
         // Scope check (OAuth). Reads the connection's embedded auth directly.
         if !req.scopes.is_empty() {
-            if let distri_types::connections::ConnectionAuth::Oauth {
+            if let distri_shared::connections::ConnectionAuth::Oauth {
                 scopes: granted, ..
             } = &connection.auth
             {
@@ -3257,7 +3257,7 @@ async fn resolve_declared_connections(
                     }
                 }
                 let scopes_tag = match &connection.auth {
-                    distri_types::connections::ConnectionAuth::Oauth { scopes, .. } => {
+                    distri_shared::connections::ConnectionAuth::Oauth { scopes, .. } => {
                         format!(", scopes: [{}]", scopes.join(", "))
                     }
                     _ => String::new(),
@@ -3342,14 +3342,14 @@ async fn resolve_declared_connections(
                                 web_app_url.trim_end_matches('/'),
                                 code
                             );
-                            let reply = distri_types::channel_commands::ChannelReply {
+                            let reply = distri_shared::channel_commands::ChannelReply {
                                 text: format!(
                                     "🔒 *{}* needs to be configured for you. \
                                      Tap *Configure* below to authorize.",
                                     connection.name
                                 ),
                                 buttons: vec![vec![
-                                    distri_types::channel_commands::ChannelButton::Url {
+                                    distri_shared::channel_commands::ChannelButton::Url {
                                         label: "Configure".to_string(),
                                         url,
                                     },
@@ -3432,7 +3432,7 @@ async fn resolve_declared_connections(
 /// none of them were resolved (no `inject_connection_env`, no `x-connection-id`,
 /// no proxy hit). Helps catch definitions that carry unused connections.
 pub async fn warn_unused_connections(
-    definition: &distri_types::StandardDefinition,
+    definition: &distri_shared::StandardDefinition,
     context: &Arc<ExecutorContext>,
 ) {
     if definition.connections.is_empty() {

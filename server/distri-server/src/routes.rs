@@ -11,11 +11,11 @@ use distri_core::agent::{parse_agent_markdown_content, AgentOrchestrator};
 use distri_core::secrets::SecretResolver;
 use distri_core::types::UpdateThreadRequest;
 use distri_core::{AgentError, MessageFilter};
-use distri_types::configuration::AgentConfigWithTools;
-use distri_types::configuration::ServerConfig;
-use distri_types::stores::{VoteMessageRequest, VoteType};
-use distri_types::StandardDefinition;
-use distri_types::{
+use distri_shared::configuration::AgentConfigWithTools;
+use distri_shared::configuration::ServerConfig;
+use distri_shared::stores::{VoteMessageRequest, VoteType};
+use distri_shared::StandardDefinition;
+use distri_shared::{
     ExternalTool, InlineHookResponse, Message, ModelSettings, ModelSettingsOverride,
 };
 use futures_util::StreamExt;
@@ -205,12 +205,12 @@ pub fn distri(cfg: &mut web::ServiceConfig) {
 pub struct AgentWithStats {
     #[serde(flatten)]
     #[schema(value_type = Object)]
-    config: distri_types::configuration::AgentConfig,
+    config: distri_shared::configuration::AgentConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
-    stats: Option<distri_types::stores::AgentStatsInfo>,
+    stats: Option<distri_shared::stores::AgentStatsInfo>,
     /// Cloud-specific metadata (optional, only present in cloud responses)
     #[serde(flatten, default)]
-    cloud: distri_types::configuration::AgentCloudMetadata,
+    cloud: distri_shared::configuration::AgentCloudMetadata,
     /// Whether this agent can execute in the caller's runtime (set by the
     /// `?runtime=cli|cloud|browser` query param). When the query param is
     /// omitted this stays `None` and is omitted from the JSON.
@@ -225,7 +225,7 @@ pub struct ListAgentsQuery {
     /// caller in that runtime may call it (see
     /// `StandardDefinition::resolve_request_runtime`).
     #[serde(default)]
-    runtime: Option<distri_types::RuntimeMode>,
+    runtime: Option<distri_shared::RuntimeMode>,
 }
 
 #[utoipa::path(
@@ -262,7 +262,7 @@ async fn list_agents(
             // Compute the `runnable` flag only when the caller specified a runtime.
             let runnable = caller_runtime.as_ref().map(|current| {
                 match &config {
-                    distri_types::configuration::AgentConfig::StandardAgent(def) => {
+                    distri_shared::configuration::AgentConfig::StandardAgent(def) => {
                         def.resolve_request_runtime(current).is_ok()
                     }
                     // Non-standard agents (workflows etc.) have no runtime constraint;
@@ -302,7 +302,7 @@ async fn list_agent_cards(
         .into_iter()
         .map(|(config, _cloud)| {
             let mut card = config.to_card(server_config);
-            distri_types::a2a_extensions::set_card_extensions(&mut card, durable);
+            distri_shared::a2a_extensions::set_card_extensions(&mut card, durable);
             card
         })
         .collect();
@@ -600,7 +600,7 @@ async fn get_agent_definition(
 ) -> HttpResponse {
     let agent_id = agent_ref_from_path(&id.into_inner());
     // `name@N`: that saved version's definition.
-    if let Ok(agent) = distri_types::AgentRef::parse(&agent_id) {
+    if let Ok(agent) = distri_shared::AgentRef::parse(&agent_id) {
         if agent.version_no().is_some() {
             if let Err(e) = executor.resolve_agent(&agent).await {
                 if let Some(resp) = agent_ref_error(&e) {
@@ -627,7 +627,7 @@ async fn get_agent_definition(
     let context = Arc::default();
     match agent {
         Some(agent) => match &agent {
-            distri_types::configuration::AgentConfig::StandardAgent(def) => {
+            distri_shared::configuration::AgentConfig::StandardAgent(def) => {
                 let markdown = build_markdown_from_definition(def);
                 let tools = executor
                     .get_agent_tools(def, &context)
@@ -644,7 +644,7 @@ async fn get_agent_definition(
                     cloud: cloud_metadata,
                 })
             }
-            distri_types::configuration::AgentConfig::WorkflowAgent(_) => {
+            distri_shared::configuration::AgentConfig::WorkflowAgent(_) => {
                 // Workflow agents have no LLM-callable tools and no markdown
                 // body. The DAG / triggers / input_schema all live on the
                 // flattened `agent` envelope.
@@ -720,7 +720,7 @@ async fn validate_agent_handler(
 
     // Extract provider from agent config
     let def = match &agent {
-        distri_types::configuration::AgentConfig::StandardAgent(d) => d,
+        distri_shared::configuration::AgentConfig::StandardAgent(d) => d,
         _ => {
             return HttpResponse::BadRequest().json(json!({
                 "error": "WorkflowAgent does not support this endpoint"
@@ -730,7 +730,7 @@ async fn validate_agent_handler(
     let provider = def
         .model_settings()
         .map(|ms| ms.inner.provider.clone())
-        .unwrap_or(distri_types::ModelProvider::OpenAI {});
+        .unwrap_or(distri_shared::ModelProvider::OpenAI {});
 
     // Check for missing provider secrets
     let secret_store = executor.stores.secret_store.clone();
@@ -883,7 +883,7 @@ async fn a2a_handler(
         .as_ref()
         .map(|c| c.capabilities.extensions.clone())
         .unwrap_or_default();
-    card_extensions.extend(distri_types::a2a_extensions::card_extensions(durable));
+    card_extensions.extend(distri_shared::a2a_extensions::card_extensions(durable));
     if let Some(uri) = activation.missing_required(&card_extensions) {
         let resp = distri_a2a::JsonRpcResponse::error(
             req.id.clone(),
@@ -914,13 +914,13 @@ async fn a2a_handler(
     // Workspace-level default model settings, injected by cloud middleware.
     let workspace_model_settings = http_request
         .extensions()
-        .get::<distri_types::ModelSettings>()
+        .get::<distri_shared::ModelSettings>()
         .cloned();
 
     // Who is calling, injected by cloud's auth middleware.
     let caller = http_request
         .extensions()
-        .get::<distri_types::RequestCaller>()
+        .get::<distri_shared::RequestCaller>()
         .cloned();
 
     let result = distri_core::a2a::A2AService::new(executor.clone())
@@ -1109,7 +1109,7 @@ async fn llm_execute(
             Ok(history) => {
                 for (_task, task_messages) in history {
                     for task_msg in task_messages {
-                        if let distri_types::TaskMessage::Message(msg) = task_msg {
+                        if let distri_shared::TaskMessage::Message(msg) = task_msg {
                             all_messages.push(msg);
                         }
                     }
@@ -1132,7 +1132,7 @@ async fn llm_execute(
     // Load agent model settings if agent_id is provided, then workspace settings.
     let workspace_model_settings = http_request
         .extensions()
-        .get::<distri_types::ModelSettings>()
+        .get::<distri_shared::ModelSettings>()
         .cloned();
 
     // Injected settings win over the server's own stored default, same as in
@@ -1167,7 +1167,7 @@ async fn llm_execute(
     let tools = payload
         .tools
         .iter()
-        .map(|t| Arc::new(t.clone()) as Arc<dyn distri_types::Tool>)
+        .map(|t| Arc::new(t.clone()) as Arc<dyn distri_shared::Tool>)
         .collect();
 
     let headers = payload.headers.clone();
@@ -1214,10 +1214,10 @@ async fn llm_execute(
         payload
             .messages
             .iter()
-            .find(|m| m.role == distri_types::MessageRole::User)
+            .find(|m| m.role == distri_shared::MessageRole::User)
             .and_then(|m| {
                 m.parts.iter().find_map(|p| {
-                    if let distri_types::Part::Text(text) = p {
+                    if let distri_shared::Part::Text(text) = p {
                         Some(text.chars().take(100).collect::<String>())
                     } else {
                         None
@@ -1229,7 +1229,7 @@ async fn llm_execute(
     // Use the new LlmExecuteService to handle thread/task creation and execution
     let caller = http_request
         .extensions()
-        .get::<distri_types::RequestCaller>()
+        .get::<distri_shared::RequestCaller>()
         .cloned();
     let service = distri_core::llm_service::LlmExecuteService::new(executor.get_ref().clone())
         .with_caller(caller);
@@ -1314,7 +1314,7 @@ async fn list_threads_handler(
         .as_ref()
         .map(|s| s.split(',').map(String::from).collect());
 
-    let filter = distri_types::stores::ThreadListFilter {
+    let filter = distri_shared::stores::ThreadListFilter {
         agent_id: query.agent_id.clone(),
         external_id: query.external_id.clone(),
         attributes: query.filter.clone(),
@@ -1667,12 +1667,12 @@ struct ListTasksQuery {
     offset: Option<u32>,
 }
 
-use distri_types::stores::TaskWithActivity;
+use distri_shared::stores::TaskWithActivity;
 
 /// A task row + its monitor projection (typed; serde flattens both).
 fn task_with_activity(
-    task: &distri_types::Task,
-    activity: Option<distri_types::stores::TaskActivity>,
+    task: &distri_shared::Task,
+    activity: Option<distri_shared::stores::TaskActivity>,
 ) -> TaskWithActivity {
     TaskWithActivity {
         task: task.clone(),
@@ -1831,7 +1831,7 @@ async fn task_events_handler(
             .filter_map(|v| v.to_str().ok()),
     );
     let echo = active.echo(
-        &distri_types::a2a_extensions::card_extensions(executor.durable_runs_for_caller().await)
+        &distri_shared::a2a_extensions::card_extensions(executor.durable_runs_for_caller().await)
             .iter()
             .map(|e| e.uri.clone())
             .collect::<Vec<_>>(),
@@ -1893,7 +1893,7 @@ async fn compact_task_handler(
 ) -> HttpResponse {
     let task_id = path.into_inner();
     match executor.compact_task(&task_id).await {
-        Ok(Some(result)) => HttpResponse::Ok().json(distri_types::CompactTaskResponse {
+        Ok(Some(result)) => HttpResponse::Ok().json(distri_shared::CompactTaskResponse {
             compacted: true,
             reason: None,
             tier: result.tier.clone(),
@@ -1902,7 +1902,7 @@ async fn compact_task_handler(
             entries_affected: Some(result.entries_affected),
             usage_ratio: Some(result.usage_ratio),
         }),
-        Ok(None) => HttpResponse::Ok().json(distri_types::CompactTaskResponse::nothing_to_compact(
+        Ok(None) => HttpResponse::Ok().json(distri_shared::CompactTaskResponse::nothing_to_compact(
             "No entries to compact",
         )),
         Err(e) => HttpResponse::InternalServerError().json(json!({
@@ -1975,14 +1975,14 @@ async fn create_agent(
     // AgentConfig enum (workflow_agent / standard_agent). Markdown bodies
     // always parse as StandardDefinition. We normalise to AgentConfig before
     // registering so workflow agents are persisted as a workflow variant.
-    let agent_config: distri_types::configuration::AgentConfig =
+    let agent_config: distri_shared::configuration::AgentConfig =
         if content_type.contains("application/json") {
             // Try the discriminated AgentConfig first; fall back to a bare
             // StandardDefinition for clients that haven't been updated.
-            match serde_json::from_slice::<distri_types::configuration::AgentConfig>(&body) {
+            match serde_json::from_slice::<distri_shared::configuration::AgentConfig>(&body) {
                 Ok(cfg) => cfg,
                 Err(_) => match serde_json::from_slice::<StandardDefinition>(&body) {
-                    Ok(def) => distri_types::configuration::AgentConfig::StandardAgent(def),
+                    Ok(def) => distri_shared::configuration::AgentConfig::StandardAgent(def),
                     Err(e) => {
                         return HttpResponse::BadRequest().json(json!({
                             "error": format!("Failed to parse agent JSON: {}", e)
@@ -2000,7 +2000,7 @@ async fn create_agent(
                 }
             };
             match parse_agent_markdown_content(&content).await {
-                Ok(def) => distri_types::configuration::AgentConfig::StandardAgent(def),
+                Ok(def) => distri_shared::configuration::AgentConfig::StandardAgent(def),
                 Err(e) => {
                     return HttpResponse::BadRequest().json(json!({
                         "error": format!("Failed to parse agent markdown: {}", e)
@@ -2012,7 +2012,7 @@ async fn create_agent(
     // Variant-specific validation. Standard agents need their builtin /
     // dynamic tool names checked. Workflow agents need their channel-command
     // surface validated before they reach the store.
-    if let distri_types::configuration::AgentConfig::StandardAgent(ref definition) = agent_config {
+    if let distri_shared::configuration::AgentConfig::StandardAgent(ref definition) = agent_config {
         if let Some(ref tools) = definition.tools {
             let invalid = tools.invalid_builtin_tools();
             if !invalid.is_empty() {
@@ -2020,7 +2020,7 @@ async fn create_agent(
                     "error": format!(
                         "Unknown builtin tool(s): {}. Valid tools: {}",
                         invalid.join(", "),
-                        distri_types::VALID_BUILTIN_TOOLS.join(", ")
+                        distri_shared::VALID_BUILTIN_TOOLS.join(", ")
                     )
                 }));
             }
@@ -2031,7 +2031,7 @@ async fn create_agent(
                 }
             }
         }
-    } else if let distri_types::configuration::AgentConfig::WorkflowAgent(ref def) = agent_config {
+    } else if let distri_shared::configuration::AgentConfig::WorkflowAgent(ref def) = agent_config {
         match serde_json::from_value::<distri_workflow::WorkflowDefinition>(def.definition.clone())
         {
             Ok(wf) => {
@@ -2073,7 +2073,7 @@ async fn create_agent(
         .await
     {
         match &agent_config {
-            distri_types::configuration::AgentConfig::StandardAgent(definition) => {
+            distri_shared::configuration::AgentConfig::StandardAgent(definition) => {
                 let markdown = build_markdown_from_definition(definition);
                 let context = Arc::default();
                 let tools = executor
@@ -2093,7 +2093,7 @@ async fn create_agent(
                     cloud,
                 })
             }
-            distri_types::configuration::AgentConfig::WorkflowAgent(_) => {
+            distri_shared::configuration::AgentConfig::WorkflowAgent(_) => {
                 HttpResponse::Ok().json(AgentConfigWithTools {
                     agent,
                     resolved_tools: Vec::new(),
@@ -2181,7 +2181,7 @@ async fn update_agent(
                 "error": format!(
                     "Unknown builtin tool(s): {}. Valid tools: {}",
                     invalid.join(", "),
-                    distri_types::VALID_BUILTIN_TOOLS.join(", ")
+                    distri_shared::VALID_BUILTIN_TOOLS.join(", ")
                 )
             }));
         }
@@ -2193,12 +2193,12 @@ async fn update_agent(
     }
 
     // One environment per agent (same rules as create).
-    let mut agent_config = distri_types::configuration::AgentConfig::StandardAgent(definition);
+    let mut agent_config = distri_shared::configuration::AgentConfig::StandardAgent(definition);
     if let Err(e) = executor.prepare_agent_for_save(&mut agent_config).await {
         return HttpResponse::UnprocessableEntity().json(json!({ "error": e }));
     }
     let definition = match agent_config {
-        distri_types::configuration::AgentConfig::StandardAgent(def) => def,
+        distri_shared::configuration::AgentConfig::StandardAgent(def) => def,
         _ => {
             return HttpResponse::InternalServerError()
                 .json(json!({ "error": "agent changed type while being saved" }));
@@ -2248,7 +2248,7 @@ async fn update_agent(
 /// appear in the response.
 async fn proxy_request_handler(
     executor: web::Data<Arc<AgentOrchestrator>>,
-    body: web::Json<distri_types::http_request::HttpRequestInput>,
+    body: web::Json<distri_shared::http_request::HttpRequestInput>,
 ) -> HttpResponse {
     use distri_core::tools::request::execute_http_request;
     use distri_core::tools::resolve::ResolveContext;
@@ -2297,7 +2297,7 @@ async fn delete_agent(
             {
                 // Bindings are per workspace; the caller's is the agent's.
                 let workspace_id =
-                    distri_types::context::current_workspace_id().map(|w| w.to_string());
+                    distri_shared::context::current_workspace_id().map(|w| w.to_string());
                 if let Err(err) = registry.unregister(&name, workspace_id.as_deref()).await {
                     tracing::warn!(error = %err, agent = %name, "unregister workflow triggers");
                 }
@@ -2372,7 +2372,7 @@ async fn get_agent_dag(
 #[derive(Deserialize)]
 struct CompleteToolRequest {
     tool_call_id: String,
-    tool_response: distri_types::ToolResponse,
+    tool_response: distri_shared::ToolResponse,
 }
 
 /// Complete an external tool execution. Durable mode (S3): a duplicate is
@@ -2474,7 +2474,7 @@ async fn claim_pending_call_handler(
     request: web::Json<ClaimPendingCallRequest>,
     executor: web::Data<Arc<AgentOrchestrator>>,
 ) -> HttpResponse {
-    use distri_types::ClientClaimOutcome;
+    use distri_shared::ClientClaimOutcome;
     let id = path.into_inner();
     let req = request.into_inner();
     let lease = std::time::Duration::from_secs(req.lease_secs.unwrap_or(60).clamp(1, 3600));
@@ -2571,7 +2571,7 @@ mod tests {
 
     #[actix_rt::test]
     async fn delete_agent_unregisters_its_triggers() {
-        use distri_types::workflow_triggers::WorkflowTrigger;
+        use distri_shared::workflow_triggers::WorkflowTrigger;
         use distri_workflow::{
             EntryPoint, InMemoryWorkflowTriggerRegistry, WorkflowDefinition, WorkflowStep,
             WorkflowTriggerRegistry,
@@ -2692,13 +2692,13 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    fn pending_call(id: &str, task_id: &str, thread_id: &str) -> distri_types::NewPendingCall {
-        distri_types::NewPendingCall {
+    fn pending_call(id: &str, task_id: &str, thread_id: &str) -> distri_shared::NewPendingCall {
+        distri_shared::NewPendingCall {
             id: id.into(),
             workspace_id: None,
             task_id: task_id.into(),
             thread_id: thread_id.into(),
-            kind: distri_types::PendingCallKind::ClientTool,
+            kind: distri_shared::PendingCallKind::ClientTool,
             tool_name: Some("pick".into()),
             request: json!({ "tool_call_id": id, "tool_name": "pick", "input": {} }),
             deadline: None,
@@ -2710,7 +2710,7 @@ mod tests {
     /// 200 — never a 404 that tells the two apart, never the other's calls.
     #[actix_rt::test]
     async fn pending_calls_of_unknown_or_unreadable_threads_are_empty() {
-        use distri_types::PendingCallStore as _;
+        use distri_shared::PendingCallStore as _;
         let store = distri_core::InMemoryDurableStore::default();
         let executor = durable_executor(store.clone()).await;
         // Someone else's run: its rows are not in this caller's stores.
@@ -2757,13 +2757,13 @@ mod tests {
     #[actix_rt::test]
     async fn task_events_follow_the_extensions_header() {
         use actix_web::Responder as _;
-        use distri_types::{AgentEvent, AgentEventType};
+        use distri_shared::{AgentEvent, AgentEventType};
         let temp_dir = tempdir().unwrap();
         let executor = build_executor(temp_dir.path()).await;
 
         for header in [
             None,
-            Some(distri_types::a2a_extensions::DistriExtension::ClientTools.uri()),
+            Some(distri_shared::a2a_extensions::DistriExtension::ClientTools.uri()),
         ] {
             let task_id = uuid::Uuid::new_v4().to_string();
             executor
@@ -2843,29 +2843,29 @@ mod tests {
     /// An agent store with history: each save is a version (spec
     /// agent-versions V2), like cloud's `agent_config_versions`.
     #[derive(Default)]
-    struct HistoryStore(std::sync::Mutex<HashMap<String, Vec<distri_types::AgentConfig>>>);
+    struct HistoryStore(std::sync::Mutex<HashMap<String, Vec<distri_shared::AgentConfig>>>);
 
     #[async_trait::async_trait]
-    impl distri_types::stores::AgentStore for HistoryStore {
+    impl distri_shared::stores::AgentStore for HistoryStore {
         async fn list(
             &self,
             _c: Option<String>,
             _l: Option<usize>,
-        ) -> (Vec<distri_types::AgentConfig>, Option<String>) {
+        ) -> (Vec<distri_shared::AgentConfig>, Option<String>) {
             let all = self.0.lock().unwrap();
             (
                 all.values().filter_map(|v| v.last().cloned()).collect(),
                 None,
             )
         }
-        async fn get(&self, name: &str) -> Option<distri_types::AgentConfig> {
+        async fn get(&self, name: &str) -> Option<distri_shared::AgentConfig> {
             self.0.lock().unwrap().get(name)?.last().cloned()
         }
-        async fn get_version(&self, name: &str, n: u32) -> Option<distri_types::AgentConfig> {
+        async fn get_version(&self, name: &str, n: u32) -> Option<distri_shared::AgentConfig> {
             let all = self.0.lock().unwrap();
             all.get(name)?.get((n as usize).checked_sub(1)?).cloned()
         }
-        async fn register(&self, c: distri_types::AgentConfig) -> anyhow::Result<()> {
+        async fn register(&self, c: distri_shared::AgentConfig) -> anyhow::Result<()> {
             self.0
                 .lock()
                 .unwrap()
@@ -2874,7 +2874,7 @@ mod tests {
                 .push(c);
             Ok(())
         }
-        async fn update(&self, c: distri_types::AgentConfig) -> anyhow::Result<()> {
+        async fn update(&self, c: distri_shared::AgentConfig) -> anyhow::Result<()> {
             self.register(c).await
         }
         async fn clear(&self) -> anyhow::Result<()> {
@@ -2969,7 +2969,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|e| e["uri"] == distri_types::a2a_extensions::AGENT_EXTENSION_URI)
+                .find(|e| e["uri"] == distri_shared::a2a_extensions::AGENT_EXTENSION_URI)
                 .cloned()
                 .unwrap();
             assert_eq!(ext["params"]["version_no"], 1, "{uri}");

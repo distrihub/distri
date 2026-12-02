@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use distri_parsers::get_available_tools;
-use distri_types::{Action, AgentPlan, Part, PlanStep};
+use distri_shared::{Action, AgentPlan, Part, PlanStep};
 
 use crate::{
     agent::{strategy::planning::PlanningStrategy, ExecutorContext},

@@ -11,7 +11,7 @@
 #[cfg(test)]
 mod tests {
     use crate::*;
-    use distri_types::TaskStatus;
+    use distri_shared::TaskStatus;
     use std::collections::HashMap;
 
     fn wf_with_one_checkpoint() -> WorkflowDefinition {
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn code_with_side_effecting_script_calls_is_not_replay_safe() {
-        use distri_types::script_sdk::ScriptCallRecord;
+        use distri_shared::script_sdk::ScriptCallRecord;
         let code = WorkflowStep::code("c", "export default () => 1");
         let call = |op: &str, side_effect: bool| ScriptCallRecord {
             seq: 1,

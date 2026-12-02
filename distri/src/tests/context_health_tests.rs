@@ -1,4 +1,4 @@
-use distri_types::{
+use distri_shared::{
     ContextBudget,
     events::{AgentEventType, RunUsage},
 };

@@ -7,7 +7,7 @@ mod tests {
     use actix_web::{test, web, App};
     use distri_core::agent::{parse_agent_markdown_content, AgentOrchestrator};
     use distri_core::AgentOrchestratorBuilder;
-    use distri_types::configuration::{
+    use distri_shared::configuration::{
         AgentConfig, DbConnectionConfig, MetadataStoreConfig, ServerConfig, StoreConfig,
     };
     use serde_json::{json, Value};

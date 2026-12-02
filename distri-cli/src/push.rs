@@ -311,8 +311,8 @@ async fn checkout_agents(client: &Distri, dir: &Path) -> Result<()> {
 
 async fn checkout_skills(client: &Distri, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).await?;
-    let filter = distri_types::stores::SkillFilter {
-        scope: distri_types::stores::SkillScope::Workspace,
+    let filter = distri_shared::stores::SkillFilter {
+        scope: distri_shared::stores::SkillScope::Workspace,
         ..Default::default()
     };
     let resp = client.list_skills(&filter).await?;
@@ -453,7 +453,7 @@ pub async fn handle_install(client: &Distri, reference: &str) -> Result<()> {
 fn parse_yaml_frontmatter(
     raw: &str,
     src: &str,
-) -> Result<(distri_types::stores::SkillFrontmatter, String)> {
+) -> Result<(distri_shared::stores::SkillFrontmatter, String)> {
     let trimmed = raw.trim_start();
     let rest = trimmed
         .strip_prefix("---")
@@ -463,7 +463,7 @@ fn parse_yaml_frontmatter(
         .ok_or_else(|| anyhow::anyhow!("{}: missing closing `---`", src))?;
     let fm_str = &rest[..end];
     let body = rest[end + 4..].trim_start_matches('\n').to_string();
-    let fm: distri_types::stores::SkillFrontmatter = serde_yaml::from_str(fm_str)
+    let fm: distri_shared::stores::SkillFrontmatter = serde_yaml::from_str(fm_str)
         .with_context(|| format!("parsing YAML frontmatter from {}", src))?;
     Ok((fm, body))
 }

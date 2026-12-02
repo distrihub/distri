@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
-use distri_types::configuration::ObjectStorageConfig;
+use distri_shared::configuration::ObjectStorageConfig;
 use object_store::ObjectStore;
 
 /// Build an object store instance from configuration

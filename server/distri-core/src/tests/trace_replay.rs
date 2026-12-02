@@ -303,7 +303,7 @@ impl TraceReplayExecutor {
                     .collect();
 
                 let usage = if call.input_tokens.is_some() || call.output_tokens.is_some() {
-                    Some(distri_types::TokenUsage {
+                    Some(distri_shared::TokenUsage {
                         input_tokens: call.input_tokens.unwrap_or(0),
                         output_tokens: call.output_tokens.unwrap_or(0),
                         total_tokens: call.input_tokens.unwrap_or(0)

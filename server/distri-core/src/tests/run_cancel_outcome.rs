@@ -8,8 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use distri_types::stores::CreateTaskInput;
-use distri_types::{AgentEvent, CreateThreadRequest, TaskStatus};
+use distri_shared::stores::CreateTaskInput;
+use distri_shared::{AgentEvent, CreateThreadRequest, TaskStatus};
 
 use crate::a2a::stream::run_and_settle;
 use crate::agent::{AgentEventType, ExecutorContext, InvokeResult};
@@ -225,8 +225,8 @@ async fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 /// signal, so nothing stopped it and followers never saw it end.
 #[tokio::test]
 async fn cancel_of_a_detached_child_after_its_root_finished_stops_it() {
-    use distri_types::invocation::{AgentRef, Invocation, InvocationResult, Target};
-    use distri_types::{ModelProvider, ModelSettings, ModelSettingsInner, StandardDefinition};
+    use distri_shared::invocation::{AgentRef, Invocation, InvocationResult, Target};
+    use distri_shared::{ModelProvider, ModelSettings, ModelSettingsInner, StandardDefinition};
     use futures::StreamExt;
     use std::sync::atomic::Ordering;
 
@@ -256,7 +256,7 @@ async fn cancel_of_a_detached_child_after_its_root_finished_stops_it() {
 
     let target = Target {
         agent: AgentRef::named("slow"),
-        message: distri_types::Message::user("go".to_string(), None),
+        message: distri_shared::Message::user("go".to_string(), None),
         executor: None,
     };
     let child = match root

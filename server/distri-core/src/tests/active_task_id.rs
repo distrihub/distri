@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use distri_types::stores::CreateTaskInput;
-use distri_types::{CreateThreadRequest, TaskStatus};
+use distri_shared::stores::CreateTaskInput;
+use distri_shared::{CreateThreadRequest, TaskStatus};
 
 use crate::tests::helpers::test_store_config;
 use crate::AgentOrchestratorBuilder;

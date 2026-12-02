@@ -63,7 +63,7 @@ fn test_jsonl_invalid_parsing() {
 
     // Should return JSON parsing error
     match result {
-        Err(distri_types::AgentError::JsonParsingFailed(content, _msg)) => {
+        Err(distri_shared::AgentError::JsonParsingFailed(content, _msg)) => {
             assert!(content.contains("Line 2"));
             // Don't check specific error message as it can vary
         }

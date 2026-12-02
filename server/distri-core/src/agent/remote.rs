@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use distri_types::{configuration::AgentConfig, AgentEventType, RemoteTaskRunner, Tool};
+use distri_shared::{configuration::AgentConfig, AgentEventType, RemoteTaskRunner, Tool};
 use futures_util::StreamExt;
 
 use crate::{

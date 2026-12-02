@@ -1,6 +1,6 @@
 use super::RESULT_PREFIX;
 use crate::colors::{COLOR_CYAN, COLOR_GRAY, COLOR_RESET};
-use distri_types::{Part, ToolResponse};
+use distri_shared::{Part, ToolResponse};
 use std::io::Write;
 
 /// Render search tool results.

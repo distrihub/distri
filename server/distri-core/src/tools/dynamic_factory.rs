@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use distri_types::dynamic_tool::DynamicToolFactory;
-use distri_types::http_request::{HttpFactoryConfig, HttpFactoryToolInput};
-use distri_types::mock_tool::MockFactoryConfig;
-use distri_types::{Part, Tool, ToolContext};
+use distri_shared::dynamic_tool::DynamicToolFactory;
+use distri_shared::http_request::{HttpFactoryConfig, HttpFactoryToolInput};
+use distri_shared::mock_tool::MockFactoryConfig;
+use distri_shared::{Part, Tool, ToolContext};
 use serde_json::json;
 
 use crate::agent::ExecutorContext;
@@ -136,7 +136,7 @@ impl Tool for HttpFactoryTool {
 
     async fn execute(
         &self,
-        _tool_call: distri_types::ToolCall,
+        _tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         Err(anyhow::anyhow!("{} requires ExecutorContext", self.name))

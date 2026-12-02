@@ -15,7 +15,7 @@ use crate::gateway_config::GatewayConfig;
 use crate::image_types::*;
 use async_openai::types::images::{CreateImageRequestArgs, Image as OaiImage, ImageModel};
 use async_openai::Client;
-use distri_types::ProviderType;
+use distri_shared::ProviderType;
 use serde_json::{json, Value};
 
 pub async fn call_image_generation(

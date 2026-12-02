@@ -4,7 +4,7 @@
 //! headers needed to build a `GatewayConfig`. Keeps all the provider-specific
 //! logic in one place instead of a giant match in llm.rs.
 
-use distri_types::ModelProvider;
+use distri_shared::ModelProvider;
 use std::collections::HashMap;
 
 /// Resolved connection config for an LLM provider.
@@ -330,7 +330,7 @@ mod tests {
             ("alibaba_cloud", "DASHSCOPE_API_KEY"),
         ];
         for (provider_str, expected_secret) in cases {
-            let ms = distri_types::ModelSettings::from_provider_model_str(&format!(
+            let ms = distri_shared::ModelSettings::from_provider_model_str(&format!(
                 "{}/test-model",
                 provider_str
             ))

@@ -15,8 +15,8 @@ uuid = { version = "1", features = ["v4"] }
 tokio = { workspace = true, features = ["rt", "macros"] }
 tracing = { workspace = true }
 jsonschema = "0.28"
-distri-types = { path = "../distri-types", version = "0.5.0" }
 anyhow = { workspace = true }
+distri-shared = { version = "0.5.0", path = "../distri-shared" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

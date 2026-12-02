@@ -31,7 +31,7 @@ pub struct GetAllValuesResponse {
 }
 
 /// `Some(response)` unless the caller may reach `session_id`'s values: a multi-tenant host decides
-/// (see [`distri_types::TenantScope`]); a session it refuses is "not found".
+/// (see [`distri_shared::TenantScope`]); a session it refuses is "not found".
 pub(crate) async fn refuse_unless_allowed(
     executor: &AgentOrchestrator,
     session_id: &str,

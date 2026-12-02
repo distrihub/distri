@@ -1,7 +1,7 @@
 use std::env;
 
 use crate::{Distri, DistriClientApp, DistriConfig, ToolListItem};
-use distri_types::{LLmContext, LlmDefinition, Message, ModelSettings};
+use distri_shared::{LLmContext, LlmDefinition, Message, ModelSettings};
 use serde::Deserialize;
 
 #[tokio::test]
@@ -75,7 +75,7 @@ async fn live_tool_call() -> anyhow::Result<()> {
         "server /tools returned empty; need at least one tool to run live test"
     );
     let tool = &tools[0];
-    let call = distri_types::ToolCall {
+    let call = distri_shared::ToolCall {
         tool_call_id: uuid::Uuid::new_v4().to_string(),
         tool_name: tool.tool_name.clone(),
         input: serde_json::json!({}),

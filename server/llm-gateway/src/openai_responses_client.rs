@@ -345,7 +345,7 @@ impl OpenAIResponsesClient {
     pub async fn create_response(
         &self,
         request: &CreateResponseRequest,
-    ) -> Result<CreateResponseResponse, distri_types::AgentError> {
+    ) -> Result<CreateResponseResponse, distri_shared::AgentError> {
         let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
         let headers = self.build_headers();
 
@@ -363,7 +363,7 @@ impl OpenAIResponsesClient {
             .send()
             .await
             .map_err(|e| {
-                distri_types::AgentError::LLMError(format!(
+                distri_shared::AgentError::LLMError(format!(
                     "OpenAI Responses API request failed: {}",
                     e
                 ))
@@ -373,14 +373,14 @@ impl OpenAIResponsesClient {
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             tracing::error!("OpenAI Responses API error ({}): {}", status, body);
-            return Err(distri_types::AgentError::LLMError(format!(
+            return Err(distri_shared::AgentError::LLMError(format!(
                 "OpenAI Responses API error ({}): {}",
                 status, body
             )));
         }
 
         let body = response.text().await.map_err(|e| {
-            distri_types::AgentError::LLMError(format!("Failed to read response: {}", e))
+            distri_shared::AgentError::LLMError(format!("Failed to read response: {}", e))
         })?;
 
         serde_json::from_str(&body).map_err(|e| {
@@ -389,7 +389,7 @@ impl OpenAIResponsesClient {
                 e,
                 &body[..body.len().min(500)]
             );
-            distri_types::AgentError::LLMError(format!("Failed to parse response: {}", e))
+            distri_shared::AgentError::LLMError(format!("Failed to parse response: {}", e))
         })
     }
 
@@ -398,8 +398,8 @@ impl OpenAIResponsesClient {
         &self,
         request: &CreateResponseRequest,
     ) -> Result<
-        Pin<Box<dyn Stream<Item = Result<TypedStreamEvent, distri_types::AgentError>> + Send>>,
-        distri_types::AgentError,
+        Pin<Box<dyn Stream<Item = Result<TypedStreamEvent, distri_shared::AgentError>> + Send>>,
+        distri_shared::AgentError,
     > {
         let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
         let headers = self.build_headers();
@@ -421,7 +421,7 @@ impl OpenAIResponsesClient {
             .send()
             .await
             .map_err(|e| {
-                distri_types::AgentError::LLMError(format!(
+                distri_shared::AgentError::LLMError(format!(
                     "OpenAI Responses stream request failed: {}",
                     e
                 ))
@@ -431,7 +431,7 @@ impl OpenAIResponsesClient {
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             tracing::error!("OpenAI Responses API stream error ({}): {}", status, body);
-            return Err(distri_types::AgentError::LLMError(format!(
+            return Err(distri_shared::AgentError::LLMError(format!(
                 "OpenAI Responses API error ({}): {}",
                 status, body
             )));
@@ -443,7 +443,7 @@ impl OpenAIResponsesClient {
     /// Parse SSE stream from the HTTP response into typed events
     fn parse_sse_stream(
         response: reqwest::Response,
-    ) -> Pin<Box<dyn Stream<Item = Result<TypedStreamEvent, distri_types::AgentError>> + Send>>
+    ) -> Pin<Box<dyn Stream<Item = Result<TypedStreamEvent, distri_shared::AgentError>> + Send>>
     {
         use futures::StreamExt;
 
@@ -460,7 +460,7 @@ impl OpenAIResponsesClient {
                 let chunk = match chunk_result {
                     Ok(c) => c,
                     Err(e) => {
-                        yield Err(distri_types::AgentError::LLMError(format!("Stream read error: {}", e)));
+                        yield Err(distri_shared::AgentError::LLMError(format!("Stream read error: {}", e)));
                         return;
                     }
                 };
@@ -476,7 +476,7 @@ impl OpenAIResponsesClient {
                             match parse_typed_event(&current_event_type, &current_data) {
                                 Some(Ok(event)) => yield Ok(event),
                                 Some(Err(e)) => {
-                                    yield Err(distri_types::AgentError::LLMError(format!(
+                                    yield Err(distri_shared::AgentError::LLMError(format!(
                                         "Invalid Responses SSE event {}: {}", current_event_type, e
                                     )));
                                     return;

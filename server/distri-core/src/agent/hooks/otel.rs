@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use dashmap::DashMap;
-use distri_types::{AgentEventType, Part};
+use distri_shared::{AgentEventType, Part};
 
 use crate::{
     agent::{
@@ -566,7 +566,7 @@ mod tests {
     fn remote_parent_context_uses_inbound_trace_context() {
         let ctx = ExecutorContext {
             thread_id: "t1".to_string(),
-            trace_context: Some(distri_types::TraceContext {
+            trace_context: Some(distri_shared::TraceContext {
                 trace_id: "0123456789abcdef0123456789abcdef".to_string(),
                 parent_span_id: "0123456789abcdef".to_string(),
             }),
@@ -580,7 +580,7 @@ mod tests {
     fn remote_parent_context_rejects_malformed_trace_context() {
         let ctx = ExecutorContext {
             thread_id: "t1".to_string(),
-            trace_context: Some(distri_types::TraceContext {
+            trace_context: Some(distri_shared::TraceContext {
                 trace_id: "not-hex".to_string(),
                 parent_span_id: "nope".to_string(),
             }),
@@ -601,17 +601,17 @@ mod tests {
     }
 
     fn make_event(
-        base: &distri_types::AgentEvent,
-        event: distri_types::AgentEventType,
-    ) -> distri_types::AgentEvent {
-        distri_types::AgentEvent {
+        base: &distri_shared::AgentEvent,
+        event: distri_shared::AgentEventType,
+    ) -> distri_shared::AgentEvent {
+        distri_shared::AgentEvent {
             event,
             ..base.clone()
         }
     }
 
-    fn base_event() -> distri_types::AgentEvent {
-        distri_types::AgentEvent {
+    fn base_event() -> distri_shared::AgentEvent {
+        distri_shared::AgentEvent {
             timestamp: chrono::Utc::now(),
             thread_id: "t1".to_string(),
             run_id: "r1".to_string(),
@@ -623,7 +623,7 @@ mod tests {
             identifier_id: None,
             workspace_id: None,
             channel_id: None,
-            event: distri_types::AgentEventType::RunFinished {
+            event: distri_shared::AgentEventType::RunFinished {
                 success: true,
                 total_steps: 0,
                 failed_steps: 0,
@@ -643,7 +643,7 @@ mod tests {
             ..Default::default()
         });
         let mut msg = crate::types::Message {
-            role: distri_types::MessageRole::User,
+            role: distri_shared::MessageRole::User,
             parts: vec![],
             ..Default::default()
         };
@@ -667,7 +667,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::ToolExecutionStart {
+                distri_shared::AgentEventType::ToolExecutionStart {
                     step_id: "s1".to_string(),
                     tool_call_id: "tc-1".to_string(),
                     tool_call_name: "bash".to_string(),
@@ -685,7 +685,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::ToolExecutionEnd {
+                distri_shared::AgentEventType::ToolExecutionEnd {
                     step_id: "s1".to_string(),
                     tool_call_id: "tc-1".to_string(),
                     tool_call_name: "bash".to_string(),
@@ -703,13 +703,13 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::ToolResults {
+                distri_shared::AgentEventType::ToolResults {
                     step_id: "s1".to_string(),
                     parent_message_id: None,
-                    results: vec![distri_types::ToolResponse {
+                    results: vec![distri_shared::ToolResponse {
                         tool_call_id: "tc-1".to_string(),
                         tool_name: "bash".to_string(),
-                        parts: vec![distri_types::Part::Text("hello".to_string())],
+                        parts: vec![distri_shared::Part::Text("hello".to_string())],
                         parts_metadata: None,
                     }],
                 },
@@ -726,7 +726,7 @@ mod tests {
     async fn test_inner_span_created_inside_outer_span() {
         let hooks = OtelHooks::default();
         let mut msg = crate::types::Message {
-            role: distri_types::MessageRole::User,
+            role: distri_shared::MessageRole::User,
             parts: vec![],
             ..Default::default()
         };
@@ -779,7 +779,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::ToolExecutionStart {
+                distri_shared::AgentEventType::ToolExecutionStart {
                     step_id: "s1".to_string(),
                     tool_call_id: "tc-err".to_string(),
                     tool_call_name: "bash".to_string(),
@@ -792,7 +792,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::ToolExecutionEnd {
+                distri_shared::AgentEventType::ToolExecutionEnd {
                     step_id: "s1".to_string(),
                     tool_call_id: "tc-err".to_string(),
                     tool_call_name: "bash".to_string(),
@@ -811,13 +811,13 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::ToolResults {
+                distri_shared::AgentEventType::ToolResults {
                     step_id: "s1".to_string(),
                     parent_message_id: None,
-                    results: vec![distri_types::ToolResponse {
+                    results: vec![distri_shared::ToolResponse {
                         tool_call_id: "tc-err".to_string(),
                         tool_name: "bash".to_string(),
-                        parts: vec![distri_types::Part::Text("command not found".to_string())],
+                        parts: vec![distri_shared::Part::Text("command not found".to_string())],
                         parts_metadata: None,
                     }],
                 },
@@ -844,7 +844,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::StepStarted {
+                distri_shared::AgentEventType::StepStarted {
                     step_id: "s-remote".to_string(),
                     step_index: 0,
                 },
@@ -860,7 +860,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::PlanStarted { initial_plan: true },
+                distri_shared::AgentEventType::PlanStarted { initial_plan: true },
             ))
             .await
             .unwrap();
@@ -873,7 +873,7 @@ mod tests {
         hooks
             .on_event(&make_event(
                 &base,
-                distri_types::AgentEventType::RunFinished {
+                distri_shared::AgentEventType::RunFinished {
                     success: true,
                     total_steps: 0,
                     failed_steps: 0,
@@ -900,8 +900,8 @@ mod tests {
             ..Default::default()
         });
         let mut msg = crate::types::Message {
-            role: distri_types::MessageRole::User,
-            parts: vec![distri_types::Part::Text("hello world".to_string())],
+            role: distri_shared::MessageRole::User,
+            parts: vec![distri_shared::Part::Text("hello world".to_string())],
             ..Default::default()
         };
         hooks.before_execute(&mut msg, ctx.clone()).await.unwrap();
@@ -915,7 +915,7 @@ mod tests {
             .await;
 
         // RunFinished should read the output and clean up
-        let run_out_event = distri_types::AgentEvent {
+        let run_out_event = distri_shared::AgentEvent {
             timestamp: chrono::Utc::now(),
             thread_id: "t1".to_string(),
             run_id: "run-out".to_string(),
@@ -927,7 +927,7 @@ mod tests {
             identifier_id: None,
             workspace_id: None,
             channel_id: None,
-            event: distri_types::AgentEventType::RunFinished {
+            event: distri_shared::AgentEventType::RunFinished {
                 success: true,
                 total_steps: 1,
                 failed_steps: 0,
@@ -953,7 +953,7 @@ mod tests {
             ..Default::default()
         });
         let mut msg = crate::types::Message {
-            role: distri_types::MessageRole::User,
+            role: distri_shared::MessageRole::User,
             parts: vec![],
             ..Default::default()
         };
@@ -961,7 +961,7 @@ mod tests {
         assert!(hooks.agent_final_results.contains_key("run-err"));
 
         hooks
-            .on_event(&distri_types::AgentEvent {
+            .on_event(&distri_shared::AgentEvent {
                 timestamp: chrono::Utc::now(),
                 thread_id: "t1".to_string(),
                 run_id: "run-err".to_string(),
@@ -973,7 +973,7 @@ mod tests {
                 identifier_id: None,
                 workspace_id: None,
                 channel_id: None,
-                event: distri_types::AgentEventType::RunError {
+                event: distri_shared::AgentEventType::RunError {
                     message: "something broke".to_string(),
                     code: Some("ERR".to_string()),
                     usage: None,

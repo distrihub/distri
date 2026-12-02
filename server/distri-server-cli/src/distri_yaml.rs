@@ -22,9 +22,9 @@
 use anyhow::{Context, Result};
 use distri_auth::TokenAuth;
 use distri_core::AgentOrchestrator;
-use distri_types::configuration::AgentConfig;
-use distri_types::model_catalog::{self, ProviderCatalogEntry};
-use distri_types::stores::{CustomProviderConfig, UpsertProviderRequest};
+use distri_shared::configuration::AgentConfig;
+use distri_shared::model_catalog::{self, ProviderCatalogEntry};
+use distri_shared::stores::{CustomProviderConfig, UpsertProviderRequest};
 use serde::Deserialize;
 use std::path::Path;
 
@@ -356,7 +356,7 @@ async fn seed_agents(
                 continue;
             }
         };
-        match distri_types::parse_agent_markdown_content(&content).await {
+        match distri_shared::parse_agent_markdown_content(&content).await {
             Ok(def) => {
                 let name = def.name.clone();
                 match orchestrator

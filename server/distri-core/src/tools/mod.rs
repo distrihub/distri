@@ -10,7 +10,7 @@ use crate::servers::registry::McpServerRegistry;
 use crate::tools::builtin::ArtifactTool;
 use crate::types::{ToolCall, ToolsConfig};
 use crate::AgentError;
-use distri_types::Part;
+use distri_shared::Part;
 use serde::{Deserialize, Serialize};
 pub mod save_artifact;
 // pub mod authenticated_example;
@@ -58,7 +58,7 @@ impl DynExecutorTool {
 }
 
 // Re-export the Tool trait from distri-types
-pub use distri_types::{Tool, ToolContext};
+pub use distri_shared::{Tool, ToolContext};
 
 /// Extension trait for tools that need ExecutorContext access
 #[async_trait::async_trait]
@@ -212,14 +212,14 @@ impl Tool for DynExecutorTool {
         self.inner.is_external()
     }
 
-    fn get_auth_metadata(&self) -> Option<Box<dyn distri_types::auth::AuthMetadata>> {
+    fn get_auth_metadata(&self) -> Option<Box<dyn distri_shared::auth::AuthMetadata>> {
         self.inner.get_auth_metadata()
     }
 
     async fn execute(
         &self,
         _tool_call: ToolCall,
-        _context: Arc<distri_types::tool::ToolContext>,
+        _context: Arc<distri_shared::tool::ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         Err(anyhow::anyhow!(
             "DynExecutorTool requires ExecutorContext for execution",
@@ -330,7 +330,7 @@ pub async fn resolve_tools_config_with_pool(
             }
         }
         for builtin_name in require_tool_names {
-            if distri_types::REMOVED_BUILTIN_TOOLS.contains(&builtin_name) {
+            if distri_shared::REMOVED_BUILTIN_TOOLS.contains(&builtin_name) {
                 tracing::warn!(
                     tool = builtin_name,
                     "builtin removed (old shell and code tools): skipped; the run's sandbox gives Bash/Read/Write/Edit"
@@ -521,7 +521,7 @@ pub async fn resolve_tools_with_deferral_and_pool(
     external_tools: &[Arc<dyn Tool>],
     mcp_pool: Option<Arc<crate::servers::McpClientPool>>,
 ) -> Result<ResolvedTools> {
-    use distri_types::{ToolDeliveryMode, CORE_TOOLS};
+    use distri_shared::{ToolDeliveryMode, CORE_TOOLS};
 
     // First resolve all tools normally
     let all_tools =
@@ -677,7 +677,7 @@ mod tests {
             async fn execute(
                 &self,
                 _: ToolCall,
-                _: Arc<distri_types::ToolContext>,
+                _: Arc<distri_shared::ToolContext>,
             ) -> Result<Vec<Part>, anyhow::Error> {
                 Ok(vec![])
             }
@@ -754,14 +754,14 @@ mod tests {
         async fn execute(
             &self,
             _: ToolCall,
-            _: Arc<distri_types::ToolContext>,
+            _: Arc<distri_shared::ToolContext>,
         ) -> Result<Vec<Part>, anyhow::Error> {
             Ok(vec![Part::Text(format!("executed:{}", self.name))])
         }
     }
 
-    fn make_http_factory(name: &str) -> distri_types::dynamic_tool::DynamicToolFactory {
-        distri_types::dynamic_tool::DynamicToolFactory {
+    fn make_http_factory(name: &str) -> distri_shared::dynamic_tool::DynamicToolFactory {
+        distri_shared::dynamic_tool::DynamicToolFactory {
             name: name.to_string(),
             factory_type: "http".to_string(),
             config: serde_json::json!({
@@ -777,7 +777,7 @@ mod tests {
     async fn resolve_with_externals_and_factories(
         external_tools: &[Arc<dyn Tool>],
         external_config: Vec<String>,
-        dynamic_factories: Vec<distri_types::dynamic_tool::DynamicToolFactory>,
+        dynamic_factories: Vec<distri_shared::dynamic_tool::DynamicToolFactory>,
     ) -> Vec<Arc<dyn Tool>> {
         // Collect external tool names (mirrors resolve_tools_config logic)
         let mut tools: Vec<Arc<dyn Tool>> = Vec::new();

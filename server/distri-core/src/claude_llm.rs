@@ -31,7 +31,7 @@ use crate::{
     AgentError,
 };
 use distri_parsers::{StreamParseResult, ToolCallParser};
-use distri_types::{FileType, LlmDefinition, ToolCallFormat};
+use distri_shared::{FileType, LlmDefinition, ToolCallFormat};
 use futures::StreamExt;
 use serde_json::Value;
 use tracing::Instrument as _;
@@ -110,11 +110,11 @@ impl ClaudeLLMExecutor {
         // ZAI_API_KEY for the Z.ai coding plan) — never hardcoded here.
         let api_key_secret = provider.api_key_secret();
         let (base_url, config_api_key) = match provider {
-            distri_types::ModelProvider::Anthropic { base_url, api_key } => {
+            distri_shared::ModelProvider::Anthropic { base_url, api_key } => {
                 (base_url.clone(), api_key.clone())
             }
             // Z.ai coding plan — Anthropic wire format at a custom base_url.
-            distri_types::ModelProvider::ZAi { base_url, api_key } => {
+            distri_shared::ModelProvider::ZAi { base_url, api_key } => {
                 (Some(base_url.clone()), api_key.clone())
             }
             other => {
@@ -707,7 +707,7 @@ impl ClaudeLLMExecutor {
                 .await;
         }
 
-        let usage = Some(distri_types::TokenUsage {
+        let usage = Some(distri_shared::TokenUsage {
             input_tokens,
             output_tokens,
             total_tokens: input_tokens + output_tokens,
@@ -1289,7 +1289,7 @@ fn format_k(count: usize) -> String {
 /// Get the secret store from the executor context (same as in llm.rs)
 fn get_secret_store(
     context: &Arc<ExecutorContext>,
-) -> Option<Arc<dyn distri_types::stores::SecretStore>> {
+) -> Option<Arc<dyn distri_shared::stores::SecretStore>> {
     if let Some(ref stores) = context.stores {
         return stores.secret_store.clone();
     }

@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use distri_types::stores::TaskStore;
-use distri_types::Message;
+use distri_shared::stores::TaskStore;
+use distri_shared::Message;
 
 use crate::llm_service::LlmExecuteService;
 use crate::tests::helpers::test_store_config;
@@ -32,7 +32,7 @@ async fn subtask_with_parent_persists_linked_terminal_row() {
     orch.stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(thread_id.clone())
+            distri_shared::stores::CreateTaskInput::local(thread_id.clone())
                 .with_id(parent_task_id.clone()),
         )
         .await

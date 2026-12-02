@@ -6,8 +6,8 @@ use crate::tools::invoke_agent::{
     is_agent_accessible, resolve_code_agent, ALWAYS_AVAILABLE_BUILTINS,
 };
 use crate::AgentOrchestratorBuilder;
-use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
-use distri_types::{RuntimeMode, Tool as _};
+use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+use distri_shared::{RuntimeMode, Tool as _};
 
 /// Creates a StoreConfig that uses a temporary in-memory SQLite database.
 fn test_store_config() -> StoreConfig {
@@ -128,7 +128,7 @@ async fn test_call_agent_tool_always_registered() {
             .unwrap(),
     );
 
-    let definition = distri_types::StandardDefinition {
+    let definition = distri_shared::StandardDefinition {
         name: "test_agent".to_string(),
         sub_agents: vec![],
         ..Default::default()
@@ -201,7 +201,7 @@ async fn test_no_call_name_tools_registered() {
             .unwrap(),
     );
 
-    let definition = distri_types::StandardDefinition {
+    let definition = distri_shared::StandardDefinition {
         name: "test_agent".to_string(),
         sub_agents: vec!["search".to_string()],
         ..Default::default()

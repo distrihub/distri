@@ -1,4 +1,4 @@
-use distri_types::auth::{AuthMetadata, AuthType, OAuth2FlowType};
+use distri_shared::auth::{AuthMetadata, AuthType, OAuth2FlowType};
 use std::collections::HashMap;
 
 /// OAuth2 authentication metadata implementation
@@ -80,7 +80,7 @@ impl AuthMetadata for OAuth2AuthMetadata {
 pub struct SecretAuthMetadata {
     pub auth_entity: String,
     pub provider: String,
-    pub fields: Vec<distri_types::auth::SecretFieldSpec>,
+    pub fields: Vec<distri_shared::auth::SecretFieldSpec>,
     pub config: HashMap<String, serde_json::Value>,
 }
 
@@ -88,7 +88,7 @@ impl SecretAuthMetadata {
     pub fn new(
         auth_entity: String,
         provider: String,
-        fields: Vec<distri_types::auth::SecretFieldSpec>,
+        fields: Vec<distri_shared::auth::SecretFieldSpec>,
     ) -> Self {
         Self {
             auth_entity,
@@ -141,10 +141,10 @@ impl AuthMetadata for NoAuthMetadata {
 
 /// Convert A2A SecurityScheme to AuthMetadata
 pub fn from_a2a_security_scheme(
-    scheme: distri_types::a2a::SecurityScheme,
+    scheme: distri_shared::a2a::SecurityScheme,
 ) -> Result<Box<dyn AuthMetadata>, String> {
     match scheme {
-        distri_types::a2a::SecurityScheme::ApiKey(api_key_scheme) => {
+        distri_shared::a2a::SecurityScheme::ApiKey(api_key_scheme) => {
             // Convert API key scheme to Secret auth
             Ok(Box::new(SecretAuthMetadata::new(
                 api_key_scheme.name.clone(), // Use the name as entity
@@ -152,8 +152,8 @@ pub fn from_a2a_security_scheme(
                 Vec::new(),
             )))
         }
-        distri_types::a2a::SecurityScheme::OAuth2(oauth2_scheme) => match oauth2_scheme.flows {
-            distri_types::a2a::OAuthFlows::AuthorizationCode(auth_code_flow) => {
+        distri_shared::a2a::SecurityScheme::OAuth2(oauth2_scheme) => match oauth2_scheme.flows {
+            distri_shared::a2a::OAuthFlows::AuthorizationCode(auth_code_flow) => {
                 let token_url = auth_code_flow.token_url.clone();
                 let refresh_url = auth_code_flow
                     .refresh_url
@@ -168,7 +168,7 @@ pub fn from_a2a_security_scheme(
                     .with_refresh_url(refresh_url),
                 ))
             }
-            distri_types::a2a::OAuthFlows::ClientCredentials(client_creds_flow) => Ok(Box::new(
+            distri_shared::a2a::OAuthFlows::ClientCredentials(client_creds_flow) => Ok(Box::new(
                 OAuth2AuthMetadata::new(
                     "a2a_oauth2_client_creds".to_string(),
                     "".to_string(), // Client credentials doesn't need auth URL

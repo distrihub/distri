@@ -34,14 +34,14 @@ use crate::agent::ExecutorContext;
 use crate::broadcast::{in_process::InProcessBroadcaster, AgentEventBroadcaster};
 use crate::tests::helpers::test_store_config;
 use crate::AgentOrchestratorBuilder;
-use distri_types::invocation::{
+use distri_shared::invocation::{
     AgentRef, ContextScope, Executor, ExecutorHint, Invocation, InvocationResult, Join,
     RunnerConfig, Target,
 };
 #[allow(unused_imports)]
-use distri_types::stores::TaskStore;
-use distri_types::RemoteTaskRunner;
-use distri_types::{
+use distri_shared::stores::TaskStore;
+use distri_shared::RemoteTaskRunner;
+use distri_shared::{
     AgentEventType, Message, MessageRole, Part, RuntimeMode, StandardDefinition, TaskStatus,
 };
 
@@ -106,7 +106,7 @@ async fn invoke_rejects_zero_targets() {
         context: ContextScope::Independent,
         join: Join::Single,
         executor: ExecutorHint::Auto,
-        tools: distri_types::invocation::ToolPolicy::Inherit,
+        tools: distri_shared::invocation::ToolPolicy::Inherit,
         origin: Default::default(),
     };
     let err = orch
@@ -130,7 +130,7 @@ async fn invoke_rejects_single_with_two_targets() {
         context: ContextScope::Independent,
         join: Join::Single,
         executor: ExecutorHint::Auto,
-        tools: distri_types::invocation::ToolPolicy::Inherit,
+        tools: distri_shared::invocation::ToolPolicy::Inherit,
         origin: Default::default(),
     };
     let err = orch
@@ -613,7 +613,7 @@ async fn fork_skill_accepts_model_tuple() {
 #[test]
 fn decide_dispatch_follows_environment_rules() {
     use crate::agent::invoke::{decide_dispatch, DispatchPlan};
-    use distri_types::invocation::ExecutorHint;
+    use distri_shared::invocation::ExecutorHint;
 
     let def = |rt: Option<RuntimeMode>| StandardDefinition {
         name: "child".to_string(),
@@ -659,7 +659,7 @@ fn decide_dispatch_follows_environment_rules() {
 #[tokio::test]
 async fn child_frames_carry_origin_and_parent_frames_do_not() {
     use crate::agent::invoke::{origin_for, ResolvedTarget};
-    use distri_types::ChildRun;
+    use distri_shared::ChildRun;
 
     let orch = build_orch_with_agent("worker").await;
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
@@ -693,10 +693,10 @@ async fn child_frames_carry_origin_and_parent_frames_do_not() {
         .expect("persist child");
 
     child
-        .emit(distri_types::AgentEventType::RunStarted {})
+        .emit(distri_shared::AgentEventType::RunStarted {})
         .await;
     parent
-        .emit(distri_types::AgentEventType::RunStarted {})
+        .emit(distri_shared::AgentEventType::RunStarted {})
         .await;
     rx.close();
 

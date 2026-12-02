@@ -46,7 +46,7 @@ impl AgentHooks for CombinedHooks {
         &self,
         message: &mut crate::types::Message,
         context: Arc<crate::agent::types::ExecutorContext>,
-        plan: &[distri_types::PlanStep],
+        plan: &[distri_shared::PlanStep],
     ) -> Result<(), AgentError> {
         for hook in &self.hooks {
             hook.on_plan_end(message, context.clone(), plan).await?;
@@ -54,7 +54,7 @@ impl AgentHooks for CombinedHooks {
         Ok(())
     }
 
-    async fn on_step_start(&self, step: &distri_types::PlanStep) -> Result<(), AgentError> {
+    async fn on_step_start(&self, step: &distri_shared::PlanStep) -> Result<(), AgentError> {
         for hook in &self.hooks {
             hook.on_step_start(step).await?;
         }
@@ -64,8 +64,8 @@ impl AgentHooks for CombinedHooks {
     async fn on_step_end(
         &self,
         context: Arc<crate::agent::types::ExecutorContext>,
-        step: &distri_types::PlanStep,
-        result: &distri_types::ExecutionResult,
+        step: &distri_shared::PlanStep,
+        result: &distri_shared::ExecutionResult,
     ) -> Result<(), AgentError> {
         for hook in &self.hooks {
             hook.on_step_end(context.clone(), step, result).await?;
@@ -80,7 +80,7 @@ impl AgentHooks for CombinedHooks {
         Ok(())
     }
 
-    async fn on_event(&self, event: &distri_types::AgentEvent) -> Result<(), AgentError> {
+    async fn on_event(&self, event: &distri_shared::AgentEvent) -> Result<(), AgentError> {
         for hook in &self.hooks {
             hook.on_event(event).await?;
         }

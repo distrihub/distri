@@ -1,7 +1,7 @@
 //! Integration tests for local CLI tools (Bash, Read, Write, Edit, Glob, Grep).
 
 use distri::ExternalToolRegistry;
-use distri_types::{AgentEvent, AgentEventType, ToolCall};
+use distri_shared::{AgentEvent, AgentEventType, ToolCall};
 use serde_json::json;
 use std::path::Path;
 use tempfile::TempDir;
@@ -77,7 +77,7 @@ fn register_bash(registry: &ExternalToolRegistry, agent_id: &str, workspace: &Pa
                 let stdout = String::from_utf8_lossy(&output.stdout).to_string();
                 let stderr = String::from_utf8_lossy(&output.stderr).to_string();
                 let exit_code = output.status.code().unwrap_or(-1);
-                Ok(distri_types::ToolResponse::direct(
+                Ok(distri_shared::ToolResponse::direct(
                     call.tool_call_id,
                     "Bash".to_string(),
                     json!({ "stdout": stdout, "stderr": stderr, "exit_code": exit_code }),
@@ -115,7 +115,7 @@ fn register_read(registry: &ExternalToolRegistry, agent_id: &str, workspace: &Pa
                     .map(|(i, l)| format!("{:>4}\t{}", start + i + 1, l))
                     .collect::<Vec<_>>()
                     .join("\n");
-                Ok(distri_types::ToolResponse::direct(
+                Ok(distri_shared::ToolResponse::direct(
                     call.tool_call_id,
                     "Read".to_string(),
                     json!({
@@ -151,7 +151,7 @@ fn register_write(registry: &ExternalToolRegistry, agent_id: &str, workspace: &P
                     tokio::fs::create_dir_all(parent).await?;
                 }
                 tokio::fs::write(&path, content).await?;
-                Ok(distri_types::ToolResponse::direct(
+                Ok(distri_shared::ToolResponse::direct(
                     call.tool_call_id,
                     "Write".to_string(),
                     json!({ "file_path": file_path, "bytes_written": content.len(), "success": true }),
@@ -193,7 +193,7 @@ fn register_edit(registry: &ExternalToolRegistry, agent_id: &str, workspace: &Pa
                     content.replacen(old_string, new_string, 1)
                 };
                 tokio::fs::write(&path, &new_content).await?;
-                Ok(distri_types::ToolResponse::direct(
+                Ok(distri_shared::ToolResponse::direct(
                     call.tool_call_id,
                     "Edit".to_string(),
                     json!({ "file_path": file_path, "replacements": if replace_all { count } else { 1 }, "success": true }),
@@ -223,7 +223,7 @@ fn register_glob(registry: &ExternalToolRegistry, agent_id: &str, workspace: &Pa
                     .iter()
                     .filter_map(|p| p.strip_prefix(&workspace).ok().map(|r| r.to_string_lossy().to_string()))
                     .collect();
-                Ok(distri_types::ToolResponse::direct(
+                Ok(distri_shared::ToolResponse::direct(
                     call.tool_call_id,
                     "Glob".to_string(),
                     json!({ "filenames": filenames, "num_files": filenames.len(), "truncated": false }),
@@ -249,7 +249,7 @@ fn register_grep(registry: &ExternalToolRegistry, agent_id: &str, workspace: &Pa
                     .output()
                     .await?;
                 let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                Ok(distri_types::ToolResponse::direct(
+                Ok(distri_shared::ToolResponse::direct(
                     call.tool_call_id,
                     "Grep".to_string(),
                     json!({ "output": stdout, "total_lines": stdout.lines().count(), "truncated": false, "exit_code": output.status.code() }),
@@ -273,7 +273,7 @@ async fn test_bash_echo() {
     let resp = result.unwrap().unwrap();
     let data = &resp.parts[0];
     let value = match data {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["stdout"].as_str().unwrap().trim(), "hello");
@@ -289,7 +289,7 @@ async fn test_bash_exit_code() {
         .await;
     let resp = result.unwrap().unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["exit_code"].as_i64().unwrap(), 42);
@@ -313,7 +313,7 @@ async fn test_write_and_read() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["success"].as_bool().unwrap(), true);
@@ -327,7 +327,7 @@ async fn test_write_and_read() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["total_lines"].as_u64().unwrap(), 3);
@@ -358,7 +358,7 @@ async fn test_read_with_offset_and_limit() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["total_lines"].as_u64().unwrap(), 10);
@@ -386,7 +386,7 @@ async fn test_write_creates_parent_dirs() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["success"].as_bool().unwrap(), true);
@@ -411,7 +411,7 @@ async fn test_edit_single_replacement() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["replacements"].as_u64().unwrap(), 1);
@@ -440,7 +440,7 @@ async fn test_edit_replace_all() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["replacements"].as_u64().unwrap(), 3);
@@ -505,7 +505,7 @@ async fn test_glob_finds_files() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["num_files"].as_u64().unwrap(), 2);
@@ -530,7 +530,7 @@ async fn test_glob_nested() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["num_files"].as_u64().unwrap(), 2);
@@ -553,7 +553,7 @@ async fn test_grep_finds_content() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     let output = value["output"].as_str().unwrap();
@@ -573,7 +573,7 @@ async fn test_grep_no_matches() {
         .unwrap()
         .unwrap();
     let value = match &resp.parts[0] {
-        distri_types::Part::Data(v) => v,
+        distri_shared::Part::Data(v) => v,
         _ => panic!("expected Data part"),
     };
     assert_eq!(value["total_lines"].as_u64().unwrap(), 0);

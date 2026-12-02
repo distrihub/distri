@@ -1,7 +1,7 @@
 //! Builds provider definitions from default_models.json.
 //! All model data (completion, TTS, STT) is in the JSON — no hardcoded pricing or merging.
 
-use distri_types::{ModelProvider, ModelProviderDefinition, ProviderKeyDefinition};
+use distri_shared::{ModelProvider, ModelProviderDefinition, ProviderKeyDefinition};
 
 /// Builds the full list of provider definitions from default_models.json.
 pub fn build_provider_definitions() -> Vec<ModelProviderDefinition> {

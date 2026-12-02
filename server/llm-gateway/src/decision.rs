@@ -2,10 +2,10 @@
 //!
 //! TypeSafe (Jev), OpenRouter, AI/ML API and any llama-server ≥ b11361 speak
 //! the same body in and out; Cloudflare Workers AI (Clef) wraps the response
-//! in its v4 envelope. The wire types live in [`distri_types::decision`].
+//! in its v4 envelope. The wire types live in [`distri_shared::decision`].
 
 use async_trait::async_trait;
-use distri_types::decision::{DecisionError, DecisionRequest, DecisionResponse, DecisionWire};
+use distri_shared::decision::{DecisionError, DecisionRequest, DecisionResponse, DecisionWire};
 use serde::Deserialize;
 
 /// Answers typed questions. Implemented over HTTP here; a local runtime

@@ -15,7 +15,7 @@ use crate::AgentError;
 use anyhow::anyhow;
 use distri_a2a::MessageSendParams;
 use distri_auth::context::with_user_and_workspace;
-use distri_types::configuration::{AgentConfig, DefinitionOverrides};
+use distri_shared::configuration::{AgentConfig, DefinitionOverrides};
 
 use std::sync::Arc;
 
@@ -204,7 +204,7 @@ pub(crate) async fn run_and_settle<F>(
             // Its id matches the live SSE trailing frame (`build_final_message`),
             // so history and live streams converge on the same message.
             if let Some(content) = result.content.as_ref().filter(|c| !c.is_empty()) {
-                let final_message = distri_types::Message::final_answer(task_id, content.clone());
+                let final_message = distri_shared::Message::final_answer(task_id, content.clone());
                 executor_context.save_message(&final_message).await;
             }
             // Note: RunFinished event is already emitted by the agent loop.

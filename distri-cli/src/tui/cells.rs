@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use ansi_to_tui::IntoText;
 use distri::StreamItem;
-use distri_types::{
+use distri_shared::{
     AgentEvent, AgentEventType, MessageRole, Part, RunState, ToolCall, ToolResponse,
 };
 use ratatui::style::{Color, Modifier, Style};
@@ -1166,7 +1166,7 @@ fn msg_task(item: &StreamItem) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::ChildRun;
+    use distri_shared::ChildRun;
 
     fn ev(task: &str, parent: Option<&str>, agent: &str, event: AgentEventType) -> StreamItem {
         StreamItem {

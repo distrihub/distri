@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use distri::StreamItem;
-use distri_types::{AgentEvent, RunListQuery, RunListResponse, RunState, ToolCall};
+use distri_shared::{AgentEvent, RunListQuery, RunListResponse, RunState, ToolCall};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::Line;
 use tokio::sync::oneshot;
@@ -1416,7 +1416,7 @@ fn help_text(commands: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::{AgentEventType, RunSummary, ToolResponse};
+    use distri_shared::{AgentEventType, RunSummary, ToolResponse};
     use ratatui::crossterm::event::KeyEvent;
 
     fn app() -> App {
@@ -1715,7 +1715,7 @@ mod tests {
                 AgentEventType::TextMessageStart {
                     message_id: "m".into(),
                     step_id: "s".into(),
-                    role: distri_types::MessageRole::Assistant,
+                    role: distri_shared::MessageRole::Assistant,
                 },
             ),
         });

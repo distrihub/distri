@@ -22,7 +22,7 @@ pub mod tool_result;
 pub use tool_result::render_tool_result;
 
 use crate::colors::{COLOR_GRAY, COLOR_RED, COLOR_RESET};
-use distri_types::ToolResponse;
+use distri_shared::ToolResponse;
 
 /// Result line prefix: `  ⎿  ` (matches Claude Code style)
 pub const RESULT_PREFIX: &str = "  ⎿  ";
@@ -93,7 +93,7 @@ pub fn render_tool_output(out: &mut dyn Write, result: &ToolResponse, verbose: b
 }
 
 fn render_todos(out: &mut dyn Write, result: &ToolResponse) {
-    use distri_types::Part;
+    use distri_shared::Part;
     for part in &result.parts {
         if let Part::Data(value) = part
             && let Some(todos) = value.get("todos").and_then(|v| v.as_array())
@@ -128,7 +128,7 @@ fn render_todos(out: &mut dyn Write, result: &ToolResponse) {
 }
 
 fn render_request(out: &mut dyn Write, result: &ToolResponse) {
-    use distri_types::Part;
+    use distri_shared::Part;
     for part in &result.parts {
         if let Part::Data(value) = part {
             let status = value.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -171,7 +171,7 @@ fn render_request(out: &mut dyn Write, result: &ToolResponse) {
 }
 
 fn render_artifact(out: &mut dyn Write, result: &ToolResponse) {
-    use distri_types::Part;
+    use distri_shared::Part;
     for part in &result.parts {
         match part {
             Part::Artifact(meta) => {

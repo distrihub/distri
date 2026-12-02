@@ -367,12 +367,12 @@ impl FileSystemStore {
         self.delete(source, false).await
     }
 
-    pub async fn info(&self, path: &str) -> Result<distri_types::filesystem::FileMetadata> {
+    pub async fn info(&self, path: &str) -> Result<distri_shared::filesystem::FileMetadata> {
         let normalized = path.trim_matches('/').trim_matches('.');
         // Root directory or empty path — return directory metadata from listing
         if normalized.is_empty() {
             let listing = self.list(path).await?;
-            return Ok(distri_types::filesystem::FileMetadata {
+            return Ok(distri_shared::filesystem::FileMetadata {
                 file_id: uuid::Uuid::new_v4().to_string(),
                 relative_path: ".".to_string(),
                 size: 0,
@@ -401,7 +401,7 @@ impl FileSystemStore {
             .ok()
             .map(|result| result.content);
 
-        Ok(distri_types::filesystem::FileMetadata {
+        Ok(distri_shared::filesystem::FileMetadata {
             file_id: uuid::Uuid::new_v4().to_string(),
             relative_path: path.trim_start_matches('/').to_string(),
             size: metadata.size as u64,

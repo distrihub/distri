@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use distri_types::MessageRole;
+use distri_shared::MessageRole;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolCallStatus {

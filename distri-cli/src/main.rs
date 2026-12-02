@@ -937,7 +937,7 @@ async fn main() -> Result<()> {
             }
             // The server names the bare agent on its events, so local tools
             // are keyed by the bare name (`name@N` → `name`).
-            let tool_agent = distri_types::AgentRef::parse(&agent_name)
+            let tool_agent = distri_shared::AgentRef::parse(&agent_name)
                 .map(|r| r.name)
                 .unwrap_or_else(|_| agent_name.clone());
             // Register local CLI tool handlers + ship their schemas to the
@@ -1454,11 +1454,11 @@ fn parse_key_value_pairs(pairs: &[String]) -> std::collections::HashMap<String, 
     map
 }
 
-fn parse_cli_overrides(json: Option<&str>) -> distri_types::configuration::DefinitionOverrides {
+fn parse_cli_overrides(json: Option<&str>) -> distri_shared::configuration::DefinitionOverrides {
     let Some(json) = json else {
         return Default::default();
     };
-    match serde_json::from_str::<distri_types::configuration::DefinitionOverrides>(json) {
+    match serde_json::from_str::<distri_shared::configuration::DefinitionOverrides>(json) {
         Ok(overrides) => overrides,
         Err(e) => {
             eprintln!("Warning: failed to parse --overrides: {e}");

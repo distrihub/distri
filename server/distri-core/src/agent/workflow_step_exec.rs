@@ -13,7 +13,7 @@
 
 use crate::agent::ExecutorContext;
 use crate::types::AgentEventType;
-use distri_types::{MessageRole, TaskStatus};
+use distri_shared::{MessageRole, TaskStatus};
 use distri_workflow::{
     resolve::{resolve_template, resolve_value},
     ShellType, StepKind, StepResult, WorkflowStep,
@@ -180,7 +180,7 @@ pub(crate) async fn execute_step_as(
                         // connection is the culprit here, so the reply
                         // is text-only — the user must `/disconnect`
                         // or revisit the bot to re-trigger pre-flight.
-                        let reply = distri_types::channel_commands::ChannelReply {
+                        let reply = distri_shared::channel_commands::ChannelReply {
                             text: "🔒 Setup required — the connection your bot uses \
                                    rejected the request (token expired or revoked). \
                                    Run /disconnect and send a message to re-authorize."
@@ -188,7 +188,7 @@ pub(crate) async fn execute_step_as(
                             buttons: vec![],
                         };
                         context
-                            .emit(distri_types::AgentEventType::ChannelReply { reply })
+                            .emit(distri_shared::AgentEventType::ChannelReply { reply })
                             .await;
                         Ok(StepResult::failed(&format!(
                             "needs_configure: upstream returned HTTP {} — \
@@ -214,7 +214,7 @@ pub(crate) async fn execute_step_as(
             let tool = tools.iter().find(|t| t.get_name() == *tool_name);
             match tool {
                 Some(tool) => {
-                    let tool_call = distri_types::ToolCall {
+                    let tool_call = distri_shared::ToolCall {
                         tool_call_id: uuid::Uuid::new_v4().to_string(),
                         tool_name: tool_name.clone(),
                         input: resolved_input,
@@ -238,7 +238,7 @@ pub(crate) async fn execute_step_as(
                             let result_text = parts
                                 .iter()
                                 .filter_map(|p| {
-                                    if let distri_types::Part::Text(text) = p {
+                                    if let distri_shared::Part::Text(text) = p {
                                         Some(text.clone())
                                     } else {
                                         None
@@ -436,7 +436,7 @@ pub(crate) async fn execute_step_as(
         StepKind::Notify { to, text, buttons } => {
             let reply =
                 super::workflow_agent::resolve_reply_step(text, buttons, &None, &None, wf_context);
-            let target = distri_types::NotifyTarget::parse(&resolve_template(to, wf_context));
+            let target = distri_shared::NotifyTarget::parse(&resolve_template(to, wf_context));
             notify(&context, target, reply).await
         }
 
@@ -456,7 +456,7 @@ pub(crate) async fn execute_step_as(
                 )));
             };
             let (permissions, declared_timeout) =
-                match distri_types::workflow_services::parse_code_permissions(source) {
+                match distri_shared::workflow_services::parse_code_permissions(source) {
                     Ok(p) => p,
                     Err(e) => return Ok(StepResult::failed(&e)),
                 };
@@ -496,7 +496,7 @@ pub(crate) async fn execute_step_as(
                 );
                 let token = o.script_sdk.mint(binding);
                 Some((
-                    distri_types::script_sdk::CodeSdkAccess {
+                    distri_shared::script_sdk::CodeSdkAccess {
                         url,
                         token: token.clone(),
                     },
@@ -507,7 +507,7 @@ pub(crate) async fn execute_step_as(
                 Some((access, guard)) => (Some(access), Some(guard)),
                 None => (None, None),
             };
-            let request = distri_types::CodeRunRequest {
+            let request = distri_shared::CodeRunRequest {
                 source: source.clone(),
                 name: module.clone().unwrap_or_else(|| step.id.clone()),
                 input,
@@ -540,7 +540,7 @@ pub(crate) async fn execute_step_as(
             let Some(orchestrator) = context.orchestrator.as_ref() else {
                 return Ok(StepResult::failed("no orchestrator for workflow state"));
             };
-            let key = distri_types::WorkflowStateKey::new(
+            let key = distri_shared::WorkflowStateKey::new(
                 context.workspace_id.as_deref(),
                 &context.agent_id,
             );
@@ -592,7 +592,7 @@ pub(crate) async fn execute_step_as(
                 wf_context,
             );
             context
-                .emit(distri_types::AgentEventType::ChannelReply {
+                .emit(distri_shared::AgentEventType::ChannelReply {
                     reply: reply.clone(),
                 })
                 .await;
@@ -607,8 +607,8 @@ pub(crate) async fn execute_step_as(
 /// channel reply on the run's own channel (a bot-attached or `deliver_to` run).
 pub(crate) async fn notify(
     context: &Arc<ExecutorContext>,
-    target: distri_types::NotifyTarget,
-    reply: distri_types::channel_commands::ChannelReply,
+    target: distri_shared::NotifyTarget,
+    reply: distri_shared::channel_commands::ChannelReply,
 ) -> Result<StepResult, String> {
     let notifier = context
         .orchestrator
@@ -616,7 +616,7 @@ pub(crate) async fn notify(
         .and_then(|o| o.notifier.clone());
     let Some(notifier) = notifier else {
         context
-            .emit(distri_types::AgentEventType::ChannelReply {
+            .emit(distri_shared::AgentEventType::ChannelReply {
                 reply: reply.clone(),
             })
             .await;
@@ -627,7 +627,7 @@ pub(crate) async fn notify(
             "text": reply.text,
         })));
     };
-    let origin = distri_types::NotifyOrigin {
+    let origin = distri_shared::NotifyOrigin {
         workspace_id: context.workspace_id.clone(),
         user_id: Some(context.user_id.clone()),
         agent_id: context.agent_id.clone(),
@@ -635,7 +635,7 @@ pub(crate) async fn notify(
         channel_id: context.channel_id.clone(),
     };
     let buttons = reply.buttons.clone();
-    let request = distri_types::NotifyRequest {
+    let request = distri_shared::NotifyRequest {
         to: target,
         text: reply.text.clone(),
         buttons,
@@ -721,7 +721,7 @@ pub(crate) async fn run_agent_child(
 
     let is_workflow = matches!(
         orchestrator.stores.agent_store.get(agent_id).await,
-        Some(distri_types::configuration::AgentConfig::WorkflowAgent(_))
+        Some(distri_shared::configuration::AgentConfig::WorkflowAgent(_))
     );
     let mut nested_chain = None;
     let mut prompt = prompt;
@@ -742,8 +742,8 @@ pub(crate) async fn run_agent_child(
     }
 
     let sub_message = crate::types::Message {
-        role: distri_types::MessageRole::User,
-        parts: vec![distri_types::Part::Text(prompt)],
+        role: distri_shared::MessageRole::User,
+        parts: vec![distri_shared::Part::Text(prompt)],
         ..Default::default()
     };
 
@@ -767,7 +767,7 @@ pub(crate) async fn run_agent_child(
         .stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(&child.thread_id)
+            distri_shared::stores::CreateTaskInput::local(&child.thread_id)
                 .with_id(&child.task_id)
                 .with_status(TaskStatus::Running)
                 .with_parent(&context.task_id),
@@ -943,7 +943,7 @@ pub(crate) async fn execute_llm_step(
         .stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(&child.thread_id)
+            distri_shared::stores::CreateTaskInput::local(&child.thread_id)
                 .with_id(&child.task_id)
                 .with_status(TaskStatus::Running)
                 .with_parent(&context.task_id),
@@ -958,7 +958,7 @@ pub(crate) async fn execute_llm_step(
     if let Some(system) = spec.system.as_ref().filter(|s| !s.trim().is_empty()) {
         messages.push(crate::types::Message {
             role: MessageRole::System,
-            parts: vec![distri_types::Part::Text(system.clone())],
+            parts: vec![distri_shared::Part::Text(system.clone())],
             ..Default::default()
         });
     }
@@ -970,16 +970,16 @@ pub(crate) async fn execute_llm_step(
     }
     let user = crate::types::Message {
         role: MessageRole::User,
-        parts: vec![distri_types::Part::Text(user_text)],
+        parts: vec![distri_shared::Part::Text(user_text)],
         ..Default::default()
     };
     child.save_message(&user).await;
     messages.push(user);
 
-    let llm_def = distri_types::LlmDefinition {
+    let llm_def = distri_shared::LlmDefinition {
         name: format!("workflow_llm_{step_id}"),
         model_settings: settings,
-        tool_format: distri_types::ToolCallFormat::Provider,
+        tool_format: distri_shared::ToolCallFormat::Provider,
         tool_delivery_mode: Default::default(),
     };
     let llm = match crate::llm::create_llm_executor(
@@ -1018,12 +1018,12 @@ pub(crate) async fn execute_llm_step(
     tracing::debug!(step = %step_id, %problem, "llm step: repairing the reply");
     messages.push(crate::types::Message {
         role: MessageRole::Assistant,
-        parts: vec![distri_types::Part::Text(first)],
+        parts: vec![distri_shared::Part::Text(first)],
         ..Default::default()
     });
     messages.push(crate::types::Message {
         role: MessageRole::User,
-        parts: vec![distri_types::Part::Text(format!(
+        parts: vec![distri_shared::Part::Text(format!(
             "That answer was not acceptable: {problem}. Reply again with only the JSON document that matches the schema."
         ))],
         ..Default::default()

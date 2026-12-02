@@ -5,12 +5,12 @@ use distri_a2a::{
     JsonRpcRequest, JsonRpcResponseFor, Message as A2aMessage, MessageSendConfiguration,
     MessageSendParams, Role, SendMessageResponse, methods,
 };
-use distri_types::api::notes::{CreateNoteRequest, NoteRecord, UpdateNoteRequest};
-use distri_types::{
+use distri_shared::api::notes::{CreateNoteRequest, NoteRecord, UpdateNoteRequest};
+use distri_shared::{
     ExternalTool, LLmContext, LlmDefinition, Message, MessageRole, Model, ModelProviderDefinition,
     ProviderType, TokenResponse, ToolCall, a2a_converters::MessageMetadata, prompt::PromptSection,
 };
-use distri_types::{StandardDefinition, ToolResponse, configuration::AgentConfigWithTools};
+use distri_shared::{StandardDefinition, ToolResponse, configuration::AgentConfigWithTools};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -178,7 +178,7 @@ impl Distri {
     /// message's `definition_overrides.dynamic_tools`.
     pub fn register_dynamic_tool(
         &mut self,
-        factory: distri_types::dynamic_tool::DynamicToolFactory,
+        factory: distri_shared::dynamic_tool::DynamicToolFactory,
     ) {
         self.stream.register_dynamic_tool(factory);
     }
@@ -187,26 +187,26 @@ impl Distri {
     pub fn register_http_tool(
         &mut self,
         name: &str,
-        config: distri_types::http_request::HttpFactoryConfig,
+        config: distri_shared::http_request::HttpFactoryConfig,
     ) {
         self.stream.register_http_tool(name, config);
     }
 
     /// Build `DefinitionOverrides` with the `distri_request` tool for this client's config.
     /// Useful for gateway or other code that needs overrides without sending a message.
-    pub fn build_platform_overrides(&self) -> distri_types::configuration::DefinitionOverrides {
+    pub fn build_platform_overrides(&self) -> distri_shared::configuration::DefinitionOverrides {
         crate::platform_tools::build_platform_overrides(&self.config)
     }
 
     pub async fn register_agent(&self, definition: &StandardDefinition) -> Result<(), ClientError> {
-        let config = distri_types::configuration::AgentConfig::StandardAgent(definition.clone());
+        let config = distri_shared::configuration::AgentConfig::StandardAgent(definition.clone());
         self.register_agent_config(&config).await
     }
 
     /// Register any agent type (standard or workflow) from a typed `AgentConfig`.
     pub async fn register_agent_config(
         &self,
-        config: &distri_types::configuration::AgentConfig,
+        config: &distri_shared::configuration::AgentConfig,
     ) -> Result<(), ClientError> {
         let create_url = format!("{}/agents", self.base_url);
         let resp = self.http.post(&create_url).json(config).send().await?;
@@ -280,7 +280,7 @@ impl Distri {
         json: &str,
     ) -> Result<AgentRegistrationResponse, ClientError> {
         // Validate that it parses as AgentConfig before sending.
-        let _config: distri_types::configuration::AgentConfig = serde_json::from_str(json)
+        let _config: distri_shared::configuration::AgentConfig = serde_json::from_str(json)
             .map_err(|e| ClientError::InvalidResponse(format!("Invalid agent JSON: {e}")))?;
 
         let create_url = format!("{}/agents", self.base_url);
@@ -320,7 +320,7 @@ impl Distri {
     pub async fn compact_task(
         &self,
         task_id: impl AsRef<str>,
-    ) -> Result<distri_types::CompactTaskResponse, ClientError> {
+    ) -> Result<distri_shared::CompactTaskResponse, ClientError> {
         let url = format!("{}/tasks/{}/compact", self.base_url, task_id.as_ref());
         let resp = self.http.post(&url).send().await?;
         if !resp.status().is_success() {
@@ -340,7 +340,7 @@ impl Distri {
         thread_id: Option<&str>,
         limit: Option<u32>,
         offset: Option<u32>,
-    ) -> Result<Vec<distri_types::Task>, ClientError> {
+    ) -> Result<Vec<distri_shared::Task>, ClientError> {
         let mut url = reqwest::Url::parse(&format!("{}/tasks", self.base_url))
             .map_err(|e| ClientError::InvalidResponse(e.to_string()))?;
         {
@@ -369,8 +369,8 @@ impl Distri {
     /// forks as a tree. `GET /v1/runs`.
     pub async fn list_runs(
         &self,
-        query: &distri_types::RunListQuery,
-    ) -> Result<distri_types::RunListResponse, ClientError> {
+        query: &distri_shared::RunListQuery,
+    ) -> Result<distri_shared::RunListResponse, ClientError> {
         let url = format!("{}/runs", self.base_url);
         let resp = self.http.get(&url).query(query).send().await?;
         if !resp.status().is_success() {
@@ -386,8 +386,8 @@ impl Distri {
     /// Apply a blueprint (or a shipped sample): `POST /v1/blueprints/apply`.
     pub async fn apply_blueprint(
         &self,
-        request: &distri_types::blueprint::ApplyBlueprintRequest,
-    ) -> Result<distri_types::blueprint::ApplyBlueprintResponse, ClientError> {
+        request: &distri_shared::blueprint::ApplyBlueprintRequest,
+    ) -> Result<distri_shared::blueprint::ApplyBlueprintResponse, ClientError> {
         let url = format!("{}/blueprints/apply", self.base_url);
         let resp = self.http.post(&url).json(request).send().await?;
         Self::json_or_error(resp, "apply blueprint").await
@@ -396,7 +396,7 @@ impl Distri {
     /// The samples the server ships: `GET /v1/blueprints/samples`.
     pub async fn list_blueprint_samples(
         &self,
-    ) -> Result<Vec<distri_types::blueprint::BlueprintSummary>, ClientError> {
+    ) -> Result<Vec<distri_shared::blueprint::BlueprintSummary>, ClientError> {
         let url = format!("{}/blueprints/samples", self.base_url);
         let resp = self.http.get(&url).send().await?;
         Self::json_or_error(resp, "list blueprint samples").await
@@ -407,7 +407,7 @@ impl Distri {
     pub async fn get_blueprint_install(
         &self,
         install_id: &str,
-    ) -> Result<distri_types::blueprint::ApplyBlueprintResponse, ClientError> {
+    ) -> Result<distri_shared::blueprint::ApplyBlueprintResponse, ClientError> {
         let url = format!("{}/blueprints/installs/{}", self.base_url, install_id);
         let resp = self.http.get(&url).send().await?;
         Self::json_or_error(resp, "get blueprint install").await
@@ -474,7 +474,7 @@ impl Distri {
     pub async fn get_run(
         &self,
         task_id: &str,
-    ) -> Result<Option<distri_types::RunSummary>, ClientError> {
+    ) -> Result<Option<distri_shared::RunSummary>, ClientError> {
         let url = format!("{}/runs/{}", self.base_url, task_id);
         let resp = self.http.get(&url).send().await?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -652,7 +652,7 @@ impl Distri {
         &self,
         session_id: &str,
         name: &str,
-        part: distri_types::Part,
+        part: distri_shared::Part,
     ) -> Result<(), ClientError> {
         let key = format!("{}{}", Self::USER_PART_PREFIX, name);
         let value = serde_json::to_value(&part)?;
@@ -666,7 +666,7 @@ impl Distri {
         name: &str,
         text: &str,
     ) -> Result<(), ClientError> {
-        self.set_user_part(session_id, name, distri_types::Part::Text(text.to_string()))
+        self.set_user_part(session_id, name, distri_shared::Part::Text(text.to_string()))
             .await
     }
 
@@ -676,14 +676,14 @@ impl Distri {
         &self,
         session_id: &str,
         name: &str,
-        image: distri_types::FileType,
+        image: distri_shared::FileType,
     ) -> Result<(), ClientError> {
         use flate2::Compression;
         use flate2::write::GzEncoder;
         use std::io::Write;
 
         let key = format!("{}{}", Self::USER_PART_PREFIX, name);
-        let part = distri_types::Part::Image(image);
+        let part = distri_shared::Part::Image(image);
         let value = serde_json::to_value(&part)?;
 
         // For images, use gzip compression
@@ -1218,7 +1218,7 @@ impl Distri {
     /// Save an artifact using ArtifactNamespace
     pub async fn save_artifact_with_namespace(
         &self,
-        namespace: &distri_types::ArtifactNamespace,
+        namespace: &distri_shared::ArtifactNamespace,
         filename: &str,
         content: &str,
     ) -> Result<ArtifactSaveResponse, ClientError> {
@@ -1613,7 +1613,7 @@ fn to_a2a_role(role: &MessageRole) -> Role {
 }
 
 fn convert_message(msg: A2aMessage) -> Result<Message, ClientError> {
-    distri_types::Message::try_from(msg).map_err(|e| ClientError::InvalidResponse(e.to_string()))
+    distri_shared::Message::try_from(msg).map_err(|e| ClientError::InvalidResponse(e.to_string()))
 }
 
 /// Parse the typed `result` of a `message/send` RPC into Distri `Message`s.
@@ -1735,7 +1735,7 @@ struct LlmExecuteRequest {
     #[serde(default)]
     run_id: Option<String>,
     #[serde(default)]
-    model_settings: Option<distri_types::ModelSettings>,
+    model_settings: Option<distri_shared::ModelSettings>,
     #[serde(default)]
     is_sub_task: bool,
     #[serde(default)]
@@ -1761,7 +1761,7 @@ pub struct LlmExecuteResponse {
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
     #[serde(default)]
-    pub usage: Option<distri_types::TokenUsage>,
+    pub usage: Option<distri_shared::TokenUsage>,
 }
 
 // ============================================================
@@ -2050,7 +2050,7 @@ impl Distri {
 // ============================================================
 
 /// Full skill information including content. Marketplace fields removed —
-/// see distri_types::stores::SkillRecord doc comment.
+/// see distri_shared::stores::SkillRecord doc comment.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillResponse {
     pub id: String,
@@ -2124,8 +2124,8 @@ impl Distri {
     /// List skills with filters (scope, search, pagination).
     pub async fn list_skills(
         &self,
-        filter: &distri_types::stores::SkillFilter,
-    ) -> Result<distri_types::stores::SkillListResponse, ClientError> {
+        filter: &distri_shared::stores::SkillFilter,
+    ) -> Result<distri_shared::stores::SkillListResponse, ClientError> {
         let mut params = vec![
             format!(
                 "scope={}",
@@ -2331,7 +2331,7 @@ pub struct NewSecretRequest {
 // `TraceSummary` is the shared wire DTO from distri-types — the same type the
 // cloud `GET /traces` handler serializes — so there is no separate client-side
 // shape to drift out of sync. Re-exported under the historical name.
-pub use distri_types::api::spans::{TraceRecord as TraceSummary, TracesResponse};
+pub use distri_shared::api::spans::{TraceRecord as TraceSummary, TracesResponse};
 
 // ========== Threads API ==========
 
@@ -2488,7 +2488,7 @@ impl Distri {
     /// any `custom_providers` entries from the workspace settings.
     pub async fn list_model_providers(
         &self,
-    ) -> Result<Vec<distri_types::ModelProviderDefinition>, ClientError> {
+    ) -> Result<Vec<distri_shared::ModelProviderDefinition>, ClientError> {
         let url = format!("{}/providers", self.base_url);
         let resp = self.http.get(&url).send().await?;
         if resp.status().is_success() {
@@ -2536,7 +2536,7 @@ impl Distri {
 
     /// List all available models as a flat list — one entry per model, each
     /// denormalized with its provider's id/label and configuration status.
-    pub async fn list_models(&self) -> Result<Vec<distri_types::ModelWithProvider>, ClientError> {
+    pub async fn list_models(&self) -> Result<Vec<distri_shared::ModelWithProvider>, ClientError> {
         let url = format!("{}/models", self.base_url);
         let resp = self.http.get(&url).send().await?;
         if resp.status().is_success() {
@@ -2573,8 +2573,8 @@ impl Distri {
     /// (`{provider_id, secrets_saved, config_saved}`).
     pub async fn upsert_provider(
         &self,
-        request: distri_types::stores::UpsertProviderRequest,
-    ) -> Result<distri_types::stores::UpsertProviderResponse, ClientError> {
+        request: distri_shared::stores::UpsertProviderRequest,
+    ) -> Result<distri_shared::stores::UpsertProviderResponse, ClientError> {
         let url = format!("{}/providers", self.base_url);
         let resp = self.http.post(&url).json(&request).send().await?;
         if resp.status().is_success() {
@@ -2615,7 +2615,7 @@ impl Distri {
     /// flow with no secret changes — sets just the `default_model`
     /// field on `workspace.settings`. Pass an empty string to clear.
     pub async fn set_default_model(&self, provider_model: &str) -> Result<(), ClientError> {
-        let request = distri_types::stores::UpsertProviderRequest {
+        let request = distri_shared::stores::UpsertProviderRequest {
             // Pass the provider id derived from the model string so the
             // server can validate; the secrets map is empty so nothing
             // sensitive is touched.
@@ -2925,7 +2925,7 @@ impl Distri {
         &self,
         thread_id: &str,
         messages_only: bool,
-    ) -> Result<Vec<distri_types::TaskMessage>, ClientError> {
+    ) -> Result<Vec<distri_shared::TaskMessage>, ClientError> {
         let mut url = format!("{}/threads/{}/messages", self.base_url, thread_id);
         if messages_only {
             url.push_str("?filter=Messages");
@@ -2944,7 +2944,7 @@ impl Distri {
             .into_iter()
             .filter_map(|v| {
                 let frame: distri_a2a::StreamResponse = serde_json::from_value(v).ok()?;
-                distri_types::TaskMessage::try_from(frame).ok()
+                distri_shared::TaskMessage::try_from(frame).ok()
             })
             .collect();
 

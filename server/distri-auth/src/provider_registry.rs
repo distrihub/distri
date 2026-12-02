@@ -24,10 +24,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use crate::providers::OAuth2Provider;
-use distri_types::auth::{
+use distri_shared::auth::{
     AuthProvider, AuthType, OAuth2FlowType, ProviderRegistry as BaseProviderRegistry,
 };
-use distri_types::connections::{
+use distri_shared::connections::{
     CatalogProvider, OAuthProviderConfig, ProviderGroup, TokenAuthMethod,
 };
 

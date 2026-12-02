@@ -1,4 +1,4 @@
-use distri_types::{Action, AgentError, AgentPlan, PlanStep, ToolCall};
+use distri_shared::{Action, AgentError, AgentPlan, PlanStep, ToolCall};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
