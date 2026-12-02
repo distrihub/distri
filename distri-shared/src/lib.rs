@@ -2,12 +2,12 @@ pub mod a2a {
     // Re-export distri-a2a
     pub use distri_a2a::*;
 }
-pub mod blueprint;
+pub use distri_types::blueprint;
 pub mod memory;
 pub mod script_sdk;
-pub mod workflow_ops;
+pub use distri_types::workflow_ops;
 pub mod workflow_services;
-pub mod workflow_triggers;
+pub use distri_types::workflow_triggers;
 pub use memory::{
     AgentMemoryStore, InMemoryAgentMemoryStore, MemoryAuthor, MemoryChange, MemoryConfig,
     MemoryFolder, MemoryItem, MemoryOp, MemoryPlan, MemorySignal, MemorySpaceSummary, MemoryStatus,
@@ -22,11 +22,11 @@ pub use workflow_triggers::{ScheduleDelivery, WebhookAuth, WebhookResponse, Work
 mod agent;
 pub mod api_error;
 pub use api_error::{ApiError, ApiResult};
-pub mod browser;
+pub use distri_types::browser;
 pub mod configuration;
 pub mod decision;
 mod orchestrator;
-pub mod tenant_context;
+pub use distri_types::tenant_context;
 pub use agent::*;
 pub mod prompt;
 pub use orchestrator::*;
@@ -34,8 +34,8 @@ pub use orchestrator::*;
 mod hooks;
 
 pub mod auth;
-pub mod channels;
-pub mod coding_tools;
+pub use distri_types::channels;
+pub use distri_types::coding_tools;
 pub mod context;
 mod core;
 pub mod durable;
@@ -69,10 +69,10 @@ pub use mcp::*;
 pub use tenant_context::*;
 pub mod a2a_converters;
 pub mod a2a_extensions;
-pub mod agent_ref;
+pub use distri_types::agent_ref;
 pub use agent_ref::{AgentRef, AgentRefError, AgentVersionSel};
-pub mod agent_contract;
-pub mod thinking;
+pub use distri_types::agent_contract;
+pub use distri_types::thinking;
 
 mod execution;
 pub use execution::*;
@@ -106,25 +106,25 @@ pub use ui_tool_render::*;
 pub mod ui_tool_renderers;
 pub use ui_tool_renderers::*;
 
-mod client_config;
+use distri_types::client_config;
 pub use client_config::DistriConfig;
 
 pub mod api;
 pub mod channel_commands;
 pub mod connections;
-pub mod dynamic_tool;
-pub mod http_request;
-pub mod mock_tool;
-pub mod resolve;
+pub use distri_types::dynamic_tool;
+pub use distri_types::http_request;
+pub use distri_types::mock_tool;
+pub use distri_types::resolve;
 pub mod script_tool;
-pub mod wire;
+pub use distri_types::wire;
 
 pub mod models;
 pub use models::*;
 
 pub mod model_catalog;
 
-pub mod tool_result_store;
+pub use distri_types::tool_result_store;
 pub use tool_result_store::{
     CacheCheck, ContentFormat, ContentReplacementState, FILE_UNCHANGED_STUB, FileReadCache,
     MAX_TOOL_RESULT_CHARS, MAX_TOOL_RESULTS_PER_MESSAGE_CHARS, PERSIST_THRESHOLD_BYTES,

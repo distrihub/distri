@@ -2070,6 +2070,7 @@ dependencies = [
  "comfy-table",
  "crossbeam-channel",
  "distri-a2a",
+ "distri-types",
  "futures",
  "futures-util",
  "handlebars",
@@ -2119,6 +2120,22 @@ dependencies = [
  "tokio",
  "toml 0.8.23",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "distri-types"
+version = "0.5.0"
+dependencies = [
+ "chrono",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "toml 0.8.23",
+ "utoipa",
  "uuid",
 ]
 
