@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use distri_shared::ModelProviderExt as _;
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
 use distri_shared::stores::{NewSecret, SecretRecord};

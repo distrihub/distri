@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use distri_shared::ModelSettingsExt as _;
 use crate::{
     agent::{
         prompt_registry::PromptRegistry, todos::TodosTool, AgentEventType, BaseAgent, InvokeResult,

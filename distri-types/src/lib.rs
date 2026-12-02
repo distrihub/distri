@@ -24,3 +24,7 @@ pub mod a2a_converters;
 pub use core::*;
 pub use errors::*;
 pub use filesystem::*;
+pub mod models;
+pub use models::*;
+pub mod agent;
+pub use agent::*;

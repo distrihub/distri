@@ -119,7 +119,7 @@ pub use distri_types::resolve;
 pub mod script_tool;
 pub use distri_types::wire;
 
-pub mod models;
+pub use distri_types::models;
 pub use models::*;
 
 pub mod model_catalog;

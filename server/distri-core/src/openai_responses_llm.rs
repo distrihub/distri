@@ -5,6 +5,8 @@
 //! (OpenAI, OpenAI-compatible, Azure OpenAI) — the provider determines auth/base URL while
 //! this executor handles the Responses API request/response format.
 
+#[allow(unused_imports)]
+use distri_shared::ModelSettingsExt as _;
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{

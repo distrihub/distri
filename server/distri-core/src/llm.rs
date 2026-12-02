@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use distri_shared::ModelSettingsExt as _;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,

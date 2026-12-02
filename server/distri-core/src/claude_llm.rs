@@ -13,6 +13,8 @@
 //!
 //! This dramatically reduces input token costs for multi-turn agent conversations.
 
+#[allow(unused_imports)]
+use distri_shared::ModelSettingsExt as _;
 use std::{collections::HashMap, sync::Arc};
 
 /// Default max_tokens for Anthropic API (which requires this field).
