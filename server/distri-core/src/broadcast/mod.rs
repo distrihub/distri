@@ -4,7 +4,7 @@ pub mod in_process;
 mod tests;
 
 use async_trait::async_trait;
-use distri_types::{AgentEvent, AgentEventType};
+use distri_shared::{AgentEvent, AgentEventType};
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use std::sync::Arc;

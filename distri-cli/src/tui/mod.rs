@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use distri::{AgentStreamClient, ContextHealth, Distri};
 use distri_a2a::MessageSendParams;
-use distri_types::AgentEventType;
+use distri_shared::AgentEventType;
 use ratatui::crossterm::{
     cursor,
     event::{

@@ -3,7 +3,7 @@ use actix_web::middleware::Logger;
 use actix_web::{dev::Service, web, App, HttpMessage, HttpServer};
 use anyhow::Result;
 use distri_core::agent::AgentOrchestrator;
-use distri_types::configuration::ServerConfig;
+use distri_shared::configuration::ServerConfig;
 use std::sync::Arc;
 
 use crate::context::UserContext;

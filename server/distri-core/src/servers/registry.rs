@@ -1,7 +1,7 @@
 use crate::{agent::AgentOrchestrator, types::TransportType};
 use anyhow::Result;
-use distri_types::McpServerMetadata;
-use distri_types::{ServerMetadataWrapper, ServerTrait};
+use distri_shared::McpServerMetadata;
+use distri_shared::{ServerMetadataWrapper, ServerTrait};
 use std::collections::HashMap;
 use std::sync::Arc;
 

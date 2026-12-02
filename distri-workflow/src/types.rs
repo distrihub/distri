@@ -10,7 +10,7 @@
 //!   result/error/timestamps. Built from a definition via
 //!   `WorkflowRun::new(definition)` and then mutated by the engine.
 //!
-//! Status uses the canonical `distri_types::TaskStatus` everywhere.
+//! Status uses the canonical `distri_shared::TaskStatus` everywhere.
 //! Workflow-specific concepts that don't have a 1:1 TaskStatus value
 //! map as follows:
 //!
@@ -25,7 +25,7 @@
 //! through the canonical task tree.
 
 use chrono::{DateTime, Utc};
-pub use distri_types::TaskStatus;
+pub use distri_shared::TaskStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -184,7 +184,7 @@ impl WorkflowDefinition {
     /// Validate the channel-command surface declared by entry-point
     /// triggers. Returns a precise error string on the first problem.
     pub fn validate_channel_surface(&self) -> Result<(), String> {
-        use distri_types::WorkflowTrigger;
+        use distri_shared::WorkflowTrigger;
         use std::collections::HashSet;
 
         // `wf:op:<task>:<step>:<op>` is the bot's run-operation button (Retry · Skip · Ask
@@ -262,7 +262,7 @@ impl WorkflowDefinition {
                 _ => (&[][..], None),
             };
             for b in rows.iter().flatten().chain(template) {
-                if let distri_types::channel_commands::ReplyButtonSpec::Callback {
+                if let distri_shared::channel_commands::ReplyButtonSpec::Callback {
                     callback_data,
                     ..
                 } = b
@@ -454,7 +454,7 @@ pub struct WorkflowStepRun {
     pub items: Option<Vec<ForEachItem>>,
     /// What a `code` step's script asked of the run (`@distri/runtime`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub script_calls: Vec<distri_types::script_sdk::ScriptCallRecord>,
+    pub script_calls: Vec<distri_shared::script_sdk::ScriptCallRecord>,
 }
 
 /// What a step's `TaskStatus` does not say on its own.
@@ -848,7 +848,7 @@ pub struct EntryPoint {
     /// the same entry point — e.g. a slash command and a webhook
     /// both starting the same run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub triggers: Vec<distri_types::WorkflowTrigger>,
+    pub triggers: Vec<distri_shared::WorkflowTrigger>,
 }
 
 // ============================================================================
@@ -1057,11 +1057,11 @@ impl WorkflowStep {
     /// [`Self::is_replay_safe`], given the script calls the step's last attempt made: a `code`
     /// step that sent a message or ran a tool or an agent is not safe to rerun (unless the step
     /// says `replay_safe: true`).
-    pub fn is_replay_safe_after(&self, calls: &[distri_types::script_sdk::ScriptCallRecord]) -> bool {
+    pub fn is_replay_safe_after(&self, calls: &[distri_shared::script_sdk::ScriptCallRecord]) -> bool {
         if let Some(v) = self.replay_safe {
             return v;
         }
-        self.is_replay_safe() && !distri_types::script_sdk::any_side_effect(calls)
+        self.is_replay_safe() && !distri_shared::script_sdk::any_side_effect(calls)
     }
 
     /// The kinds `for_each` cannot run (they park the run or route it).
@@ -1425,7 +1425,7 @@ pub enum StepKind {
         to: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        buttons: Vec<Vec<distri_types::channel_commands::ReplyButtonSpec>>,
+        buttons: Vec<Vec<distri_shared::channel_commands::ReplyButtonSpec>>,
     },
 
     /// Run a `@distri/tool` TypeScript module with Deno through the host's code runner (the
@@ -1469,13 +1469,13 @@ pub enum StepKind {
         text: String,
         /// Static buttons (rows: outer = top-to-bottom).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        buttons: Vec<Vec<distri_types::channel_commands::ReplyButtonSpec>>,
+        buttons: Vec<Vec<distri_shared::channel_commands::ReplyButtonSpec>>,
         /// Context path resolving to an array; one button per element.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         buttons_from: Option<String>,
         /// Template applied per `buttons_from` element.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        button_template: Option<distri_types::channel_commands::ReplyButtonSpec>,
+        button_template: Option<distri_shared::channel_commands::ReplyButtonSpec>,
     },
 
     /// One model call, no tools, no loop. `prompt` and `system` are templated. With
@@ -1733,7 +1733,7 @@ pub struct StepResult {
     pub context_updates: Option<serde_json::Value>,
     /// What a `code` step's script asked of the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub script_calls: Vec<distri_types::script_sdk::ScriptCallRecord>,
+    pub script_calls: Vec<distri_shared::script_sdk::ScriptCallRecord>,
 }
 
 impl StepResult {
@@ -1795,7 +1795,7 @@ pub struct WorkflowNote {
 
 /// Snapshot of one finished step in a `WorkflowRunSummary`.
 ///
-/// Surfaces `distri_types::TaskStatus` at the boundary — engine-internal
+/// Surfaces `distri_shared::TaskStatus` at the boundary — engine-internal
 /// `StepStatus` distinctions (Blocked / Skipped) translate via
 /// `StepStatus → TaskStatus`. The original phase is still recoverable
 /// from the `error` field for Blocked steps.

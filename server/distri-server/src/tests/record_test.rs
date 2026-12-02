@@ -11,10 +11,10 @@ mod tests {
     use actix_web::{test, web, App};
     use distri_core::initialize_stores;
     use distri_core::AgentOrchestratorBuilder;
-    use distri_types::configuration::{
+    use distri_shared::configuration::{
         DbConnectionConfig, MetadataStoreConfig, ServerConfig, StoreConfig,
     };
-    use distri_types::{Message, TaskStatus};
+    use distri_shared::{Message, TaskStatus};
     use futures_util::StreamExt as _;
     use serde_json::{json, Value};
     use std::sync::Arc;
@@ -318,7 +318,7 @@ mod tests {
         while let Ok(Some(ev)) =
             tokio::time::timeout(Duration::from_millis(200), events.next()).await
         {
-            if let distri_types::AgentEventType::MessageRecorded { message } = ev.event {
+            if let distri_shared::AgentEventType::MessageRecorded { message } = ev.event {
                 assert_eq!(ev.task_id, task_id);
                 assert_eq!(ev.thread_id, thread_id);
                 recorded.push(message.id);

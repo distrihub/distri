@@ -387,7 +387,7 @@ impl Distri {
         thread_id: Option<&str>,
         status: Option<&str>,
         limit: Option<u32>,
-    ) -> Result<Vec<distri_types::Task>, ClientError> {
+    ) -> Result<Vec<distri_shared::Task>, ClientError> {
         let url = format!("{}/tasks", self.base_url.trim_end_matches('/'));
         let mut q: Vec<(&str, String)> = Vec::new();
         if let Some(t) = thread_id {

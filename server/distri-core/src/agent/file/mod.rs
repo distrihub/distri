@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use distri_types::{filesystem::FileSystemOps, AgentConfig, AgentError, Part, Tool, ToolResponse};
+use distri_shared::{filesystem::FileSystemOps, AgentConfig, AgentError, Part, Tool, ToolResponse};
 use tokio::sync::RwLock;
 
 use crate::{
@@ -25,7 +25,7 @@ fn create_artifact_dynamic_tools(
 #[cfg(test)]
 mod tests;
 
-pub async fn file_agent_defintion() -> Result<distri_types::StandardDefinition, AgentError> {
+pub async fn file_agent_defintion() -> Result<distri_shared::StandardDefinition, AgentError> {
     parse_agent_markdown_content(include_str!("./artifact_agent.md")).await
 }
 

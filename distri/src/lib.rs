@@ -37,7 +37,7 @@ pub use client_stream::{AgentStreamClient, StreamError, StreamItem, parse_sse_da
 pub use config::{BuildHttpClient, DistriConfig};
 pub use hooks_runtime::*;
 
-pub use distri_types::{
+pub use distri_shared::{
     HookContext, HookKind, HookMutation, InlineHookRequest, InlineHookResponse, Model,
     ModelProviderDefinition, ProviderKeyDefinition, ProviderType, TokenResponse, TtsVoiceInfo,
 };
@@ -69,4 +69,4 @@ mod hooks_runtime;
 pub mod platform_tools;
 
 pub use distri_a2a as a2a;
-pub use distri_types as types;
+pub use distri_shared as types;

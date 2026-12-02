@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use distri_types::http_request::{HttpMethod, HttpRequestInput, HttpRequestResponse};
+use distri_shared::http_request::{HttpMethod, HttpRequestInput, HttpRequestResponse};
 
 use crate::connections::{ConnectionResolver, DefaultResolver, ResolveCtx};
 use crate::tools::resolve::{
@@ -36,7 +36,7 @@ const USEFUL_HEADERS: &[&str] = &[
 pub async fn execute_http_request(
     input: &HttpRequestInput,
     resolve_ctx: &ResolveContext,
-    stores: Option<&distri_types::stores::InitializedStores>,
+    stores: Option<&distri_shared::stores::InitializedStores>,
 ) -> Result<HttpRequestResponse, anyhow::Error> {
     // 1. Check for x-connection-id (consumed, not forwarded)
     let connection_id = input.headers.get("x-connection-id").cloned();
@@ -74,7 +74,7 @@ pub async fn execute_http_request(
     let body = input
         .body
         .as_ref()
-        .map(|b| distri_types::resolve::substitute_value(b, &resolved));
+        .map(|b| distri_shared::resolve::substitute_value(b, &resolved));
 
     // 5. Build request headers
     let mut header_map = reqwest::header::HeaderMap::new();

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use distri_types::configuration::AgentConfig;
-use distri_types::ModelSettings;
+use distri_shared::configuration::AgentConfig;
+use distri_shared::ModelSettings;
 
 use crate::tests::helpers::test_store_config;
 use crate::{agent::parse_agent_markdown_content, AgentOrchestrator, AgentOrchestratorBuilder};
@@ -28,7 +28,7 @@ max_iterations = 1
 
     let default_settings = ModelSettings {
         model: "gpt-4o-test".to_string(),
-        inner: distri_types::ModelSettingsInner {
+        inner: distri_shared::ModelSettingsInner {
             temperature: Some(0.5),
             ..Default::default()
         },
@@ -81,7 +81,7 @@ temperature = 0.9
 
     let default_settings = ModelSettings {
         model: "gpt-4o-default".to_string(),
-        inner: distri_types::ModelSettingsInner {
+        inner: distri_shared::ModelSettingsInner {
             max_tokens: Some(1000),
             ..Default::default()
         },
@@ -137,8 +137,8 @@ async fn test_merge_custom_provider_workspace_overrides_agent_model() {
     // because the agent's model may not be available on the custom provider.
     let base = ModelSettings {
         model: "gpt-5.4".to_string(),
-        inner: distri_types::ModelSettingsInner {
-            provider: distri_types::ModelProvider::OpenAICompatible {
+        inner: distri_shared::ModelSettingsInner {
+            provider: distri_shared::ModelProvider::OpenAICompatible {
                 base_url: "https://custom.azure.com/openai/v1".to_string(),
                 api_key: Some("test-key".to_string()),
                 project_id: None,
@@ -148,7 +148,7 @@ async fn test_merge_custom_provider_workspace_overrides_agent_model() {
     };
     let agent = ModelSettings {
         model: "gpt-5.1".to_string(),
-        inner: distri_types::ModelSettingsInner {
+        inner: distri_shared::ModelSettingsInner {
             // No explicit provider — serde defaults to OpenAI
             ..Default::default()
         },
@@ -166,7 +166,7 @@ async fn test_merge_custom_provider_workspace_overrides_agent_model() {
     assert!(
         matches!(
             result.inner.provider,
-            distri_types::ModelProvider::OpenAICompatible { .. }
+            distri_shared::ModelProvider::OpenAICompatible { .. }
         ),
         "workspace custom provider should be used"
     );
@@ -178,8 +178,8 @@ async fn test_merge_agent_explicit_provider_overrides_workspace() {
     // agent's model and provider should win.
     let base = ModelSettings {
         model: "gpt-5.4".to_string(),
-        inner: distri_types::ModelSettingsInner {
-            provider: distri_types::ModelProvider::OpenAICompatible {
+        inner: distri_shared::ModelSettingsInner {
+            provider: distri_shared::ModelProvider::OpenAICompatible {
                 base_url: "https://custom.azure.com/openai/v1".to_string(),
                 api_key: Some("test-key".to_string()),
                 project_id: None,
@@ -189,8 +189,8 @@ async fn test_merge_agent_explicit_provider_overrides_workspace() {
     };
     let agent = ModelSettings {
         model: "claude-sonnet-4".to_string(),
-        inner: distri_types::ModelSettingsInner {
-            provider: distri_types::ModelProvider::Anthropic {
+        inner: distri_shared::ModelSettingsInner {
+            provider: distri_shared::ModelProvider::Anthropic {
                 base_url: None,
                 api_key: None,
             },
@@ -205,7 +205,7 @@ async fn test_merge_agent_explicit_provider_overrides_workspace() {
     assert!(
         matches!(
             result.inner.provider,
-            distri_types::ModelProvider::Anthropic { .. }
+            distri_shared::ModelProvider::Anthropic { .. }
         ),
         "agent's explicit provider should be used"
     );
@@ -217,7 +217,7 @@ async fn test_merge_agent_explicit_provider_overrides_workspace() {
 // server has no such middleware — it must read back the default model it
 // stored itself, or every run fails with "No model configured".
 
-use distri_types::stores::{CustomProviderConfig, UpsertProviderRequest};
+use distri_shared::stores::{CustomProviderConfig, UpsertProviderRequest};
 
 async fn orchestrator_with_stored_provider(
     default_model: Option<&str>,
@@ -279,7 +279,7 @@ async fn test_stored_default_model_is_used_when_nothing_is_injected() {
 
     assert_eq!(ms.model, "gemma-3-4b-it-w8a8");
     match ms.inner.provider {
-        distri_types::ModelProvider::OpenAICompatible { ref base_url, .. } => {
+        distri_shared::ModelProvider::OpenAICompatible { ref base_url, .. } => {
             assert_eq!(base_url, "http://127.0.0.1:8080/v1");
         }
         ref other => panic!("expected OpenAICompatible, got {other:?}"),
@@ -342,14 +342,14 @@ async fn test_stored_default_model_naming_an_unregistered_provider_is_named_erro
 struct AllowOnly(&'static str);
 
 #[async_trait::async_trait]
-impl distri_types::ModelPolicy for AllowOnly {
+impl distri_shared::ModelPolicy for AllowOnly {
     async fn check_model(&self, _ws: Option<&str>, model: &str) -> Result<(), String> {
         if model == self.0 {
             Ok(())
         } else {
             Err(format!(
                 "{}: {model} is not allowed",
-                distri_types::MODEL_NOT_ALLOWED
+                distri_shared::MODEL_NOT_ALLOWED
             ))
         }
     }

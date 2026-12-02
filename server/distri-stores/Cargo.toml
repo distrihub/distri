@@ -7,7 +7,6 @@ license = "MIT"
 [dependencies]
 anyhow = "1.0"
 async-trait = { workspace = true }
-distri-types = { path = "../../distri-types", version = "0.5.0" }
 distri-filesystem = { path = "../distri-filesystem", version = "0.5.0" }
 distri-auth = { path = "../distri-auth", version = "0.5.0" }
 tracing = { workspace = true }
@@ -37,6 +36,7 @@ dashmap = "5.5"
 futures = { workspace = true }
 libsqlite3-sys = { version = "0.30", optional = true, features = ["bundled"] }
 pq-sys = { version = "0.7.2", optional = true, features = ["bundled"] }
+distri-shared = { version = "0.5.0", path = "../../distri-shared" }
 
 
 [dev-dependencies]

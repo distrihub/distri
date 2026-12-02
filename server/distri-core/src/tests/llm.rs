@@ -1,4 +1,4 @@
-use distri_types::{LlmDefinition, Message, Tool, ToolCallFormat};
+use distri_shared::{LlmDefinition, Message, Tool, ToolCallFormat};
 use std::sync::Arc;
 
 use crate::{agent::ExecutorContext, llm::LLMExecutor, tools::FinalTool};

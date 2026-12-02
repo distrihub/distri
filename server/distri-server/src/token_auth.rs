@@ -45,7 +45,7 @@ pub struct TokenRequestBody {
 
 /// `POST /v1/token` — mint or renew a deployment token pair.
 ///
-/// Returns the shared [`distri_types::TokenResponse`], the same contract the
+/// Returns the shared [`distri_shared::TokenResponse`], the same contract the
 /// cloud serves and `Distri::issue_token()` already parses, so a consumer
 /// switching a deployment from cloud to standalone needs no client change.
 #[utoipa::path(

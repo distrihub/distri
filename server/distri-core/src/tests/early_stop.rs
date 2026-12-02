@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{CreateThreadRequest, ExecutionStatus, Part, TaskStatus};
+use distri_shared::{CreateThreadRequest, ExecutionStatus, Part, TaskStatus};
 use serde_json::json;
 
 use crate::agent::strategy::execution::{AgentExecutor, ExecutionStrategy};
@@ -76,7 +76,7 @@ fn executor_for(ctx: &Arc<ExecutorContext>) -> AgentExecutor {
 }
 
 async fn store_tool_result(ctx: &Arc<ExecutorContext>, parts: Vec<Part>) {
-    let result = distri_types::ExecutionResult {
+    let result = distri_shared::ExecutionResult {
         step_id: "step-1".to_string(),
         parts,
         status: ExecutionStatus::Success,

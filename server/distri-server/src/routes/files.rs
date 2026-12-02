@@ -7,7 +7,7 @@ use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
 use distri_core::agent::AgentOrchestrator;
 use distri_filesystem::FileSystem;
-use distri_types::filesystem::FileSystemOps;
+use distri_shared::filesystem::FileSystemOps;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 

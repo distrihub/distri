@@ -1,5 +1,5 @@
-use distri_types::configuration::ObjectStorageConfig;
-use distri_types::Part;
+use distri_shared::configuration::ObjectStorageConfig;
+use distri_shared::Part;
 use serde::{Deserialize, Serialize};
 
 /// Configuration for the FileStore

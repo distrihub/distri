@@ -6,8 +6,8 @@
 
 use crate::Distri;
 use distri_a2a::{Message as A2aMessage, MessageSendParams, Part as A2aPart, Role};
-use distri_types::configuration::DefinitionOverrides;
-use distri_types::{ExecutorContextMetadata, RuntimeMode};
+use distri_shared::configuration::DefinitionOverrides;
+use distri_shared::{ExecutorContextMetadata, RuntimeMode};
 use std::collections::HashMap;
 
 /// Build a lightweight connections summary to inject into the agent's prompt context.
@@ -67,7 +67,7 @@ pub fn build_message_params_full(
     connections_context: Option<String>,
     env_vars: Option<HashMap<String, String>>,
     tags: Option<HashMap<String, String>>,
-    trace_context: Option<distri_types::TraceContext>,
+    trace_context: Option<distri_shared::TraceContext>,
 ) -> MessageSendParams {
     let has_overrides = model.is_some();
     // The CLI is always the execution environment for any external tool

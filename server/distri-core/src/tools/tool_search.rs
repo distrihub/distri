@@ -9,7 +9,7 @@
 //! - **Exact**: `names: ["tool_a", "tool_b"]` — fetch specific schemas
 //! - **Keyword**: `query: "browser"` — search names + descriptions
 
-use distri_types::{Part, Tool, ToolCall, ToolContext};
+use distri_shared::{Part, Tool, ToolCall, ToolContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;

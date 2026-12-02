@@ -1,6 +1,6 @@
 //! A2A protocol types for distri — A2A **1.0** (mirrors `a2aproject/a2a-rs`).
 //!
-//! Anything distri-specific is an A2A extension (see `distri_types::a2a_extensions`);
+//! Anything distri-specific is an A2A extension (see `distri_shared::a2a_extensions`);
 //! this crate is the protocol only, plus [`legacy`] for the 0.x wire shapes
 //! still served to callers of the old method names for one release.
 

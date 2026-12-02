@@ -1,7 +1,9 @@
+#[allow(unused_imports)]
+use distri_shared::ModelProviderExt as _;
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::stores::{NewSecret, SecretRecord};
-use distri_types::ModelProvider;
+use distri_shared::stores::{NewSecret, SecretRecord};
+use distri_shared::ModelProvider;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;

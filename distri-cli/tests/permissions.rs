@@ -9,7 +9,7 @@ use distri::ExternalToolRegistry;
 use distri_cli::interact::{Broker, Interaction, Reply};
 use distri_cli::local_tools::{register_all, register_approval_handler, ApprovalResult};
 use distri_cli::permissions::{PermissionEngine, PermissionMode, PLAN_MODE_REASON};
-use distri_types::{AgentEvent, AgentEventType, Part, ToolCall, ToolResponse};
+use distri_shared::{AgentEvent, AgentEventType, Part, ToolCall, ToolResponse};
 use serde::Deserialize;
 use serde_json::json;
 use tempfile::TempDir;

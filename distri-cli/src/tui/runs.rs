@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use distri::Distri;
-use distri_types::{RunListQuery, RunListResponse, RunState, RunSummary};
+use distri_shared::{RunListQuery, RunListResponse, RunState, RunSummary};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -306,7 +306,7 @@ pub fn plain_lines(runs: &[RunSummary]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::runs::fixture;
+    use distri_shared::runs::fixture;
 
     #[test]
     fn plain_output_lists_the_tree() {

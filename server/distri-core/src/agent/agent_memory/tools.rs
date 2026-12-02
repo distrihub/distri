@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use distri_types::memory::{MemoryOp, MemoryPlan, MemoryStatus, MemoryUri, RULES_FOLDER};
-use distri_types::{Part, Tool, ToolCall};
+use distri_shared::memory::{MemoryOp, MemoryPlan, MemoryStatus, MemoryUri, RULES_FOLDER};
+use distri_shared::{Part, Tool, ToolCall};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -44,7 +44,7 @@ async fn session(ctx: &ExecutorContext) -> Result<Arc<MemorySession>, AgentError
         .ok_or_else(|| err("memory is not enabled for this agent (no [memory] in its definition)"))
 }
 
-fn store(ctx: &ExecutorContext) -> Result<Arc<dyn distri_types::AgentMemoryStore>, AgentError> {
+fn store(ctx: &ExecutorContext) -> Result<Arc<dyn distri_shared::AgentMemoryStore>, AgentError> {
     ctx.orchestrator
         .as_ref()
         .map(|o| o.agent_memory_store.clone())
@@ -99,7 +99,7 @@ macro_rules! executor_only_tool {
             async fn execute(
                 &self,
                 _tool_call: ToolCall,
-                _context: Arc<distri_types::ToolContext>,
+                _context: Arc<distri_shared::ToolContext>,
             ) -> Result<Vec<Part>, anyhow::Error> {
                 anyhow::bail!("{} requires executor context", $name)
             }

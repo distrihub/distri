@@ -7,7 +7,7 @@ use distri::{
     print_stream_with_health, AgentStreamClient, BuildHttpClient, ContextHealth, Distri,
     DistriClientApp, DistriConfig,
 };
-use distri_types::configuration::AgentConfig;
+use distri_shared::configuration::AgentConfig;
 use inquire::Select;
 use tokio::sync::RwLock;
 
@@ -473,7 +473,7 @@ pub async fn run_interactive_chat(
     agent_name: String,
     verbose: bool,
     resume: Option<String>,
-    extra_tools: Vec<distri_types::dynamic_tool::DynamicToolFactory>,
+    extra_tools: Vec<distri_shared::dynamic_tool::DynamicToolFactory>,
     permission_mode: Option<PermissionMode>,
 ) -> Result<()> {
     // Resolve --resume flag or start fresh

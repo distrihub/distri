@@ -35,7 +35,6 @@ urlencoding = "2.1"
 glob = "0.3"
 distri = { path = "../distri", version = "0.5.0" }
 distri-a2a = { path = "../distri-a2a", version = "0.5.0" }
-distri-types = { path = "../distri-types", version = "0.5.0" }
 async-trait = { workspace = true }
 uuid = { version = "1.13.1", features = ["v4"] }
 tracing-subscriber = { workspace = true }
@@ -51,6 +50,7 @@ base64 = "0.22"
 thiserror = "1"
 which = "8"
 jsonschema = { workspace = true }
+distri-shared = { version = "0.5.0", path = "../distri-shared" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

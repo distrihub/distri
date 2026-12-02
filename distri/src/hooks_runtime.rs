@@ -1,4 +1,4 @@
-use distri_types::InlineHookRequest;
+use distri_shared::InlineHookRequest;
 use std::future::Future;
 use std::sync::Arc;
 use std::{collections::HashMap, pin::Pin};

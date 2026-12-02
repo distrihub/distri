@@ -3,7 +3,7 @@ mod handler;
 pub mod service;
 pub mod stream;
 use distri_a2a::{JsonRpcError, Message, Role, TaskStatus, TaskStatusUpdateEvent};
-use distri_types::{a2a_converters::MessageMetadata, AgentError};
+use distri_shared::{a2a_converters::MessageMetadata, AgentError};
 pub use handler::A2AHandler;
 use serde::{Deserialize, Serialize};
 pub use service::{
@@ -60,7 +60,7 @@ pub fn run_error_code(error: &anyhow::Error) -> &'static str {
 /// [`run_error_code`] for an [`AgentError`].
 pub fn agent_run_error_code(error: &AgentError) -> &'static str {
     match error {
-        AgentError::AuthRequired(_) => distri_types::RUN_ERROR_AUTH_REQUIRED,
+        AgentError::AuthRequired(_) => distri_shared::RUN_ERROR_AUTH_REQUIRED,
         _ => "EXECUTION_ERROR",
     }
 }
@@ -135,11 +135,11 @@ pub fn agent_error_to_jsonrpc(e: AgentError) -> distri_a2a::JsonRpcError {
 /// (ms since the epoch; G1).
 pub fn stamp_message(message: &mut Message, created_at_ms: i64) {
     if let Some(at) = chrono::DateTime::from_timestamp_millis(created_at_ms) {
-        distri_types::a2a_extensions::stamp_created_at(&mut message.metadata, at);
+        distri_shared::a2a_extensions::stamp_created_at(&mut message.metadata, at);
     }
 }
 
-pub fn to_a2a_message(message: &distri_types::Message, task: &distri_types::Task) -> Message {
+pub fn to_a2a_message(message: &distri_shared::Message, task: &distri_shared::Task) -> Message {
     to_a2a_message_parts(
         message,
         &task.id,
@@ -152,7 +152,7 @@ pub fn to_a2a_message(message: &distri_types::Message, task: &distri_types::Task
 /// (`to_a2a_message`) and the live final-answer frame (`build_final_message`)
 /// so both carry the same id and metadata.
 pub fn to_a2a_message_parts(
-    message: &distri_types::Message,
+    message: &distri_shared::Message,
     task_id: &str,
     thread_id: &str,
     parent_task_id: Option<&str>,
@@ -199,8 +199,8 @@ pub fn to_a2a_message_parts(
 
     Message {
         role: match &message.role {
-            distri_types::MessageRole::User => Role::User,
-            distri_types::MessageRole::Assistant => Role::Agent,
+            distri_shared::MessageRole::User => Role::User,
+            distri_shared::MessageRole::Assistant => Role::Agent,
             // Should be filtered out
             _ => Role::Agent,
         },
@@ -214,8 +214,8 @@ pub fn to_a2a_message_parts(
 }
 
 pub fn to_a2a_task_update(
-    event: &distri_types::TaskEvent,
-    task: &distri_types::Task,
+    event: &distri_shared::TaskEvent,
+    task: &distri_shared::Task,
 ) -> TaskStatusUpdateEvent {
     // Embed the typed AgentEventEnvelope (same shape as the live-wire path
     // in `map_agent_event`) so the frontend can route sub-agent events to
@@ -229,7 +229,7 @@ pub fn to_a2a_task_update(
     // string here — consumers that need the display name look up the
     // thread's agent separately. parent_task_id is what unblocks the
     // visible bug and that field IS on the Task row.
-    let envelope = distri_types::AgentEventEnvelope {
+    let envelope = distri_shared::AgentEventEnvelope {
         event: event.event.clone(),
         agent_id: String::new(),
         parent_task_id: task.parent_task_id.clone(),

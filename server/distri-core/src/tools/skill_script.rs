@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use distri_types::{stores::ContextExecutionType, tool::ToolContext, Part, ToolCall};
+use distri_shared::{stores::ContextExecutionType, tool::ToolContext, Part, ToolCall};
 use serde_json::json;
 
 use crate::agent::ExecutorContext;
@@ -21,7 +21,7 @@ use crate::AgentError;
 pub struct LoadSkillTool;
 
 #[async_trait::async_trait]
-impl distri_types::Tool for LoadSkillTool {
+impl distri_shared::Tool for LoadSkillTool {
     fn get_name(&self) -> String {
         "load_skill".to_string()
     }
@@ -104,7 +104,7 @@ impl ExecutorContextTool for LoadSkillTool {
                 // bubbles up as a `ToolExecution` error so the skill
                 // author sees the real problem instead of an LLM run
                 // that silently misbehaves around an unrendered template.
-                let template_data = distri_types::prompt::TemplateData {
+                let template_data = distri_shared::prompt::TemplateData {
                     runtime_mode: context.runtime_mode.as_template_name(),
                     ..Default::default()
                 };

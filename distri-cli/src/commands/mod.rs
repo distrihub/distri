@@ -304,12 +304,12 @@ pub async fn handle_skills_command(client: &Distri, command: SkillsCommands) -> 
         SkillsCommands::List { all } => {
             println!("Listing skills...");
             let scope = if all {
-                distri_types::stores::SkillScope::All
+                distri_shared::stores::SkillScope::All
             } else {
-                distri_types::stores::SkillScope::Workspace
+                distri_shared::stores::SkillScope::Workspace
             };
             let response = client
-                .list_skills(&distri_types::stores::SkillFilter {
+                .list_skills(&distri_shared::stores::SkillFilter {
                     scope,
                     ..Default::default()
                 })
@@ -450,7 +450,7 @@ async fn parse_skill_folder(dir: &Path) -> Result<CreateSkillRequest> {
 fn parse_skill_markdown(
     raw: &str,
     src: &Path,
-) -> Result<(distri_types::stores::SkillFrontmatter, String)> {
+) -> Result<(distri_shared::stores::SkillFrontmatter, String)> {
     let trimmed = raw.trim_start();
     let rest = trimmed
         .strip_prefix("---")
@@ -460,7 +460,7 @@ fn parse_skill_markdown(
         .ok_or_else(|| anyhow::anyhow!("{}: missing closing `---`", src.display()))?;
     let fm_str = &rest[..end];
     let body = rest[end + 4..].trim_start_matches('\n').to_string();
-    let fm: distri_types::stores::SkillFrontmatter = serde_yaml::from_str(fm_str)
+    let fm: distri_shared::stores::SkillFrontmatter = serde_yaml::from_str(fm_str)
         .with_context(|| format!("parsing YAML frontmatter in {}", src.display()))?;
     Ok((fm, body))
 }
@@ -509,7 +509,7 @@ async fn collect_skill_scripts(scripts_dir: &Path) -> Result<Vec<distri::SkillSc
 }
 
 fn create_request(
-    fm: distri_types::stores::SkillFrontmatter,
+    fm: distri_shared::stores::SkillFrontmatter,
     body: String,
     scripts: Vec<distri::SkillScriptInput>,
     source: Option<distri::SkillSource>,
@@ -596,7 +596,7 @@ pub async fn handle_providers_command(client: &Distri, command: ProvidersCommand
             secrets,
             default_model,
         } => {
-            let request = distri_types::stores::UpsertProviderRequest {
+            let request = distri_shared::stores::UpsertProviderRequest {
                 provider_id: provider_id.clone(),
                 secrets: secrets.into_iter().collect(),
                 config: None,

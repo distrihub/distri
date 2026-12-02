@@ -2,7 +2,7 @@ use std::{collections::HashSet, env, fs, sync::Arc};
 
 use chrono::Utc;
 use distri_parsers;
-use distri_types::{
+use distri_shared::{
     ContextBudget, ExecutionResult, MessageRole, Part, ScratchpadEntry, ScratchpadEntryType,
     ToolCallFormat,
 };
@@ -306,7 +306,7 @@ impl<'a> MessageFormatter<'a> {
     /// crosses a wire (agent definition `runtime` field, span attributes,
     /// telemetry). Templates branch off this string via
     /// `{{#if (eq runtime_mode "cli")}}` / `{{#if (eq runtime_mode "cloud")}}`.
-    fn runtime_mode_name(mode: &distri_types::RuntimeMode) -> &'static str {
+    fn runtime_mode_name(mode: &distri_shared::RuntimeMode) -> &'static str {
         // Single source of truth lives on `RuntimeMode` itself so the
         // skill renderer (`tools::skill_script`) and span attribute
         // emitters can't drift from this formatter.
@@ -337,12 +337,12 @@ impl<'a> MessageFormatter<'a> {
     /// Deferred tool prompts are NOT included in the system prompt — they're
     /// delivered when the model loads the tool via `tool_search` exact name match.
     fn collect_tool_prompts(
-        tool_defs: &[distri_types::ToolDefinition],
+        tool_defs: &[distri_shared::ToolDefinition],
         deferred_names: &std::collections::HashSet<String>,
     ) -> (
         serde_json::Map<String, serde_json::Value>,
         String,
-        Vec<distri_types::prompt::ToolPromptEntry>,
+        Vec<distri_shared::prompt::ToolPromptEntry>,
     ) {
         let mut map = serde_json::Map::new();
         let mut concat = String::new();
@@ -364,7 +364,7 @@ impl<'a> MessageFormatter<'a> {
                 // Add to concatenated string
                 concat.push_str(&format!("## {}\n{}\n\n", def.name, prompt));
                 // Add to iterable list
-                entries.push(distri_types::prompt::ToolPromptEntry {
+                entries.push(distri_shared::prompt::ToolPromptEntry {
                     name: def.name.clone(),
                     prompt,
                 });
@@ -692,13 +692,13 @@ impl<'a> MessageFormatter<'a> {
         // Add parts from UserMessageOverrides
         for part_def in &overrides.parts {
             match part_def {
-                distri_types::PartDefinition::Template(template_name) => {
+                distri_shared::PartDefinition::Template(template_name) => {
                     let rendered = render_prompt(context, template_name, template_data).await?;
                     if !rendered.is_empty() {
                         parts.push(Part::Text(rendered));
                     }
                 }
-                distri_types::PartDefinition::SessionKey(key) => {
+                distri_shared::PartDefinition::SessionKey(key) => {
                     if let Some(value) = template_data.session_values.get(key) {
                         let resolved = Self::resolve_session_value_to_parts(
                             value,
@@ -770,7 +770,7 @@ impl<'a> MessageFormatter<'a> {
                     .and_then(|o| o.session_filesystem().ok());
                 if let Some(filesystem) = filesystem {
                     use distri_filesystem::ArtifactWrapper;
-                    use distri_types::filesystem::FileSystemOps;
+                    use distri_shared::filesystem::FileSystemOps;
                     ArtifactWrapper::load_artifact(
                         filesystem as Arc<dyn FileSystemOps>,
                         &metadata,

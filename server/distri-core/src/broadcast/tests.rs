@@ -2,7 +2,7 @@ use futures_util::StreamExt;
 
 use super::in_process::InProcessBroadcaster;
 use super::AgentEventBroadcaster;
-use distri_types::{AgentEvent, AgentEventType};
+use distri_shared::{AgentEvent, AgentEventType};
 
 fn make_event(task_id: &str, event_type: AgentEventType) -> AgentEvent {
     AgentEvent {

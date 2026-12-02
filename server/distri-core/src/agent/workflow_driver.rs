@@ -24,7 +24,7 @@
 use crate::agent::ExecutorContext;
 use crate::types::AgentEventType;
 use chrono::Utc;
-use distri_types::TaskStatus;
+use distri_shared::TaskStatus;
 use distri_workflow::{
     resolve, ForEachItem, OnFailure, PauseInfo, PauseReason, StepExecution, StepKind, StepMark,
     StepRequirement, StepResult, WorkflowRun, WorkflowStep, WorkflowStepState, WorkflowStore,
@@ -529,7 +529,7 @@ struct ParkExtra {
     ask: Option<serde_json::Value>,
     /// Overrides the workflow's `pause_deadline.after_secs`.
     deadline_secs: Option<u64>,
-    attached: Option<distri_types::workflow_ops::AttachTarget>,
+    attached: Option<distri_shared::workflow_ops::AttachTarget>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -556,12 +556,12 @@ async fn park_at_with(
     let pending_call_id = uuid::Uuid::new_v4().to_string();
     let attempt = run.step_runs[idx].attempt;
     orch.workflow_pending_calls
-        .create(distri_types::NewPendingCall {
+        .create(distri_shared::NewPendingCall {
             id: pending_call_id.clone(),
             workspace_id: context.workspace_id.clone(),
             task_id: super::workflow_ops::pause_task_key(run_task_id),
             thread_id: context.thread_id.clone(),
-            kind: distri_types::PendingCallKind::WorkflowStep,
+            kind: distri_shared::PendingCallKind::WorkflowStep,
             tool_name: None,
             request: serde_json::json!({
                 "step_id": step_id,
@@ -878,10 +878,10 @@ async fn ask_person(
         .or_else(|| to.clone())
         .unwrap_or_else(|| "owner".to_string());
     let attached = match to_text.trim().strip_prefix("user:") {
-        Some(user) if !user.trim().is_empty() => distri_types::workflow_ops::AttachTarget::User {
+        Some(user) if !user.trim().is_empty() => distri_shared::workflow_ops::AttachTarget::User {
             user: user.trim().to_string(),
         },
-        _ => distri_types::workflow_ops::AttachTarget::Owner { owner: true },
+        _ => distri_shared::workflow_ops::AttachTarget::Owner { owner: true },
     };
     let ask = serde_json::json!({
         "text": input.get("ask").cloned().unwrap_or_default(),

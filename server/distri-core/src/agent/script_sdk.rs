@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use distri_types::script_sdk::{
+use distri_shared::script_sdk::{
     clean_error, op_cap, ScriptCall, ScriptCallError, ScriptCallRecord, MAX_CALLS_PER_TOKEN,
     RESERVED_CALLBACK_PREFIXES, RUN_TOKEN_PREFIX,
 };
@@ -241,14 +241,14 @@ impl AgentOrchestrator {
     ) -> Result<Value, ScriptCallError> {
         let ctx = &b.context;
         let state_key =
-            distri_types::WorkflowStateKey::new(b.workspace_id.as_deref(), &b.agent_id);
+            distri_shared::WorkflowStateKey::new(b.workspace_id.as_deref(), &b.agent_id);
         match call {
             ScriptCall::Notify { text, buttons } => {
                 if text.trim().is_empty() {
                     return Err(ScriptCallError::Invalid("notify needs `text`".into()));
                 }
                 for b in buttons.iter().flatten() {
-                    if let distri_types::channel_commands::ChannelButton::Callback {
+                    if let distri_shared::channel_commands::ChannelButton::Callback {
                         callback_data,
                         ..
                     } = b
@@ -263,10 +263,10 @@ impl AgentOrchestrator {
                         }
                     }
                 }
-                let reply = distri_types::channel_commands::ChannelReply { text, buttons };
+                let reply = distri_shared::channel_commands::ChannelReply { text, buttons };
                 let r = crate::agent::workflow_step_exec::notify(
                     ctx,
-                    distri_types::NotifyTarget::Owner,
+                    distri_shared::NotifyTarget::Owner,
                     reply,
                 )
                 .await
@@ -296,7 +296,7 @@ impl AgentOrchestrator {
                         "tool '{name}' is not available to this workflow"
                     )));
                 };
-                let call = distri_types::ToolCall {
+                let call = distri_shared::ToolCall {
                     tool_call_id: uuid::Uuid::new_v4().to_string(),
                     tool_name: name.clone(),
                     input,
@@ -308,7 +308,7 @@ impl AgentOrchestrator {
                 let text = parts
                     .iter()
                     .filter_map(|p| match p {
-                        distri_types::Part::Text(t) => Some(t.clone()),
+                        distri_shared::Part::Text(t) => Some(t.clone()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
@@ -363,7 +363,7 @@ impl AgentOrchestrator {
 const SIGNAL_FIELDS: &[&str] = &["kind", "subject", "before", "after", "context"];
 
 fn step_result_value(r: distri_workflow::StepResult) -> Result<Value, ScriptCallError> {
-    if r.status == distri_types::TaskStatus::Failed {
+    if r.status == distri_shared::TaskStatus::Failed {
         return Err(ScriptCallError::Failed(
             r.error.unwrap_or_else(|| "failed".to_string()),
         ));

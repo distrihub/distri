@@ -3,7 +3,7 @@ use std::sync::Arc;
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
 use distri_filesystem::ArtifactWrapper;
-use distri_types::filesystem::FileSystemOps;
+use distri_shared::filesystem::FileSystemOps;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -136,7 +136,7 @@ struct SearchArtifactsRequest {
 
 /// The current tenant's session filesystem, once the caller may reach `namespace`.
 ///
-/// A multi-tenant host installs an [`distri_types::TenantScope`]: the filesystem is then the
+/// A multi-tenant host installs an [`distri_shared::TenantScope`]: the filesystem is then the
 /// tenant's own (never the shared root), and a namespace the caller may not reach is "not found",
 /// so its existence does not leak either. A `..` segment is refused outright.
 async fn filesystem_for(

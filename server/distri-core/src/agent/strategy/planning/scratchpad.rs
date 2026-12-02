@@ -1,5 +1,5 @@
-use distri_types::{Action, Part};
-use distri_types::{ScratchpadEntry, ScratchpadEntryType};
+use distri_shared::{Action, Part};
+use distri_shared::{ScratchpadEntry, ScratchpadEntryType};
 
 /// Format scratchpad entries with optional task_id filtering
 /// This allows filtering entries by task_id to keep separate agent contexts

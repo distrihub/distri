@@ -1,7 +1,7 @@
 //! One record per provider call: the [`LlmCallRecorder`] every executor opens
 //! before it calls a provider and closes exactly once after.
 //!
-//! `begin` asks the orchestrator's [`SpendPolicy`](distri_types::SpendPolicy)
+//! `begin` asks the orchestrator's [`SpendPolicy`](distri_shared::SpendPolicy)
 //! first; a refusal is itself recorded (status `blocked`) and returned as an
 //! error. `finish_ok` / `finish_err` add the provider's usage to the run's
 //! totals and emit [`AgentEventType::LlmCall`]. A recorder dropped without
@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use distri_types::{
+use distri_shared::{
     LlmCallStatus, LlmCallUsage, Message, MessageRole, Part, RequestPart, RequestPartKind,
     SpendCheck, ToolDefinition, USAGE_LIMIT_REACHED,
 };
@@ -375,7 +375,7 @@ mod tests {
     fn skill_results_and_tool_schemas_are_their_own_parts() {
         let skill = Message {
             role: MessageRole::Tool,
-            parts: vec![Part::ToolResult(distri_types::ToolResponse {
+            parts: vec![Part::ToolResult(distri_shared::ToolResponse {
                 tool_call_id: "c1".into(),
                 tool_name: "load_skill".into(),
                 parts: vec![Part::Text("# Skill body".into())],

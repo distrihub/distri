@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use distri_shared::ModelSettingsExt as _;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -35,20 +37,20 @@ pub(crate) fn chat_provider_usage(
 }
 
 /// Format provider info for logging without leaking full API keys.
-pub fn provider_label(ms: &distri_types::ModelSettings) -> String {
+pub fn provider_label(ms: &distri_shared::ModelSettings) -> String {
     let variant = std::mem::discriminant(&ms.inner.provider);
     let name = match &ms.inner.provider {
-        distri_types::ModelProvider::OpenAI {} => "OpenAI",
-        distri_types::ModelProvider::Anthropic { .. } => "Anthropic",
-        distri_types::ModelProvider::ZAi { .. } => "ZAi",
-        distri_types::ModelProvider::AzureOpenAI { .. } => "AzureOpenAI",
-        distri_types::ModelProvider::Gemini { .. } => "Gemini",
-        distri_types::ModelProvider::AzureAiFoundry { .. } => "AzureAiFoundry",
-        distri_types::ModelProvider::AwsBedrock { .. } => "AwsBedrock",
-        distri_types::ModelProvider::GoogleVertex { .. } => "GoogleVertex",
-        distri_types::ModelProvider::OpenAICompatible { .. } => "OpenAICompatible",
-        distri_types::ModelProvider::AlibabaCloud { .. } => "AlibabaCloud",
-        distri_types::ModelProvider::FalAi { .. } => "FalAi",
+        distri_shared::ModelProvider::OpenAI {} => "OpenAI",
+        distri_shared::ModelProvider::Anthropic { .. } => "Anthropic",
+        distri_shared::ModelProvider::ZAi { .. } => "ZAi",
+        distri_shared::ModelProvider::AzureOpenAI { .. } => "AzureOpenAI",
+        distri_shared::ModelProvider::Gemini { .. } => "Gemini",
+        distri_shared::ModelProvider::AzureAiFoundry { .. } => "AzureAiFoundry",
+        distri_shared::ModelProvider::AwsBedrock { .. } => "AwsBedrock",
+        distri_shared::ModelProvider::GoogleVertex { .. } => "GoogleVertex",
+        distri_shared::ModelProvider::OpenAICompatible { .. } => "OpenAICompatible",
+        distri_shared::ModelProvider::AlibabaCloud { .. } => "AlibabaCloud",
+        distri_shared::ModelProvider::FalAi { .. } => "FalAi",
     };
     // Suppress unused warning — variant is used indirectly via name match above
     let _ = variant;
@@ -56,7 +58,7 @@ pub fn provider_label(ms: &distri_types::ModelSettings) -> String {
 }
 
 /// Format provider + masked key for error messages.
-pub fn provider_error_label(ms: &distri_types::ModelSettings) -> String {
+pub fn provider_error_label(ms: &distri_shared::ModelSettings) -> String {
     let label = provider_label(ms);
     let pcc = crate::provider_config::ProviderClientConfig::from(&ms.inner.provider);
     format!(
@@ -88,7 +90,7 @@ use async_openai::{
     Client,
 };
 use distri_parsers::{StreamParseResult, ToolCallParser};
-use distri_types::{FileType, LlmDefinition, ToolCallFormat};
+use distri_shared::{FileType, LlmDefinition, ToolCallFormat};
 use futures::{Stream, StreamExt};
 use serde_json::{Map, Value};
 use tokio::sync::RwLock;
@@ -106,7 +108,7 @@ pub struct LLMResponse {
     pub finish_reason: async_openai::types::chat::FinishReason,
     pub tool_calls: Vec<ToolCall>,
     pub content: String,
-    pub usage: Option<distri_types::TokenUsage>,
+    pub usage: Option<distri_shared::TokenUsage>,
 }
 
 #[async_trait::async_trait]
@@ -371,7 +373,7 @@ impl LLMExecutor {
             }
         };
 
-        let usage = response.usage.as_ref().map(|u| distri_types::TokenUsage {
+        let usage = response.usage.as_ref().map(|u| distri_shared::TokenUsage {
             input_tokens: u.prompt_tokens,
             output_tokens: u.completion_tokens,
             total_tokens: u.total_tokens,
@@ -680,7 +682,7 @@ impl LLMExecutor {
                                 context
                                     .emit(AgentEventType::TextMessageStart {
                                         message_id: message_id.clone(),
-                                        role: Role::Assistant.into(),
+                                        role: distri_shared::message_role_from_openai(Role::Assistant),
                                         step_id: message_id.clone(),
                                     })
                                     .await;
@@ -936,7 +938,7 @@ impl LLMExecutor {
             .map(|t| {
                 let mut definition = t.get_tool_definition();
                 definition.parameters = Self::normalize_tool_parameters(definition.parameters);
-                definition.into()
+                distri_shared::tool_definition_to_openai(definition)
             })
             .collect()
     }
@@ -1637,7 +1639,7 @@ fn is_content_filter_annotation(body: &str) -> bool {
 /// Get the secret store from the executor context
 fn get_secret_store(
     context: &Arc<ExecutorContext>,
-) -> Option<Arc<dyn distri_types::stores::SecretStore>> {
+) -> Option<Arc<dyn distri_shared::stores::SecretStore>> {
     // First check if context has its own stores
     if let Some(ref stores) = context.stores {
         return stores.secret_store.clone();
@@ -1856,7 +1858,7 @@ pub fn create_llm_executor(
         | ModelProvider::GoogleVertex { .. }
         | ModelProvider::AlibabaCloud { .. } => {
             let resolved = ms.inner.api_format.resolve(&ms.model);
-            if resolved == distri_types::ResolvedOpenAiApiFormat::Responses {
+            if resolved == distri_shared::ResolvedOpenAiApiFormat::Responses {
                 Ok(Box::new(
                     crate::openai_responses_llm::OpenAIResponsesLLMExecutor::new(
                         llm_def,

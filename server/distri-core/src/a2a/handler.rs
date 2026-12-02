@@ -27,7 +27,7 @@ impl A2AHandler {
     pub async fn agent_def_to_card(
         &self,
         agent_id: String,
-        server_config: Option<distri_types::configuration::ServerConfig>,
+        server_config: Option<distri_shared::configuration::ServerConfig>,
     ) -> Result<AgentCard, A2AError> {
         let service = A2AService::new(self.executor.clone());
         service.agent_def_to_card(agent_id, server_config).await
@@ -72,7 +72,7 @@ impl A2AHandler {
         req: JsonRpcRequest,
         executor_context: Option<ExecutorContext>,
         verbose: bool,
-        workspace_model_settings: Option<distri_types::ModelSettings>,
+        workspace_model_settings: Option<distri_shared::ModelSettings>,
     ) -> Either<BoxedSseStream, JsonRpcResponse> {
         let service = A2AService::new(self.executor.clone());
         service

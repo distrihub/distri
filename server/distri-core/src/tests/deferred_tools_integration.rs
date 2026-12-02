@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use distri_types::{Part, Tool, ToolCall};
+use distri_shared::{Part, Tool, ToolCall};
 use serde_json::json;
 
 use crate::agent::ExecutorContext;
@@ -47,7 +47,7 @@ impl Tool for MockTool {
     async fn execute(
         &self,
         _: ToolCall,
-        _: Arc<distri_types::tool::ToolContext>,
+        _: Arc<distri_shared::tool::ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         Ok(vec![Part::Text("mock result".into())])
     }
@@ -386,7 +386,7 @@ async fn tool_search_keyword_does_not_load_deferred_tools() {
 
 #[test]
 fn compact_for_storage_guards_empty_and_truncates() {
-    use distri_types::{ExecutionResult, ExecutionStatus};
+    use distri_shared::{ExecutionResult, ExecutionStatus};
 
     // Empty result gets guard
     let empty = ExecutionResult {

@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use distri_types::{ToolResponse, stores::ExternalToolCallsStore};
+use distri_shared::{ToolResponse, stores::ExternalToolCallsStore};
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{RwLock, oneshot};
 
@@ -112,7 +112,7 @@ impl ExternalToolCallsStore for InMemoryExternalToolCallsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::Part;
+    use distri_shared::Part;
 
     #[tokio::test]
     async fn test_in_memory_store_basic_flow() {

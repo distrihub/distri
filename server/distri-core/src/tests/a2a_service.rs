@@ -20,8 +20,8 @@ use crate::a2a::{agent_error_to_jsonrpc, SseMessage};
 use crate::tests::helpers::test_store_config;
 use crate::{AgentError, AgentOrchestratorBuilder};
 use distri_a2a::{JsonRpcRequest, TaskState};
-use distri_types::stores::CreateTaskInput;
-use distri_types::{CreateThreadRequest, TaskStatus};
+use distri_shared::stores::CreateTaskInput;
+use distri_shared::{CreateThreadRequest, TaskStatus};
 
 async fn build_service() -> Arc<A2AService> {
     let orchestrator = Arc::new(
@@ -230,7 +230,7 @@ async fn resubscribe_to_a_task_the_store_does_not_return_is_not_found() {
         .broadcaster()
         .publish(
             &task_id,
-            distri_types::AgentEvent::new(distri_types::AgentEventType::RunStarted {}),
+            distri_shared::AgentEvent::new(distri_shared::AgentEventType::RunStarted {}),
         )
         .await
         .unwrap();
@@ -516,7 +516,7 @@ async fn build_final_message_returns_none_when_no_final_result() {
     // Same id as the persisted final answer, so live and history converge.
     assert_eq!(
         msg.message_id,
-        distri_types::Message::final_answer_id(&ctx.task_id)
+        distri_shared::Message::final_answer_id(&ctx.task_id)
     );
     assert_eq!(
         msg.metadata.as_ref().and_then(|m| m.get("is_final")),
@@ -558,13 +558,13 @@ async fn sse_message_success_and_error_frames_parse() {
 
 #[test]
 fn history_message_carries_final_flag_and_parts_metadata() {
-    let task = distri_types::Task {
+    let task = distri_shared::Task {
         id: "task-1".into(),
         thread_id: "thread-1".into(),
         ..Default::default()
     };
 
-    let final_answer = distri_types::Message::final_answer(&task.id, "the answer".into());
+    let final_answer = distri_shared::Message::final_answer(&task.id, "the answer".into());
     let mapped = crate::a2a::to_a2a_message(&final_answer, &task);
     assert_eq!(mapped.message_id, final_answer.id);
     assert_eq!(
@@ -572,10 +572,10 @@ fn history_message_carries_final_flag_and_parts_metadata() {
         Some(&json!(true))
     );
 
-    let mut user = distri_types::Message::user("[app context]".into(), None);
-    user.parts_metadata = Some(distri_types::PartsMetadata::from([(
+    let mut user = distri_shared::Message::user("[app context]".into(), None);
+    user.parts_metadata = Some(distri_shared::PartsMetadata::from([(
         0,
-        distri_types::PartMetadata {
+        distri_shared::PartMetadata {
             save: true,
             developer: true,
         },

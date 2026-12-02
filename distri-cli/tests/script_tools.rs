@@ -14,7 +14,7 @@ use distri_cli::local_events::{LocalEvents, LocalToolEvent, LocalToolEventKind, 
 use distri_cli::script_tools::{
     self, Permissions, Remembered, ScriptToolError, ScriptToolHost, ScriptToolsConfig, ToolScope,
 };
-use distri_types::{AgentEvent, AgentEventType, Part, ToolCall};
+use distri_shared::{AgentEvent, AgentEventType, Part, ToolCall};
 use serde::Deserialize;
 use tempfile::TempDir;
 use tokio::sync::broadcast;

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use distri_types::ToolCall;
+use distri_shared::ToolCall;
 use tokio::sync::{mpsc, oneshot};
 
 /// What the person is asked.

@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::agent::ExecutorContext;
 use crate::tools::ExecutorContextTool;
 use crate::AgentError;
-use distri_types::{Part, ToolCall};
+use distri_shared::{Part, ToolCall};
 
 /// Input for the `send_message` tool.
 #[derive(Debug, Deserialize)]
@@ -30,7 +30,7 @@ struct SendMessageInput {
 pub struct SendMessageTool;
 
 #[async_trait]
-impl distri_types::Tool for SendMessageTool {
+impl distri_shared::Tool for SendMessageTool {
     fn get_name(&self) -> String {
         "send_message".to_string()
     }
@@ -63,7 +63,7 @@ impl distri_types::Tool for SendMessageTool {
     async fn execute(
         &self,
         _tool_call: ToolCall,
-        _context: Arc<distri_types::ToolContext>,
+        _context: Arc<distri_shared::ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         anyhow::bail!("SendMessageTool requires executor context")
     }

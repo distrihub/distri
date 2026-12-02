@@ -52,11 +52,11 @@ pub async fn print_thread_history(client: &Distri, thread_id: &str) {
             }
             let msg_count = items
                 .iter()
-                .filter(|i| matches!(i, distri_types::TaskMessage::Message(_)))
+                .filter(|i| matches!(i, distri_shared::TaskMessage::Message(_)))
                 .count();
             let event_count = items
                 .iter()
-                .filter(|i| matches!(i, distri_types::TaskMessage::Event(_)))
+                .filter(|i| matches!(i, distri_shared::TaskMessage::Event(_)))
                 .count();
             println!(
                 "{}── Thread history ({} messages, {} events) ──{}",
@@ -66,24 +66,24 @@ pub async fn print_thread_history(client: &Distri, thread_id: &str) {
             let mut printer = distri::EventPrinter::new();
             for item in &items {
                 match item {
-                    distri_types::TaskMessage::Event(task_event) => {
-                        let agent_event = distri_types::events::AgentEvent::from_task_event(
+                    distri_shared::TaskMessage::Event(task_event) => {
+                        let agent_event = distri_shared::events::AgentEvent::from_task_event(
                             task_event, thread_id,
                         );
                         printer.handle_event(&agent_event).await;
                     }
-                    distri_types::TaskMessage::Message(msg) => {
+                    distri_shared::TaskMessage::Message(msg) => {
                         // Show user messages as-is, assistant messages as previews
                         let text = msg.parts.iter().find_map(|p| match p {
-                            distri_types::Part::Text(t) if !t.is_empty() => Some(t.as_str()),
+                            distri_shared::Part::Text(t) if !t.is_empty() => Some(t.as_str()),
                             _ => None,
                         });
                         if let Some(text) = text {
                             match msg.role {
-                                distri_types::MessageRole::User => {
+                                distri_shared::MessageRole::User => {
                                     println!("{}> {}{}", COLOR_GRAY, text, COLOR_RESET);
                                 }
-                                distri_types::MessageRole::Assistant => {
+                                distri_shared::MessageRole::Assistant => {
                                     let preview = if text.len() > 200 {
                                         format!("{}…", &text[..200])
                                     } else {

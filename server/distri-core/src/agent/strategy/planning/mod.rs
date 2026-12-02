@@ -1,7 +1,7 @@
 mod types;
 use std::sync::Arc;
 
-use distri_types::ToolCallFormat;
+use distri_shared::ToolCallFormat;
 pub use types::*;
 pub mod code;
 pub mod formatter;

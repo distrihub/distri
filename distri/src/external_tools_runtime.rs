@@ -1,7 +1,7 @@
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
 
 use anyhow::Result;
-use distri_types::{AgentEvent, ToolCall, ToolResponse};
+use distri_shared::{AgentEvent, ToolCall, ToolResponse};
 
 type HandlerFuture = Pin<Box<dyn Future<Output = Result<ToolResponse>> + Send>>;
 type Handler = Arc<dyn Fn(ToolCall, AgentEvent) -> HandlerFuture + Send + Sync + 'static>;

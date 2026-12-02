@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use distri_types::{
+use distri_shared::{
     AgentEvent, AgentEventType, LlmDefinition, Message, ModelProvider, ModelSettings,
     ModelSettingsInner, Part, ToolCallFormat, ToolResponse,
 };

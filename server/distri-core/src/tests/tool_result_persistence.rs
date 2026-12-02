@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{
+use distri_shared::{
     tool_result_store::PERSIST_THRESHOLD_BYTES, ExecutionResult, ExecutionStatus, Part, ToolCall,
     ToolResponse,
 };

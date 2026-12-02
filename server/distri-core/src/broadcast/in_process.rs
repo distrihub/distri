@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use dashmap::{DashMap, DashSet};
-use distri_types::AgentEvent;
+use distri_shared::AgentEvent;
 use futures_util::stream::BoxStream;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use distri_types::stores::TaskStore;
+use distri_shared::stores::TaskStore;
 
 use crate::worker::mailbox::{
     in_memory_mailbox, AgentMessage, InMemoryMailbox, InMemoryMailboxSender, MailboxReceiver,
@@ -219,7 +219,7 @@ impl AgentTaskCoordinator for InProcessCoordinator {
             .get_or_create_task(thread_id, task_id)
             .await?;
         self.task_store
-            .update_task_status(task_id, distri_types::TaskStatus::Running)
+            .update_task_status(task_id, distri_shared::TaskStatus::Running)
             .await?;
 
         // Set up ephemeral coordination state
@@ -259,11 +259,11 @@ impl AgentTaskCoordinator for InProcessCoordinator {
             // A run waiting on input (parked, or a legacy timed-out client
             // call) is not done: keep InputRequired (B1).
             .is_some_and(|t| {
-                !t.status.is_terminal() && t.status != distri_types::TaskStatus::InputRequired
+                !t.status.is_terminal() && t.status != distri_shared::TaskStatus::InputRequired
             });
         if still_open {
             self.task_store
-                .update_task_status(task_id, distri_types::TaskStatus::Completed)
+                .update_task_status(task_id, distri_shared::TaskStatus::Completed)
                 .await?;
         }
         // Clean up ephemeral state
@@ -276,7 +276,7 @@ impl AgentTaskCoordinator for InProcessCoordinator {
     async fn is_running(&self, task_id: &str) -> bool {
         // Delegate to TaskStore for authoritative status
         match self.task_store.get_task(task_id).await {
-            Ok(Some(task)) => task.status == distri_types::TaskStatus::Running,
+            Ok(Some(task)) => task.status == distri_shared::TaskStatus::Running,
             _ => false,
         }
     }

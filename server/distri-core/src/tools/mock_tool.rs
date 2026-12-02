@@ -4,7 +4,7 @@
 //! be exercised end-to-end.
 //!
 //! Materialised by the `"mock"` `DynamicToolFactory` from a
-//! [`MockFactoryConfig`](distri_types::mock_tool::MockFactoryConfig).
+//! [`MockFactoryConfig`](distri_shared::mock_tool::MockFactoryConfig).
 //! The agent author supplies description / parameters / response
 //! inline in their `[[tools.dynamic]]` block; nothing about the mock
 //! tool universe is hardcoded on the server. This keeps the test
@@ -18,8 +18,8 @@
 
 use std::sync::Arc;
 
-use distri_types::mock_tool::MockFactoryConfig;
-use distri_types::{Part, Tool, ToolCall, ToolContext};
+use distri_shared::mock_tool::MockFactoryConfig;
+use distri_shared::{Part, Tool, ToolCall, ToolContext};
 use serde_json::Value;
 
 use crate::agent::ExecutorContext;

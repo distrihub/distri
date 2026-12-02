@@ -1,4 +1,4 @@
-use distri_types::{AgentPlan, ExecutionResult, ToolCallFormat};
+use distri_shared::{AgentPlan, ExecutionResult, ToolCallFormat};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Display, sync::Arc};
 

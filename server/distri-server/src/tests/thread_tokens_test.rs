@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use distri_types::{Thread, ThreadSummary};
+    use distri_shared::{Thread, ThreadSummary};
 
     #[test]
     fn test_thread_json_includes_token_fields() {

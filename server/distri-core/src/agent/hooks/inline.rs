@@ -8,7 +8,7 @@ use crate::agent::context::{ExecutorContext, HookPromptState};
 use crate::agent::types::AgentHooks;
 use crate::AgentError;
 use distri::{HookContext, HookMutation};
-use distri_types::{AgentEventType, ExecutionResult, InlineHookRequest, Message, PlanStep};
+use distri_shared::{AgentEventType, ExecutionResult, InlineHookRequest, Message, PlanStep};
 
 /// Apply a hook mutation to the message context.
 pub async fn apply_mutation(
@@ -52,7 +52,7 @@ impl InlineHook {
         plan: Option<Vec<PlanStep>>,
         result: Option<ExecutionResult>,
         context: Arc<ExecutorContext>,
-    ) -> distri_types::HookMutation {
+    ) -> distri_shared::HookMutation {
         // If a local inline hook handler is registered for this agent+hook, use it immediately.
         let request = InlineHookRequest {
             hook: hook.to_string(),
@@ -84,7 +84,7 @@ impl InlineHook {
         }
 
         let Some(orchestrator) = context.orchestrator.clone() else {
-            return distri_types::HookMutation::none();
+            return distri_shared::HookMutation::none();
         };
 
         if request.fire_and_forget {
@@ -93,7 +93,7 @@ impl InlineHook {
                     request: request.clone(),
                 })
                 .await;
-            return distri_types::HookMutation::none();
+            return distri_shared::HookMutation::none();
         }
 
         let hook_id = Uuid::new_v4().to_string();
@@ -123,7 +123,7 @@ impl InlineHook {
             _ => {
                 // Clean up any pending sender on timeout/cancel.
                 orchestrator.inline_hooks.remove(&hook_id);
-                distri_types::HookMutation::none()
+                distri_shared::HookMutation::none()
             }
         }
     }
@@ -153,7 +153,7 @@ impl AgentHooks for InlineHook {
         &self,
         message: &mut crate::types::Message,
         context: Arc<ExecutorContext>,
-        plan: &[distri_types::PlanStep],
+        plan: &[distri_shared::PlanStep],
     ) -> Result<(), AgentError> {
         let mutation = self
             .request(
@@ -189,8 +189,8 @@ impl AgentHooks for InlineHook {
     async fn on_step_end(
         &self,
         context: Arc<ExecutorContext>,
-        step: &distri_types::PlanStep,
-        result: &distri_types::ExecutionResult,
+        step: &distri_shared::PlanStep,
+        result: &distri_shared::ExecutionResult,
     ) -> Result<(), AgentError> {
         let _ = self
             .request(

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use distri_types::{
+use distri_shared::{
     stores::{MessageFilter, TaskStore},
     TaskMessage,
 };

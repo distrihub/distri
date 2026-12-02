@@ -1,7 +1,7 @@
 // Tool Summary Generation - responsible for generating tool summaries and descriptions
 
-use distri_types::ToolCallFormat;
-use distri_types::ToolDefinition;
+use distri_shared::ToolCallFormat;
+use distri_shared::ToolDefinition;
 use serde_json::Value;
 
 /// Get format-specific instructions for the LLM, including available tools

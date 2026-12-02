@@ -24,5 +24,5 @@ pub use tools::{create_core_filesystem_tools, create_filesystem_tools};
 pub use traits::GrepSearcher;
 pub use wrapper::{create_file_system, FileSystem};
 
-// Re-export core types from distri_types
-pub use distri_types::{Part, ToolResponse};
+// Re-export core types from distri_shared
+pub use distri_shared::{Part, ToolResponse};

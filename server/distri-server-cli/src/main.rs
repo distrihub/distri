@@ -54,7 +54,7 @@ async fn main() -> Result<()> {
     // Initialize orchestrator
     let orchestrator = init_orchestrator(&workspace_path, &workspace_path, &distri_config).await?;
 
-    let server_config = distri_types::configuration::ServerConfig {
+    let server_config = distri_shared::configuration::ServerConfig {
         base_url: server_section
             .base_url
             .unwrap_or_else(|| format!("http://{host}:{port}/v1")),

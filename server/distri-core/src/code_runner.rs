@@ -9,7 +9,7 @@
 //! output contract ([`parse_code_output`]) from here, so both run a module the same way.
 
 use async_trait::async_trait;
-use distri_types::{CodeRunOutput, CodeRunRequest, CodeRunner};
+use distri_shared::{CodeRunOutput, CodeRunRequest, CodeRunner};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -378,7 +378,7 @@ async fn drive(
 /// the host's SDK route (the run token is added here; the script never has it).
 async fn relay_call(
     client: &reqwest::Client,
-    sdk: &distri_types::script_sdk::CodeSdkAccess,
+    sdk: &distri_shared::script_sdk::CodeSdkAccess,
     raw: &str,
 ) -> serde_json::Value {
     let msg: serde_json::Value = match serde_json::from_str(raw) {
@@ -400,7 +400,7 @@ async fn relay_call(
             serde_json::json!({"ok": false, "code": "failed", "error": format!("the SDK answered no JSON: {e}")})
         }),
         Err(e) => serde_json::json!({"ok": false, "code": "failed",
-            "error": distri_types::script_sdk::clean_error(&format!("the SDK is unreachable: {e}"))}),
+            "error": distri_shared::script_sdk::clean_error(&format!("the SDK is unreachable: {e}"))}),
     };
     if let Some(obj) = answer.as_object_mut() {
         obj.insert("id".into(), id);
@@ -411,7 +411,7 @@ async fn relay_call(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::CodePermissions;
+    use distri_shared::CodePermissions;
 
     #[test]
     fn argv_grants_only_declared_hosts() {
@@ -561,7 +561,7 @@ mod tests {
         let mut r = request("x");
         assert_eq!(code_stdin(&r), br#"{"n":2}"#.to_vec());
         assert!(code_net(&r).is_empty());
-        r.sdk = Some(distri_types::script_sdk::CodeSdkAccess {
+        r.sdk = Some(distri_shared::script_sdk::CodeSdkAccess {
             url: "http://127.0.0.1:9/v1/workflows/sdk".into(),
             token: "dsr_t".into(),
         });
@@ -571,7 +571,7 @@ mod tests {
         );
         assert_eq!(code_net(&r), vec!["127.0.0.1:9".to_string()]);
         let mut https = r.clone();
-        https.sdk = Some(distri_types::script_sdk::CodeSdkAccess {
+        https.sdk = Some(distri_shared::script_sdk::CodeSdkAccess {
             url: "https://api.distri.dev/v1/workflows/sdk".into(),
             token: "t".into(),
         });
@@ -601,7 +601,7 @@ export default async function (input: { n: number }) {
   return { s, m };
 }"#,
         );
-        r.sdk = Some(distri_types::script_sdk::CodeSdkAccess { url, token: "dsr_test_token".into() });
+        r.sdk = Some(distri_shared::script_sdk::CodeSdkAccess { url, token: "dsr_test_token".into() });
         let out = runner.run_code(r).await.unwrap();
         assert_eq!(out.value["s"]["echo"], "state_set");
         assert_eq!(out.value["m"]["echo"], "notify");
@@ -625,7 +625,7 @@ export default async function () {{
   return {{ direct, args, keys, s }};
 }}"#
         ));
-        probe.sdk = Some(distri_types::script_sdk::CodeSdkAccess {
+        probe.sdk = Some(distri_shared::script_sdk::CodeSdkAccess {
             url: url2,
             token: "dsr_secret_probe".into(),
         });

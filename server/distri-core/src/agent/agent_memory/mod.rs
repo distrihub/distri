@@ -18,12 +18,12 @@ pub mod tools;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};
 
-use distri_types::memory::{
+use distri_shared::memory::{
     inject::{render_memory_block, InjectionInput},
     MemoryAuthor, MemoryConfig, MemoryFolder, MemoryItem, MemoryStatus, MemoryUri, L0_MAX_CHARS,
     L1_MAX_CHARS, NO_SCOPE,
 };
-use distri_types::{AgentEventType, Message};
+use distri_shared::{AgentEventType, Message};
 
 use crate::agent::ExecutorContext;
 use crate::AgentError;
@@ -38,7 +38,7 @@ pub fn workspace_key(ctx: &ExecutorContext) -> String {
     ctx.workspace_id
         .clone()
         .filter(|w| !w.is_empty())
-        .or_else(|| distri_types::context::current_workspace_id().map(|u| u.to_string()))
+        .or_else(|| distri_shared::context::current_workspace_id().map(|u| u.to_string()))
         .unwrap_or_else(|| LOCAL_WORKSPACE.to_string())
 }
 
@@ -65,11 +65,11 @@ impl MemoryCaller {
     }
 }
 
-/// Classify the run's caller from its [`distri_types::RequestCaller`]. The host sets the
+/// Classify the run's caller from its [`distri_shared::RequestCaller`]. The host sets the
 /// `end_user` attribute only when the credential proves it (`user:<id>` for end-user tokens,
 /// `u:<id>` for channel users); an API key's self-declared end user is not one.
 pub fn memory_caller(ctx: &ExecutorContext) -> MemoryCaller {
-    use distri_types::CallerKind;
+    use distri_shared::CallerKind;
     let Some(caller) = ctx.caller.as_ref() else {
         return MemoryCaller::Trusted;
     };
@@ -296,7 +296,7 @@ pub fn folder_rollup(folder: &str, items: &[&MemoryItem]) -> (String, String) {
 /// Refresh the rollups of folders whose items changed since (10% or more of the folder, or no
 /// rollup yet). Returns the folders as they now are.
 pub async fn refresh_rollups(
-    store: &dyn distri_types::AgentMemoryStore,
+    store: &dyn distri_shared::AgentMemoryStore,
     ws: &str,
     space: &str,
     scope: &str,
@@ -368,7 +368,7 @@ pub async fn prepare_run(
     session.set_scope(scope.clone());
     let ws = session.workspace_id.clone();
 
-    if session.config.reflect == distri_types::ReflectMode::Batched {
+    if session.config.reflect == distri_shared::ReflectMode::Batched {
         let req = reflect::ReflectRequest {
             workspace_id: ws.clone(),
             space: session.space.clone(),
@@ -466,7 +466,7 @@ mod unit_tests {
 
     #[test]
     fn callers_are_classified() {
-        use distri_types::{CallerKind, RequestCaller};
+        use distri_shared::{CallerKind, RequestCaller};
         let caller = |kind, end_user: Option<&str>| {
             let mut ctx = ExecutorContext::default();
             ctx.caller = Some(RequestCaller {

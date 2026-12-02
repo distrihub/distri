@@ -13,7 +13,7 @@ use crate::{
 };
 
 use async_trait::async_trait;
-use distri_types::{ExecutionResult, PlanStep, Tool};
+use distri_shared::{ExecutionResult, PlanStep, Tool};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -71,7 +71,7 @@ impl StandardAgent {
     pub async fn new(
         definition: StandardDefinition,
         tools: Vec<Arc<dyn Tool>>,
-        external_tool_calls_store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+        external_tool_calls_store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
         hooks: Arc<dyn AgentHooks>,
     ) -> Result<Self, AgentError> {
         let strategy = definition.strategy.clone().unwrap_or_default();
@@ -102,7 +102,7 @@ impl StandardAgent {
     async fn create_executor(
         tools: Vec<Arc<dyn Tool>>,
         definition: &StandardDefinition,
-        external_tool_calls_store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+        external_tool_calls_store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
     ) -> Result<Arc<dyn crate::agent::strategy::execution::ExecutionStrategy>, AgentError> {
         Ok(Arc::new(AgentExecutor::new(
             tools,
@@ -182,8 +182,8 @@ impl BaseAgent for StandardAgent {
         &self.definition.description
     }
 
-    fn get_definition(&self) -> distri_types::configuration::AgentConfig {
-        distri_types::configuration::AgentConfig::StandardAgent(self.definition.clone())
+    fn get_definition(&self) -> distri_shared::configuration::AgentConfig {
+        distri_shared::configuration::AgentConfig::StandardAgent(self.definition.clone())
     }
 
     fn get_tools(&self) -> Vec<Arc<dyn Tool>> {

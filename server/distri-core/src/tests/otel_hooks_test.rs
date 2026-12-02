@@ -12,7 +12,7 @@ use crate::types::Message;
 #[tokio::test]
 async fn run_finished_with_usage_does_not_panic() {
     let hooks = OtelHooks::default();
-    let event = distri_types::AgentEvent {
+    let event = distri_shared::AgentEvent {
         timestamp: chrono::Utc::now(),
         thread_id: "thread-x".to_string(),
         run_id: "run-x".to_string(),
@@ -24,11 +24,11 @@ async fn run_finished_with_usage_does_not_panic() {
         identifier_id: None,
         workspace_id: None,
         channel_id: None,
-        event: distri_types::AgentEventType::RunFinished {
+        event: distri_shared::AgentEventType::RunFinished {
             success: true,
             total_steps: 1,
             failed_steps: 0,
-            usage: Some(distri_types::RunUsage {
+            usage: Some(distri_shared::RunUsage {
                 total_tokens: 1500,
                 input_tokens: 1000,
                 output_tokens: 500,
@@ -69,7 +69,7 @@ async fn before_execute_then_run_finished_clears_span() {
     );
 
     // Simulate RunFinished — should remove from agent_spans
-    let event = distri_types::AgentEvent {
+    let event = distri_shared::AgentEvent {
         timestamp: chrono::Utc::now(),
         thread_id: "t1".to_string(),
         run_id: "r1".to_string(),
@@ -81,7 +81,7 @@ async fn before_execute_then_run_finished_clears_span() {
         identifier_id: None,
         workspace_id: None,
         channel_id: None,
-        event: distri_types::AgentEventType::RunFinished {
+        event: distri_shared::AgentEventType::RunFinished {
             success: true,
             total_steps: 1,
             failed_steps: 0,
@@ -108,10 +108,10 @@ async fn before_execute_then_run_finished_clears_span() {
 /// See the comment in otel.rs ToolExecutionEnd handler for rationale.
 #[tokio::test]
 async fn tool_lifecycle_full_round_trip() {
-    use distri_types::ToolResponse;
+    use distri_shared::ToolResponse;
     let hooks = OtelHooks::default();
 
-    let start_event = distri_types::AgentEvent {
+    let start_event = distri_shared::AgentEvent {
         timestamp: chrono::Utc::now(),
         thread_id: "t1".to_string(),
         run_id: "r1".to_string(),
@@ -123,7 +123,7 @@ async fn tool_lifecycle_full_round_trip() {
         identifier_id: None,
         workspace_id: None,
         channel_id: None,
-        event: distri_types::AgentEventType::ToolExecutionStart {
+        event: distri_shared::AgentEventType::ToolExecutionStart {
             step_id: "step-1".to_string(),
             tool_call_id: "tc-abc".to_string(),
             tool_call_name: "bash".to_string(),
@@ -137,8 +137,8 @@ async fn tool_lifecycle_full_round_trip() {
     );
 
     // ToolExecutionEnd records success but KEEPS the span — ToolResults drops it.
-    let end_event = distri_types::AgentEvent {
-        event: distri_types::AgentEventType::ToolExecutionEnd {
+    let end_event = distri_shared::AgentEvent {
+        event: distri_shared::AgentEventType::ToolExecutionEnd {
             step_id: "step-1".to_string(),
             tool_call_id: "tc-abc".to_string(),
             tool_call_name: "bash".to_string(),
@@ -153,14 +153,14 @@ async fn tool_lifecycle_full_round_trip() {
     );
 
     // ToolResults fires after ToolExecutionEnd and drops the span.
-    let results_event = distri_types::AgentEvent {
-        event: distri_types::AgentEventType::ToolResults {
+    let results_event = distri_shared::AgentEvent {
+        event: distri_shared::AgentEventType::ToolResults {
             step_id: "step-1".to_string(),
             parent_message_id: None,
             results: vec![ToolResponse {
                 tool_call_id: "tc-abc".to_string(),
                 tool_name: "bash".to_string(),
-                parts: vec![distri_types::Part::Text("hello\n".to_string())],
+                parts: vec![distri_shared::Part::Text("hello\n".to_string())],
                 parts_metadata: None,
             }],
         },
@@ -177,7 +177,7 @@ async fn tool_lifecycle_full_round_trip() {
 #[tokio::test]
 async fn unrelated_events_ignored() {
     let hooks = OtelHooks::default();
-    let event = distri_types::AgentEvent {
+    let event = distri_shared::AgentEvent {
         timestamp: chrono::Utc::now(),
         thread_id: "t1".to_string(),
         run_id: "r1".to_string(),
@@ -189,7 +189,7 @@ async fn unrelated_events_ignored() {
         identifier_id: None,
         workspace_id: None,
         channel_id: None,
-        event: distri_types::AgentEventType::PlanPruned {
+        event: distri_shared::AgentEventType::PlanPruned {
             removed_steps: vec![],
         },
     };
@@ -205,7 +205,7 @@ async fn unrelated_events_ignored() {
 async fn plan_lifecycle_round_trip() {
     let hooks = OtelHooks::default();
 
-    let started = distri_types::AgentEvent {
+    let started = distri_shared::AgentEvent {
         timestamp: chrono::Utc::now(),
         thread_id: "t1".to_string(),
         run_id: "r1".to_string(),
@@ -217,7 +217,7 @@ async fn plan_lifecycle_round_trip() {
         identifier_id: None,
         workspace_id: None,
         channel_id: None,
-        event: distri_types::AgentEventType::PlanStarted { initial_plan: true },
+        event: distri_shared::AgentEventType::PlanStarted { initial_plan: true },
     };
     hooks.on_event(&started).await.unwrap();
     assert!(
@@ -225,8 +225,8 @@ async fn plan_lifecycle_round_trip() {
         "plan span should be stored on PlanStarted"
     );
 
-    let finished = distri_types::AgentEvent {
-        event: distri_types::AgentEventType::PlanFinished { total_steps: 3 },
+    let finished = distri_shared::AgentEvent {
+        event: distri_shared::AgentEventType::PlanFinished { total_steps: 3 },
         ..started.clone()
     };
     hooks.on_event(&finished).await.unwrap();

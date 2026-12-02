@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use distri_a2a::JsonRpcRequest;
-use distri_types::configuration::AgentConfig;
-use distri_types::invocation::{ContextScope, ExecutorHint, Invocation, Join, Target};
-use distri_types::stores::{AgentStore, NewSecret};
-use distri_types::{Message, Part, TaskStatus, ToolCall, ToolResponse};
+use distri_shared::configuration::AgentConfig;
+use distri_shared::invocation::{ContextScope, ExecutorHint, Invocation, Join, Target};
+use distri_shared::stores::{AgentStore, NewSecret};
+use distri_shared::{Message, Part, TaskStatus, ToolCall, ToolResponse};
 use futures::future::Either;
 use futures_util::StreamExt;
 use serde_json::json;
@@ -144,7 +144,7 @@ struct Factory(Arc<Script>);
 impl LlmExecutorFactory for Factory {
     fn create(
         &self,
-        _llm_def: &distri_types::LlmDefinition,
+        _llm_def: &distri_shared::LlmDefinition,
         _tools: &[Arc<dyn Tool>],
         _context: Arc<ExecutorContext>,
     ) -> Option<Box<dyn LLMExecutorTrait>> {
@@ -319,7 +319,7 @@ fn rpc(method: &str, thread_id: &str, task_id: Option<&str>, text: &str) -> Json
 fn version_no_of(task: &distri_a2a::Task) -> Option<serde_json::Value> {
     task.metadata
         .as_ref()?
-        .get(distri_types::a2a_extensions::AGENT_VERSION_NO_KEY)
+        .get(distri_shared::a2a_extensions::AGENT_VERSION_NO_KEY)
         .cloned()
 }
 
@@ -456,9 +456,9 @@ async fn a_store_without_history_only_has_latest() {
         .register(AgentConfig::StandardAgent(def))
         .await
         .unwrap();
-    let latest = distri_types::AgentRef::parse("vagent@latest").unwrap();
+    let latest = distri_shared::AgentRef::parse("vagent@latest").unwrap();
     assert!(orch.resolve_agent(&latest).await.is_ok());
-    let pinned = distri_types::AgentRef::parse("vagent@1").unwrap();
+    let pinned = distri_shared::AgentRef::parse("vagent@1").unwrap();
     assert!(matches!(
         orch.resolve_agent(&pinned).await,
         Err(AgentError::AgentVersionNotFound { version: 1, .. })
@@ -469,7 +469,7 @@ async fn a_store_without_history_only_has_latest() {
 #[tokio::test]
 async fn a_pinned_card_names_its_endpoint_and_version() {
     let h = Harness::new(false, vec![]).await;
-    let server = distri_types::configuration::ServerConfig {
+    let server = distri_shared::configuration::ServerConfig {
         base_url: "https://api.example/v1".into(),
         ..Default::default()
     };
@@ -483,7 +483,7 @@ async fn a_pinned_card_names_its_endpoint_and_version() {
         card.supported_interfaces[0].url,
         "https://api.example/v1/agents/vagent@1"
     );
-    let d = distri_types::a2a_extensions::AgentDescriptor::from_card(&card).unwrap();
+    let d = distri_shared::a2a_extensions::AgentDescriptor::from_card(&card).unwrap();
     assert_eq!(d.version_no, Some(1));
 
     let latest = h
@@ -518,7 +518,7 @@ async fn park_on_v1_then_save_v3(h: &Harness) -> String {
     h.wait_status(&task_id, TaskStatus::InputRequired).await;
     assert!(h.llm.seen(1).contains("MARKER_V1"));
 
-    let inputs = distri_types::RunQueue::get_inputs(&h.store, &task_id)
+    let inputs = distri_shared::RunQueue::get_inputs(&h.store, &task_id)
         .await
         .unwrap()
         .expect("stored inputs");
@@ -612,7 +612,7 @@ async fn a_sub_agent_reference_runs_that_version() {
         context: ContextScope::Independent,
         join: Join::Single,
         executor: ExecutorHint::Auto,
-        tools: distri_types::invocation::ToolPolicy::Inherit,
+        tools: distri_shared::invocation::ToolPolicy::Inherit,
         origin: Default::default(),
     };
     h.orch

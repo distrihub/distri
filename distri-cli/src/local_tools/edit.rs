@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use distri::ExternalToolRegistry;
-use distri_types::coding_tools::EditParams;
-use distri_types::{AgentEvent, Part, ToolCall, ToolResponse};
+use distri_shared::coding_tools::EditParams;
+use distri_shared::{AgentEvent, Part, ToolCall, ToolResponse};
 
 /// Register the `Edit` tool for exact string replacements in files.
 pub(super) fn register(
@@ -31,7 +31,7 @@ pub(super) fn register(
                     .map_err(|e| anyhow::anyhow!("failed to read {}: {}", path.display(), e))?;
 
                 let (new_content, replacements) =
-                    distri_types::coding_tools::apply_edit(&content, &params)
+                    distri_shared::coding_tools::apply_edit(&content, &params)
                         .map_err(|e| anyhow::anyhow!(e))?;
 
                 tokio::fs::write(&path, &new_content)
@@ -39,7 +39,7 @@ pub(super) fn register(
                     .map_err(|e| anyhow::anyhow!("failed to write {}: {}", path.display(), e))?;
 
                 let response =
-                    distri_types::coding_tools::edit_result(&params.file_path, replacements);
+                    distri_shared::coding_tools::edit_result(&params.file_path, replacements);
 
                 Ok(ToolResponse::from_parts(
                     call.tool_call_id.clone(),

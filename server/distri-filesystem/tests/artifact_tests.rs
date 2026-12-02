@@ -1,8 +1,8 @@
 #[cfg(test)]
 mod tests {
     use distri_filesystem::{ArtifactStorageConfig, ArtifactWrapper, FileSystemConfig};
-    use distri_types::configuration::ObjectStorageConfig;
-    use distri_types::{Part, ToolResponse};
+    use distri_shared::configuration::ObjectStorageConfig;
+    use distri_shared::{Part, ToolResponse};
     use serde_json::json;
     use tempfile::TempDir;
 

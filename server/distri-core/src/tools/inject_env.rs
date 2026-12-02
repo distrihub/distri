@@ -3,7 +3,7 @@ use crate::connections::{ConnectionResolver, DefaultResolver, ResolveCtx};
 use crate::tools::ExecutorContextTool;
 use crate::types::ToolCall;
 use crate::AgentError;
-use distri_types::{Part, Tool, ToolContext};
+use distri_shared::{Part, Tool, ToolContext};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -46,7 +46,7 @@ impl Tool for InjectConnectionEnvTool {
 
     async fn execute(
         &self,
-        _tool_call: distri_types::ToolCall,
+        _tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         Err(anyhow::anyhow!(

@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use distri_types::configuration::{AgentConfig, WorkflowAgentDefinition};
-use distri_types::{
+use distri_shared::configuration::{AgentConfig, WorkflowAgentDefinition};
+use distri_shared::{
     CodeRunOutput, CodeRunRequest, CodeRunner, MessageRole, Notifier, NotifyOrigin, NotifyOutcome,
     NotifyRequest, Part, WorkflowStateKey,
 };
@@ -376,7 +376,7 @@ export const tool = defineTool({
 /// that it could not finish); a recovery says so.
 #[tokio::test]
 async fn sre_agent_sample_workflow_end_to_end() {
-    use distri_types::blueprint::Blueprint;
+    use distri_shared::blueprint::Blueprint;
     use std::collections::BTreeMap;
 
     let server = MockServer::start().await;
@@ -490,7 +490,7 @@ async fn workflow_called_as_a_tool() {
     )
     .await;
 
-    let config = distri_types::ToolsConfig {
+    let config = distri_shared::ToolsConfig {
         workflows: vec!["create_ticket".into()],
         ..Default::default()
     };
@@ -505,7 +505,7 @@ async fn workflow_called_as_a_tool() {
     ctx.workspace_id = Some("ws-1".into());
     let parts = crate::tools::workflow_tool::WorkflowTool::new("create_ticket")
         .execute_with_executor_context(
-            distri_types::ToolCall {
+            distri_shared::ToolCall {
                 tool_call_id: "1".into(),
                 tool_name: "create_ticket".into(),
                 input: serde_json::json!({"email": "a@b.co", "summary": "SSO broken"}),
@@ -533,7 +533,7 @@ async fn workflow_called_as_a_tool() {
 /// (writer, send) and `else` is skipped; nothing new on a test run → `quiet` runs.
 #[tokio::test]
 async fn signal_digest_sample_branches() {
-    use distri_types::blueprint::Blueprint;
+    use distri_shared::blueprint::Blueprint;
     use std::collections::BTreeMap;
 
     struct Posts(usize);

@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use distri_types::filesystem::FileSystemOps;
-use distri_types::{HookMutation, Part, TenantScope, ToolResponse};
+use distri_shared::filesystem::FileSystemOps;
+use distri_shared::{HookMutation, Part, TenantScope, ToolResponse};
 
 use crate::agent::orchestrator::PendingInlineHook;
 use crate::tests::helpers::test_store_config;
@@ -130,7 +130,7 @@ async fn a_pending_tool_call_or_hook_is_completed_only_through_a_readable_task()
 
     // a pending call of a task the caller can read completes, and the run receives the result
     let thread = orch
-        .create_thread(distri_types::CreateThreadRequest {
+        .create_thread(distri_shared::CreateThreadRequest {
             agent_id: "agent".to_string(),
             title: None,
             thread_id: None,
@@ -144,7 +144,7 @@ async fn a_pending_tool_call_or_hook_is_completed_only_through_a_readable_task()
     let task = orch
         .stores
         .task_store
-        .create_task(distri_types::stores::CreateTaskInput::local(&thread.id))
+        .create_task(distri_shared::stores::CreateTaskInput::local(&thread.id))
         .await
         .unwrap();
     let rx_own = orch

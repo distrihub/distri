@@ -1,3 +1,6 @@
+#[allow(unused_imports)]
+use crate::ModelProviderExt as _;
+use crate::ModelSettingsExt as _;
 use crate::connections::{Connection, ConnectionStatus, ConnectionToken, NewConnection};
 use crate::{ScratchpadEntry, ToolAuthStore, ToolResponse};
 use async_trait::async_trait;

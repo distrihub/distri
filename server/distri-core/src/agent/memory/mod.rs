@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use distri_types::{ExecutionResult, PlanStep};
+use distri_shared::{ExecutionResult, PlanStep};
 use serde::{Deserialize, Serialize};
 
 use crate::{

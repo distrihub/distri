@@ -1,4 +1,4 @@
-use distri_types::{AgentConfig, AgentError};
+use distri_shared::{AgentConfig, AgentError};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ pub struct ReflectionResult {
     pub final_result: Option<Value>,
 }
 
-pub async fn reflection_agent_definition() -> Result<distri_types::StandardDefinition, AgentError> {
+pub async fn reflection_agent_definition() -> Result<distri_shared::StandardDefinition, AgentError> {
     parse_agent_markdown_content(include_str!("./reflection_agent.md")).await
 }
 

@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use distri_types::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
+use distri_shared::configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig};
 
 use crate::agent::ExecutorContext;
 use crate::llm::LLMResponse;

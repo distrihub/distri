@@ -1,6 +1,6 @@
 use comfy_table::{Attribute, Cell, Color, Table};
 /// Prompt validation utilities for agent templates
-use distri_types::StandardDefinition;
+use distri_shared::StandardDefinition;
 use regex::Regex;
 use std::collections::HashSet;
 

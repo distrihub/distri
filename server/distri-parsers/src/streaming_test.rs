@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 mod tests {
-    use distri_types::ToolCallFormat;
+    use distri_shared::ToolCallFormat;
 
     use crate::ParserFactory;
 

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use distri_formatter::extract::{extract_fields, ToolFields};
-use distri_types::{
+use distri_shared::{
     configuration::{DbConnectionConfig, MetadataStoreConfig, StoreConfig},
     tool_result_store::PERSIST_THRESHOLD_BYTES,
     ExecutionResult, ExecutionStatus, Part, ToolResponse,
@@ -204,7 +204,7 @@ async fn generic_tool_extracts_nested_text() {
 #[tokio::test]
 async fn artifact_wrapper_save_and_read_round_trip() {
     use distri_filesystem::{ArtifactWrapper, FileSystemConfig};
-    use distri_types::configuration::ObjectStorageConfig;
+    use distri_shared::configuration::ObjectStorageConfig;
 
     let temp_dir = tempfile::TempDir::new().expect("Failed to create temp directory");
     let config = FileSystemConfig {

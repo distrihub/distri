@@ -1,10 +1,10 @@
 //! Invocation dispatch — the unified sub-agent entry point.
 //!
 //! `AgentOrchestrator::invoke()` takes a typed
-//! [`Invocation`](distri_types::invocation::Invocation), validates it,
+//! [`Invocation`](distri_shared::invocation::Invocation), validates it,
 //! persists child task row(s) with the typed invocation blob, runs the
 //! agent loop(s), and returns an
-//! [`InvocationResult`](distri_types::invocation::InvocationResult)
+//! [`InvocationResult`](distri_shared::invocation::InvocationResult)
 //! shaped per `invocation.join`.
 //!
 //! Long-term replacement for `call_agent_stream` + `UniversalAgentTool`
@@ -25,12 +25,12 @@
 
 use std::sync::Arc;
 
-use distri_types::invocation::{
+use distri_shared::invocation::{
     AgentRef, AgentResult, Executor, ExecutorHint, Invocation, InvocationResult, Join, Target,
 };
-use distri_types::stores::CreateTaskInput;
-use distri_types::ChildRun;
-use distri_types::{RemoteTaskRunner, RuntimeMode, StandardDefinition};
+use distri_shared::stores::CreateTaskInput;
+use distri_shared::ChildRun;
+use distri_shared::{RemoteTaskRunner, RuntimeMode, StandardDefinition};
 
 use crate::agent::orchestrator::AgentOrchestrator;
 use crate::agent::ExecutorContext;
@@ -299,13 +299,13 @@ impl AgentOrchestrator {
                 None => body,
             };
 
-            let message = distri_types::Message {
+            let message = distri_shared::Message {
                 id: uuid::Uuid::new_v4().to_string(),
                 name: None,
-                parts: vec![distri_types::Part::Text(format!(
+                parts: vec![distri_shared::Part::Text(format!(
                     "Execute the skill '{skill_id}' according to your instructions."
                 ))],
-                role: distri_types::MessageRole::User,
+                role: distri_shared::MessageRole::User,
                 created_at: chrono::Utc::now().timestamp_millis(),
                 agent_id: None,
                 parts_metadata: None,
@@ -409,12 +409,12 @@ impl AgentOrchestrator {
     /// (workflow, etc — those don't dispatch via `RemoteTaskRunner`).
     async fn standard_definition(
         self: &Arc<Self>,
-        agent: &distri_types::AgentRef,
+        agent: &distri_shared::AgentRef,
     ) -> Result<StandardDefinition, AgentError> {
         let agent_id = &agent.name;
         let cfg = self.resolve_agent(agent).await?;
         match cfg {
-            distri_types::configuration::AgentConfig::StandardAgent(def) => Ok(def),
+            distri_shared::configuration::AgentConfig::StandardAgent(def) => Ok(def),
             other => Err(AgentError::Validation(format!(
                 "agent '{agent_id}' is not a StandardAgent ({:?}); invoke() can only \
                  dispatch StandardAgents",
@@ -434,10 +434,10 @@ impl AgentOrchestrator {
     async fn parent_tools_for_inheritance(
         self: &Arc<Self>,
         parent_ctx: &Arc<ExecutorContext>,
-    ) -> Option<distri_types::ToolsConfig> {
+    ) -> Option<distri_shared::ToolsConfig> {
         let cfg = self.context_agent(parent_ctx).await?;
         match cfg {
-            distri_types::configuration::AgentConfig::StandardAgent(def) => {
+            distri_shared::configuration::AgentConfig::StandardAgent(def) => {
                 def.tools.map(filter_for_subtask)
             }
             _ => None,
@@ -493,7 +493,7 @@ impl AgentOrchestrator {
             .ok()
             .flatten()
             .map(|t| t.status)
-            .unwrap_or(distri_types::TaskStatus::Completed);
+            .unwrap_or(distri_shared::TaskStatus::Completed);
 
         Ok(AgentResult {
             content: final_value,
@@ -596,13 +596,13 @@ impl AgentOrchestrator {
             .flatten()
             // InputRequired is settled too: the child waits on input (it
             // parked), it did not fail (B1).
-            .map(|t| t.status.is_terminal() || t.status == distri_types::TaskStatus::InputRequired)
+            .map(|t| t.status.is_terminal() || t.status == distri_shared::TaskStatus::InputRequired)
             .unwrap_or(true);
         if !terminal {
             if let Err(e) = self
                 .stores
                 .task_store
-                .update_task_status(task_id, distri_types::TaskStatus::Failed)
+                .update_task_status(task_id, distri_shared::TaskStatus::Failed)
                 .await
             {
                 tracing::warn!(
@@ -668,7 +668,7 @@ impl AgentOrchestrator {
     /// still forwarded to the parent's channel while it is open.
     pub(crate) fn with_own_event_topic(&self, mut child: ExecutorContext) -> ExecutorContext {
         let parent_tx = child.event_tx.take();
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<distri_types::AgentEvent>(100);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<distri_shared::AgentEvent>(100);
         let broadcaster = self.runtime.broadcaster_arc();
         let topic = child.task_id.clone();
         tokio::spawn(async move {
@@ -728,7 +728,7 @@ impl AgentOrchestrator {
             .create_task(
                 CreateTaskInput::local(&child_ctx.thread_id)
                     .with_id(&child_ctx.task_id)
-                    .with_status(distri_types::TaskStatus::Running)
+                    .with_status(distri_shared::TaskStatus::Running)
                     .with_parent(&parent_ctx.task_id)
                     .with_invocation(invocation_blob.clone()),
             )
@@ -796,7 +796,7 @@ impl AgentOrchestrator {
             .ok()
             .flatten()
             .map(|t| t.status)
-            .unwrap_or(distri_types::TaskStatus::Completed);
+            .unwrap_or(distri_shared::TaskStatus::Completed);
 
         Ok(AgentResult {
             content: final_value,
@@ -895,7 +895,7 @@ impl AgentOrchestrator {
             .create_task(
                 CreateTaskInput::local(&child_ctx.thread_id)
                     .with_id(&child_ctx.task_id)
-                    .with_status(distri_types::TaskStatus::Running)
+                    .with_status(distri_shared::TaskStatus::Running)
                     .with_parent(&parent_ctx.task_id)
                     .with_remote(&inner_task_id)
                     .with_invocation(invocation_blob.clone()),
@@ -977,19 +977,19 @@ pub(crate) struct ResolvedTarget {
     pub(crate) agent_id: String,
     /// The saved version the target names (`name@N`), if any.
     pub(crate) version_no: Option<u32>,
-    definition_overrides: Option<distri_types::configuration::DefinitionOverrides>,
+    definition_overrides: Option<distri_shared::configuration::DefinitionOverrides>,
 }
 
 impl ResolvedTarget {
     /// The reference the child runs: the target's own pin, else — when it
     /// names the parent's own agent (a skill fork) — the parent's pin.
-    pub(crate) fn agent_ref(&self, parent_ctx: &ExecutorContext) -> distri_types::AgentRef {
+    pub(crate) fn agent_ref(&self, parent_ctx: &ExecutorContext) -> distri_shared::AgentRef {
         let version_no = self.version_no.or_else(|| {
             (self.agent_id == parent_ctx.agent_id)
                 .then_some(parent_ctx.agent_version_no)
                 .flatten()
         });
-        distri_types::AgentRef::new(self.agent_id.clone(), version_no)
+        distri_shared::AgentRef::new(self.agent_id.clone(), version_no)
     }
 
     /// Resolve a [`Target`] into the (agent_id, definition_overrides)
@@ -1006,7 +1006,7 @@ impl ResolvedTarget {
     /// parent had.
     pub(crate) fn from_target(
         target: &Target,
-        inherited_tools: Option<distri_types::ToolsConfig>,
+        inherited_tools: Option<distri_shared::ToolsConfig>,
     ) -> Self {
         match &target.agent {
             AgentRef::Named {
@@ -1014,7 +1014,7 @@ impl ResolvedTarget {
                 instructions_overlay,
             } => {
                 // `name@N` pins the child to a saved version.
-                let (agent_id, version_no) = match distri_types::AgentRef::parse(agent_id) {
+                let (agent_id, version_no) = match distri_shared::AgentRef::parse(agent_id) {
                     Ok(r) => (r.name.clone(), r.version_no()),
                     Err(_) => (agent_id.clone(), None),
                 };
@@ -1025,7 +1025,7 @@ impl ResolvedTarget {
                     // instructions for this run only. No tool inheritance — the
                     // named agent already carries its own tools.
                     definition_overrides: instructions_overlay.as_ref().map(|overlay| {
-                        distri_types::configuration::DefinitionOverrides {
+                        distri_shared::configuration::DefinitionOverrides {
                             instructions_append: Some(overlay.clone()),
                             ..Default::default()
                         }
@@ -1048,13 +1048,13 @@ impl ResolvedTarget {
                 // `_adhoc_base.md`'s declared defaults only when
                 // neither is available.
                 let effective_tools = tools.clone().or(inherited_tools);
-                let overrides = distri_types::configuration::DefinitionOverrides {
+                let overrides = distri_shared::configuration::DefinitionOverrides {
                     instructions_append: Some(system_prompt.clone()),
                     tools: effective_tools,
                     ..Default::default()
                 };
                 Self {
-                    agent_id: distri_types::invocation::ADHOC_BASE_AGENT.to_string(),
+                    agent_id: distri_shared::invocation::ADHOC_BASE_AGENT.to_string(),
                     version_no: None,
                     definition_overrides: Some(overrides),
                 }
@@ -1068,7 +1068,7 @@ impl ResolvedTarget {
 /// `write_todos`. Workers that inherit it create and update their
 /// own top-level todos, which pollute the parent's todo state and
 /// defeat the point of using `invoke_agent` for isolation.
-fn filter_for_subtask(mut tools: distri_types::ToolsConfig) -> distri_types::ToolsConfig {
+fn filter_for_subtask(mut tools: distri_shared::ToolsConfig) -> distri_shared::ToolsConfig {
     const NON_INHERITED: &[&str] = &["write_todos"];
     tools
         .builtin
@@ -1079,7 +1079,7 @@ fn filter_for_subtask(mut tools: distri_types::ToolsConfig) -> distri_types::Too
 fn ensure_independent_context(invocation: &Invocation) -> Result<(), AgentError> {
     if !matches!(
         invocation.context,
-        distri_types::invocation::ContextScope::Independent
+        distri_shared::invocation::ContextScope::Independent
     ) {
         return Err(AgentError::NotImplemented(format!(
             "ContextScope::{:?} dispatch not yet wired in invoke(); coming in a follow-up commit",
@@ -1092,8 +1092,8 @@ fn ensure_independent_context(invocation: &Invocation) -> Result<(), AgentError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::invocation::{AgentResult, Target};
-    use distri_types::{Message, TaskStatus};
+    use distri_shared::invocation::{AgentResult, Target};
+    use distri_shared::{Message, TaskStatus};
 
     fn msg() -> Message {
         Message::user("hi".to_string(), None)

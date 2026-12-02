@@ -1,5 +1,5 @@
-use distri_types::configuration::AgentConfig;
-use distri_types::{ExecutionResult, PlanStep};
+use distri_shared::configuration::AgentConfig;
+use distri_shared::{ExecutionResult, PlanStep};
 use serde::{Deserialize, Serialize};
 
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use crate::{
     types::{Message, ToolCall},
     AgentError,
 };
-pub use distri_types::{AgentEvent, AgentEventType};
+pub use distri_shared::{AgentEvent, AgentEventType};
 
 // Re-export from context module
 pub use super::context::{ExecutorContext, ExecutorContextMetadata, ForkOptions, ForkType};

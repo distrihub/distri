@@ -1,8 +1,8 @@
 // Simple Tool Parser for easily parseable XML format
 
-use distri_types::AgentError;
-use distri_types::ToolCall;
-use distri_types::ToolCallFormat;
+use distri_shared::AgentError;
+use distri_shared::ToolCall;
+use distri_shared::ToolCallFormat;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

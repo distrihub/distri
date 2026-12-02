@@ -3,7 +3,7 @@ use distri_core::{
     agent::{AgentOrchestrator, PromptRegistry},
     AgentOrchestratorBuilder,
 };
-use distri_types::configuration::AgentConfig;
+use distri_shared::configuration::AgentConfig;
 pub mod workspace;
 use std::{path::Path, sync::Arc};
 
@@ -86,7 +86,7 @@ pub async fn init_orchestrator(
     workspace_path: &Path,
     distri_config: &distri_yaml::DistriYamlConfig,
 ) -> Result<Arc<AgentOrchestrator>> {
-    use distri_types::configuration::StoreConfig;
+    use distri_shared::configuration::StoreConfig;
 
     let distri_dir = dirs::home_dir()
         .ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?
@@ -124,7 +124,7 @@ pub async fn init_orchestrator(
     // Create workspace filesystem for file routes (not for agent tools)
     let workspace_fs = {
         let fs_config = distri_filesystem::FileSystemConfig {
-            object_store: distri_types::configuration::ObjectStorageConfig::FileSystem {
+            object_store: distri_shared::configuration::ObjectStorageConfig::FileSystem {
                 base_path: workspace_path.to_string_lossy().to_string(),
             },
             root_prefix: None,

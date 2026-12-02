@@ -1,5 +1,5 @@
 use distri_core::agent::AgentOrchestrator;
-use distri_types::{Message, MessageRole, ModelSettings, Part};
+use distri_shared::{Message, MessageRole, ModelSettings, Part};
 use std::sync::Arc;
 
 /// Load agent model settings from agent configuration
@@ -25,7 +25,7 @@ pub async fn load_agent_model_settings(
     let agent_config = executor.get_agent(aid).await?;
 
     let def = match &agent_config {
-        distri_types::configuration::AgentConfig::StandardAgent(d) => d,
+        distri_shared::configuration::AgentConfig::StandardAgent(d) => d,
         _ => return None,
     };
     def.model_settings().cloned()
@@ -61,7 +61,7 @@ pub async fn load_agent_system_message(
 
     // Extract instructions based on agent type
     let def = match &agent_config {
-        distri_types::configuration::AgentConfig::StandardAgent(d) => d,
+        distri_shared::configuration::AgentConfig::StandardAgent(d) => d,
         _ => return None,
     };
     let instructions = {

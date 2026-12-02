@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{ExecutionResult, ExecutionStatus, Part, ScratchpadEntryType};
+use distri_shared::{ExecutionResult, ExecutionStatus, Part, ScratchpadEntryType};
 
 use crate::agent::ExecutorContext;
 use crate::tests::helpers::{make_test_context, test_store_config};
@@ -37,7 +37,7 @@ async fn setup_context_with_thread_and_task() -> Arc<ExecutorContext> {
     orchestrator
         .stores
         .thread_store
-        .create_thread(distri_types::CreateThreadRequest {
+        .create_thread(distri_shared::CreateThreadRequest {
             agent_id: "test-agent".to_string(),
             title: Some("test-thread".to_string()),
             thread_id: Some(thread_id.clone()),
@@ -198,12 +198,12 @@ async fn multi_turn_history_order() {
 async fn final_tool_result_stored() {
     let ctx = setup_context_with_thread_and_task().await;
 
-    let tool_call = distri_types::ToolCall {
+    let tool_call = distri_shared::ToolCall {
         tool_call_id: "tc-final".to_string(),
         tool_name: "final".to_string(),
         input: serde_json::json!({"result": "Task completed successfully"}),
     };
-    let tool_response = distri_types::ToolResponse::direct(
+    let tool_response = distri_shared::ToolResponse::direct(
         "tc-final".to_string(),
         "final".to_string(),
         serde_json::json!("Task completed successfully"),
@@ -369,12 +369,12 @@ async fn mixed_turns_create_coherent_scratchpad() {
     .unwrap();
 
     // Store second execution (tool use)
-    let tool_call = distri_types::ToolCall {
+    let tool_call = distri_shared::ToolCall {
         tool_call_id: "tc1".to_string(),
         tool_name: "create_agent".to_string(),
         input: serde_json::json!({"name": "slack_agent"}),
     };
-    let tool_result = distri_types::ToolResponse::direct(
+    let tool_result = distri_shared::ToolResponse::direct(
         "tc1".to_string(),
         "create_agent".to_string(),
         serde_json::json!({"agent_id": "agent-123"}),

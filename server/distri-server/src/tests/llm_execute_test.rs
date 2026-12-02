@@ -7,10 +7,10 @@ mod tests {
     use actix_web::{test, web, App};
     use distri_core::initialize_stores;
     use distri_core::AgentOrchestratorBuilder;
-    use distri_types::configuration::{
+    use distri_shared::configuration::{
         DbConnectionConfig, MetadataStoreConfig, ServerConfig, StoreConfig,
     };
-    use distri_types::stores::{CustomProviderConfig, UpsertProviderRequest};
+    use distri_shared::stores::{CustomProviderConfig, UpsertProviderRequest};
     use serde_json::{json, Value};
     use std::collections::HashMap;
     use std::sync::Arc;

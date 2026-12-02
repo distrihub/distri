@@ -6,7 +6,7 @@ use crate::{
     tools::Tool,
     AgentError,
 };
-use distri_types::{
+use distri_shared::{
     Action, ExecutionStatus, Part, PlanStep, StandardDefinition, ToolResponse, ToolResultWithSkip,
     DEFAULT_EXTERNAL_TOOL_TIMEOUT_SECS,
 };
@@ -16,14 +16,14 @@ use std::{sync::Arc, time::Duration};
 pub struct AgentExecutor {
     tools: Vec<Arc<dyn Tool>>,
     agent_definition: Option<StandardDefinition>,
-    external_tool_calls_store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+    external_tool_calls_store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
 }
 
 impl AgentExecutor {
     pub fn new(
         tools: Vec<Arc<dyn Tool>>,
         agent_definition: Option<StandardDefinition>,
-        external_tool_calls_store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+        external_tool_calls_store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
     ) -> Self {
         Self {
             tools,
@@ -60,7 +60,7 @@ impl AgentExecutor {
         // 15 minutes by default (S7).
         if let Some(durable) = &context.durable {
             *durable.deadline_secs.write().await =
-                Some(explicit_timeout.unwrap_or(distri_types::DEFAULT_PENDING_CALL_DEADLINE_SECS));
+                Some(explicit_timeout.unwrap_or(distri_shared::DEFAULT_PENDING_CALL_DEADLINE_SECS));
         }
 
         // NOTE: the ToolCalls event is emitted inside
@@ -183,7 +183,7 @@ impl AgentExecutor {
                     let content_size = fields.content_size();
 
                     let processed_response = if content_size
-                        > distri_types::tool_result_store::PERSIST_THRESHOLD_BYTES
+                        > distri_shared::tool_result_store::PERSIST_THRESHOLD_BYTES
                     {
                         let file_ref = self
                             .persist_large_result(tool_result, &fields, &context)
@@ -192,7 +192,7 @@ impl AgentExecutor {
                         let file_ref_tuple =
                             file_ref.as_deref().map(|path| (path, content_size / 1024));
                         let formatted = fields.format_plain(
-                            distri_types::tool_result_store::PREVIEW_SIZE_BYTES,
+                            distri_shared::tool_result_store::PREVIEW_SIZE_BYTES,
                             file_ref_tuple,
                         );
 
@@ -434,7 +434,7 @@ pub(crate) fn parts_request_turn_end(parts: &[Part]) -> bool {
 mod should_continue_tests {
     use super::parts_request_turn_end;
     use crate::types::ToolResponse;
-    use distri_types::Part;
+    use distri_shared::Part;
     use serde_json::json;
 
     fn tool_result(data: serde_json::Value) -> Part {
@@ -488,7 +488,7 @@ mod should_continue_tests {
 }
 
 pub async fn execute_tool_calls(
-    external_tool_calls_store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+    external_tool_calls_store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
     tool_calls: &[crate::types::ToolCall],
     context: Arc<ExecutorContext>,
     tools: &[Arc<dyn Tool>],
@@ -506,7 +506,7 @@ pub async fn execute_tool_calls(
 }
 
 pub async fn execute_tool_calls_with_timeout(
-    external_tool_calls_store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+    external_tool_calls_store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
     tool_calls: &[crate::types::ToolCall],
     context: Arc<ExecutorContext>,
     tools: &[Arc<dyn Tool>],
@@ -547,7 +547,7 @@ pub async fn execute_tool_calls_with_timeout(
     use std::collections::HashMap;
     let mut pending_receivers: HashMap<
         String,
-        tokio::sync::oneshot::Receiver<distri_types::ToolResponse>,
+        tokio::sync::oneshot::Receiver<distri_shared::ToolResponse>,
     > = HashMap::new();
     // Durable mode: every external call becomes a pending call row, created
     // BEFORE the ToolCalls event (a client claims it as soon as it sees the
@@ -558,7 +558,7 @@ pub async fn execute_tool_calls_with_timeout(
             .deadline_secs
             .read()
             .await
-            .unwrap_or(distri_types::DEFAULT_PENDING_CALL_DEADLINE_SECS);
+            .unwrap_or(distri_shared::DEFAULT_PENDING_CALL_DEADLINE_SECS);
         let deadline = chrono::Utc::now() + chrono::Duration::seconds(deadline_secs as i64);
         let mut pending = Vec::new();
         let mut replay_safe = Vec::new();
@@ -567,12 +567,12 @@ pub async fn execute_tool_calls_with_timeout(
                 let created = d
                     .runtime
                     .pending_calls
-                    .create(distri_types::NewPendingCall {
+                    .create(distri_shared::NewPendingCall {
                         id: tool_call.tool_call_id.clone(),
                         workspace_id: context.workspace_id.clone(),
                         task_id: context.task_id.clone(),
                         thread_id: context.thread_id.clone(),
-                        kind: distri_types::PendingCallKind::ClientTool,
+                        kind: distri_shared::PendingCallKind::ClientTool,
                         tool_name: Some(tool_call.tool_name.clone()),
                         request: serde_json::json!({
                             "tool_call_id": tool_call.tool_call_id,
@@ -878,12 +878,12 @@ pub(crate) async fn run_inline_tool(
 /// absent (e.g. the pre-registration step failed or a caller outside the
 /// standard path invokes this), we fall back to registering here.
 async fn handle_external_tool_inline(
-    store: Arc<dyn distri_types::stores::ExternalToolCallsStore>,
+    store: Arc<dyn distri_shared::stores::ExternalToolCallsStore>,
     tool_call: crate::types::ToolCall,
     context: Arc<ExecutorContext>,
     step_id: &str,
     timeout: Duration,
-    pre_registered_rx: Option<tokio::sync::oneshot::Receiver<distri_types::ToolResponse>>,
+    pre_registered_rx: Option<tokio::sync::oneshot::Receiver<distri_shared::ToolResponse>>,
 ) -> ToolResultWithSkip {
     tracing::info!(
         target: "ext_tool.wait",

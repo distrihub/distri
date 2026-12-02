@@ -3,8 +3,8 @@
 
 use anyhow::{Context, Result};
 use distri_core::AgentOrchestrator;
-use distri_types::configuration::AgentConfig;
-use distri_types::stores::{NewSkill, SkillFrontmatter};
+use distri_shared::configuration::AgentConfig;
+use distri_shared::stores::{NewSkill, SkillFrontmatter};
 
 /// Bundled agent markdown from `distri/server/agents/*.md` (compile-time embedded).
 const BUNDLED_AGENTS: &[(&str, &str)] = &[
@@ -48,7 +48,7 @@ pub async fn seed_bundled_defaults(orchestrator: &AgentOrchestrator) -> Result<(
 async fn seed_bundled_agents(orchestrator: &AgentOrchestrator) {
     let store = &orchestrator.stores.agent_store;
     for (label, md) in BUNDLED_AGENTS {
-        match distri_types::parse_agent_markdown_content(md).await {
+        match distri_shared::parse_agent_markdown_content(md).await {
             Ok(def) => {
                 let name = def.name.clone();
                 let config = AgentConfig::StandardAgent(def);

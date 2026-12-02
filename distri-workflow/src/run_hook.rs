@@ -3,7 +3,7 @@
 //! nothing.
 
 use crate::workflow_store::{PauseInfo, WorkflowExecutionState};
-use distri_types::workflow_ops::AttachTarget;
+use distri_shared::workflow_ops::AttachTarget;
 
 #[async_trait::async_trait]
 pub trait WorkflowRunHook: Send + Sync {

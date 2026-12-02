@@ -3,7 +3,7 @@ mod tests {
     use distri_core::diesel_store::{
         DieselSkillStore, DieselStoreBuilder, SqliteConnectionWrapper,
     };
-    use distri_types::stores::{ContextExecutionType, NewSkill, SkillStore, UpdateSkill};
+    use distri_shared::stores::{ContextExecutionType, NewSkill, SkillStore, UpdateSkill};
 
     async fn make_skill_store() -> DieselSkillStore<SqliteConnectionWrapper> {
         let db_name = uuid::Uuid::new_v4();

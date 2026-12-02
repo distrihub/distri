@@ -15,10 +15,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use distri_types::configuration::{AgentConfig, WorkflowAgentDefinition};
-use distri_types::stores::NewSecret;
-use distri_types::workflow_ops::{AttachTarget, RunOp, StepOp, StepOpError, StepOpRequest};
-use distri_types::{Message, MessageRole, Part, PendingCallKind, TaskStatus, ToolCall};
+use distri_shared::configuration::{AgentConfig, WorkflowAgentDefinition};
+use distri_shared::stores::NewSecret;
+use distri_shared::workflow_ops::{AttachTarget, RunOp, StepOp, StepOpError, StepOpRequest};
+use distri_shared::{Message, MessageRole, Part, PendingCallKind, TaskStatus, ToolCall};
 use distri_workflow::{InMemoryWorkflowStore, StepMark, WorkflowStore};
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -82,7 +82,7 @@ struct Factory(Arc<Script>);
 impl LlmExecutorFactory for Factory {
     fn create(
         &self,
-        _llm_def: &distri_types::LlmDefinition,
+        _llm_def: &distri_shared::LlmDefinition,
         _tools: &[Arc<dyn Tool>],
         _context: Arc<ExecutorContext>,
     ) -> Option<Box<dyn LLMExecutorTrait>> {
@@ -112,14 +112,14 @@ fn final_answer(text: &str) -> LLMResponse {
 struct CountingNotifier(AtomicUsize);
 
 #[async_trait::async_trait]
-impl distri_types::Notifier for CountingNotifier {
+impl distri_shared::Notifier for CountingNotifier {
     async fn notify(
         &self,
-        _origin: &distri_types::NotifyOrigin,
-        _request: &distri_types::NotifyRequest,
-    ) -> Result<distri_types::NotifyOutcome, String> {
+        _origin: &distri_shared::NotifyOrigin,
+        _request: &distri_shared::NotifyRequest,
+    ) -> Result<distri_shared::NotifyOutcome, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(distri_types::NotifyOutcome {
+        Ok(distri_shared::NotifyOutcome {
             delivered: vec!["test".into()],
             errors: vec![],
         })
@@ -371,7 +371,7 @@ async fn u5_the_pause_deadline_delivers_skip() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(call.status, distri_types::PendingStatus::Expired);
+    assert_eq!(call.status, distri_shared::PendingStatus::Expired);
     // A late operation hears who resolved it.
     let late = h
         .orch

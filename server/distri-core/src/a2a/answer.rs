@@ -14,8 +14,8 @@
 //! writer wins), in durable and non-durable mode alike.
 
 use distri_a2a::{Part as A2aPart, PartContent};
-use distri_types::a2a_extensions::PART_TYPE_KEY;
-use distri_types::{Part, ToolCall, ToolResponse};
+use distri_shared::a2a_extensions::PART_TYPE_KEY;
+use distri_shared::{Part, ToolCall, ToolResponse};
 use serde_json::{json, Value};
 
 use crate::AgentOrchestrator;
@@ -147,8 +147,8 @@ impl AgentOrchestrator {
             {
                 if !matches!(
                     c.kind,
-                    distri_types::PendingCallKind::ClientTool
-                        | distri_types::PendingCallKind::Approval
+                    distri_shared::PendingCallKind::ClientTool
+                        | distri_shared::PendingCallKind::Approval
                 ) {
                     continue;
                 }
@@ -208,7 +208,7 @@ impl AgentOrchestrator {
     }
 
     /// The tool calls a task's history records (events and messages).
-    async fn recorded_tool_calls(&self, task: &distri_types::Task) -> Vec<ToolCall> {
+    async fn recorded_tool_calls(&self, task: &distri_shared::Task) -> Vec<ToolCall> {
         let history = self
             .stores
             .task_store
@@ -224,13 +224,13 @@ impl AgentOrchestrator {
         for (_, msgs) in history.iter().filter(|(row, _)| row.id == task.id) {
             for m in msgs {
                 match m {
-                    distri_types::TaskMessage::Event(e) => {
-                        if let distri_types::AgentEventType::ToolCalls { tool_calls, .. } = &e.event
+                    distri_shared::TaskMessage::Event(e) => {
+                        if let distri_shared::AgentEventType::ToolCalls { tool_calls, .. } = &e.event
                         {
                             tool_calls.iter().for_each(&mut push);
                         }
                     }
-                    distri_types::TaskMessage::Message(m) => {
+                    distri_shared::TaskMessage::Message(m) => {
                         for p in &m.parts {
                             if let Part::ToolCall(c) = p {
                                 push(c);

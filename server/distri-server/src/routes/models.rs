@@ -1,7 +1,9 @@
+#[allow(unused_imports)]
+use distri_shared::ModelProviderExt as _;
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
 use distri_core::secrets::SecretResolver;
-use distri_types::{ModelProvider, ModelWithProvider};
+use distri_shared::{ModelProvider, ModelWithProvider};
 use std::sync::Arc;
 
 pub fn configure_model_routes(cfg: &mut web::ServiceConfig) {

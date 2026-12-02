@@ -16,8 +16,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use distri_types::stores::{CreateTaskInput, TaskStore, ThreadStore};
-use distri_types::{CreateThreadRequest, TaskStatus};
+use distri_shared::stores::{CreateTaskInput, TaskStore, ThreadStore};
+use distri_shared::{CreateThreadRequest, TaskStatus};
 
 use crate::tests::helpers::test_store_config;
 use crate::AgentOrchestratorBuilder;

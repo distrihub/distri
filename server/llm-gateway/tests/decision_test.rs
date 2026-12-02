@@ -186,7 +186,7 @@ async fn provider_errors_keep_status_and_body() {
     assert!(
         matches!(&err, DecisionError::Provider { status: 422, body } if body.contains("too many options"))
     );
-    assert_eq!(distri_types::ApiError::from(err).status(), 422);
+    // The ApiError status mapping is tested where the conversion lives (distri-shared/src/decision.rs).
 }
 
 #[tokio::test]
@@ -202,7 +202,7 @@ async fn unreadable_body_is_a_decode_error() {
         .await
         .unwrap_err();
     assert!(matches!(err, DecisionError::Decode(_)));
-    assert_eq!(distri_types::ApiError::from(err).status(), 502);
+    // The ApiError status mapping is tested where the conversion lives (distri-shared/src/decision.rs).
 }
 
 #[tokio::test]

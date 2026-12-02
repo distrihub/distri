@@ -1,4 +1,4 @@
-use distri_types::{AgentPlan, TaskArtifactMetadata, TaskArtifactMetadataType, ToolCall, ToolResponse};
+use distri_shared::{AgentPlan, TaskArtifactMetadata, TaskArtifactMetadataType, ToolCall, ToolResponse};
 
 impl From<&ToolCall> for TaskArtifactMetadata {
     fn from(tool_call: &ToolCall) -> Self {

@@ -3,7 +3,7 @@ use crate::tools::resolve::{
     ResolveContext,
 };
 use chrono::Utc;
-use distri_types::stores::{NewSecret, SecretRecord, SecretStore};
+use distri_shared::stores::{NewSecret, SecretRecord, SecretStore};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -200,7 +200,7 @@ fn substitute_value_nested_json() {
 // ═══════════════════════════════════════════════════════════════
 
 use crate::tools::request::execute_http_request;
-use distri_types::http_request::{HttpMethod, HttpRequestInput};
+use distri_shared::http_request::{HttpMethod, HttpRequestInput};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

@@ -23,7 +23,7 @@ use distri_a2a::{
     methods, AgentCard, ListTasksRequest, Message, MessageSendConfiguration, MessageSendParams,
     Part, PartContent, Role, SendMessageResponse, Task, TaskState,
 };
-use distri_types::a2a_extensions::DistriExtension;
+use distri_shared::a2a_extensions::DistriExtension;
 use serde_json::{json, Value};
 
 /// Agent used when `--agent` and `DISTRI_AGENT` are both unset.
@@ -183,7 +183,7 @@ pub async fn print_card(
 
 /// What to say when `agent` (`name` or `name@N`) is not on the server.
 pub fn not_found_message(agent: &str) -> String {
-    match distri_types::AgentRef::parse(agent) {
+    match distri_shared::AgentRef::parse(agent) {
         Ok(r) if r.version_no().is_some() => format!(
             "agent '{}' has no version {} on this server (`distri agents versions {}` lists them)",
             r.name,
@@ -196,7 +196,7 @@ pub fn not_found_message(agent: &str) -> String {
 
 /// `distri agents versions <name>`: the saved versions, newest first.
 pub async fn print_versions(client: &Distri, agent: &str, json_out: bool) -> Result<()> {
-    let name = distri_types::AgentRef::parse(agent)
+    let name = distri_shared::AgentRef::parse(agent)
         .map(|r| r.name)
         .unwrap_or_else(|_| agent.to_string());
     let Some(versions) = client.list_agent_versions(&name).await? else {
@@ -502,11 +502,11 @@ pub async fn run(args: TasksArgs, client: &Distri) -> Result<()> {
                 .get_agent_card(&agent)
                 .await?
                 .with_context(|| format!("agent '{agent}' not found"))?;
-            if !distri_types::card_supports_durable_runs(&card) {
+            if !distri_shared::card_supports_durable_runs(&card) {
                 bail!(
                     "agent '{agent}' does not advertise the durable-runs extension ({}); \
                      pending calls are not supported",
-                    distri_types::DURABLE_RUNS_EXTENSION_URI
+                    distri_shared::DURABLE_RUNS_EXTENSION_URI
                 );
             }
             let calls = client
@@ -619,7 +619,7 @@ pub fn respond_parts(call: Option<&str>, answer: &str) -> Respond {
         (Some(id), None) => Respond::Parts(vec![tool_result_part(id, json!({ "text": answer }))]),
         (None, Some(v)) if v.get("tool_call_id").and_then(Value::as_str).is_some() => {
             Respond::Parts(vec![Part::data(v).with_metadata(
-                distri_types::a2a_extensions::PART_TYPE_KEY,
+                distri_shared::a2a_extensions::PART_TYPE_KEY,
                 json!("tool_result"),
             )])
         }
@@ -631,7 +631,7 @@ pub fn respond_parts(call: Option<&str>, answer: &str) -> Respond {
 /// A tool result DataPart for a pending call.
 pub fn tool_result_part(tool_call_id: &str, result: Value) -> Part {
     Part::data(json!({ "tool_call_id": tool_call_id, "result": result })).with_metadata(
-        distri_types::a2a_extensions::PART_TYPE_KEY,
+        distri_shared::a2a_extensions::PART_TYPE_KEY,
         json!("tool_result"),
     )
 }
@@ -643,7 +643,7 @@ pub fn pending_call_ids(task: &Task) -> Vec<String> {
         .iter()
         .flat_map(|m| m.parts.iter())
         .filter(|p| {
-            p.metadata_value(distri_types::a2a_extensions::PART_TYPE_KEY)
+            p.metadata_value(distri_shared::a2a_extensions::PART_TYPE_KEY)
                 .and_then(Value::as_str)
                 == Some("tool_call")
         })
@@ -771,7 +771,7 @@ pub fn format_card(card: &AgentCard) -> String {
     }
     line("Version:", &card.version);
     if let Some(n) =
-        distri_types::a2a_extensions::AgentDescriptor::from_card(card).and_then(|d| d.version_no)
+        distri_shared::a2a_extensions::AgentDescriptor::from_card(card).and_then(|d| d.version_no)
     {
         line("Version no:", &format!("v{n}"));
     }
@@ -1247,7 +1247,7 @@ mod tests {
             ..Default::default()
         };
         assert!(!format_card(&card).contains("Version no:"));
-        distri_types::a2a_extensions::pin_card(&mut card, 3);
+        distri_shared::a2a_extensions::pin_card(&mut card, 3);
         assert!(
             format_card(&card).contains("Version no:   v3"),
             "{}",
@@ -1358,7 +1358,7 @@ mod tests {
             }
         );
         let part_type = |p: &Part| {
-            p.metadata_value(distri_types::a2a_extensions::PART_TYPE_KEY)
+            p.metadata_value(distri_shared::a2a_extensions::PART_TYPE_KEY)
                 .cloned()
         };
         let Respond::Parts(p) = respond_parts(Some("c1"), "{\"v\":1}") else {
@@ -1483,7 +1483,7 @@ mod tests {
     #[test]
     fn card_summary_lists_extensions() {
         let card = card_json(json!([serde_json::to_value(
-            distri_types::durable_runs_extension()
+            distri_shared::durable_runs_extension()
         )
         .unwrap()]));
         let out = format_card(&card);

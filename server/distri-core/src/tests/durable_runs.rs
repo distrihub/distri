@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use distri_a2a::JsonRpcRequest;
-use distri_types::configuration::{AgentConfig, StoreConfig};
-use distri_types::stores::NewSecret;
-use distri_types::{
+use distri_shared::configuration::{AgentConfig, StoreConfig};
+use distri_shared::stores::NewSecret;
+use distri_shared::{
     AgentEvent, AgentEventType, Message, MessageRole, Part, PendingStatus, TaskStatus, ToolCall,
     ToolResponse,
 };
@@ -115,7 +115,7 @@ struct Factory(Arc<ScriptedLlm>);
 impl LlmExecutorFactory for Factory {
     fn create(
         &self,
-        _llm_def: &distri_types::LlmDefinition,
+        _llm_def: &distri_shared::LlmDefinition,
         _tools: &[Arc<dyn Tool>],
         _context: Arc<ExecutorContext>,
     ) -> Option<Box<dyn LLMExecutorTrait>> {
@@ -175,7 +175,7 @@ impl Tool for HangTool {
     async fn execute(
         &self,
         _call: ToolCall,
-        _ctx: Arc<distri_types::ToolContext>,
+        _ctx: Arc<distri_shared::ToolContext>,
     ) -> anyhow::Result<Vec<Part>> {
         futures::future::pending::<()>().await;
         unreachable!()
@@ -200,7 +200,7 @@ impl Tool for AnswerPickTool {
     async fn execute(
         &self,
         _call: ToolCall,
-        _ctx: Arc<distri_types::ToolContext>,
+        _ctx: Arc<distri_shared::ToolContext>,
     ) -> anyhow::Result<Vec<Part>> {
         let orch = self.0.get().expect("orchestrator").clone();
         orch.complete_tool_call("call_pick", pick_result("call_pick", "early"))
@@ -227,7 +227,7 @@ impl Tool for EchoTool {
     async fn execute(
         &self,
         _call: ToolCall,
-        _ctx: Arc<distri_types::ToolContext>,
+        _ctx: Arc<distri_shared::ToolContext>,
     ) -> anyhow::Result<Vec<Part>> {
         Ok(vec![Part::Text("echoed".into())])
     }
@@ -466,7 +466,7 @@ async fn events(h: &Harness, task_id: &str) -> Vec<AgentEventType> {
         .filter(|(row, _)| row.id == task_id)
         .flat_map(|(_, m)| m)
         .filter_map(|m| match m {
-            distri_types::TaskMessage::Event(e) => Some(e.event),
+            distri_shared::TaskMessage::Event(e) => Some(e.event),
             _ => None,
         })
         .collect()
@@ -785,7 +785,7 @@ async fn s7_crashed_segment_interrupts_in_flight_tool() {
     assert_eq!(h.store.get_entry_sync(&task_id).unwrap().attempts, 1);
 
     // S31: the zombie's fenced writes are refused.
-    let zombie = distri_types::Claim {
+    let zombie = distri_shared::Claim {
         task_id: task_id.clone(),
         workspace_id: None,
         lease_id: old_lease,
@@ -793,7 +793,7 @@ async fn s7_crashed_segment_interrupts_in_flight_tool() {
         worker: "dead".into(),
         lease_ms: 30_000,
     };
-    use distri_types::RunQueue;
+    use distri_shared::RunQueue;
     assert!(!h
         .store
         .save_state(&zombie, &Default::default())
@@ -856,7 +856,7 @@ async fn s11_timed_out_step_stays_input_required() {
         .await
         .unwrap();
     let has_pick_call = entries.iter().any(|e| match &e.entry_type {
-        distri_types::ScratchpadEntryType::Execution(x) => x
+        distri_shared::ScratchpadEntryType::Execution(x) => x
             .execution_result
             .parts
             .iter()
@@ -920,7 +920,7 @@ async fn s13_cancel_parked_task() {
     .await;
     h.orch.cancel_task(&task_id).await.unwrap();
     assert_eq!(status(&h, &task_id).await, TaskStatus::Canceled);
-    use distri_types::PendingCallStore;
+    use distri_shared::PendingCallStore;
     assert_eq!(
         h.store.get("call_pick").await.unwrap().unwrap().status,
         PendingStatus::Canceled
@@ -1037,7 +1037,7 @@ async fn s22_waiting_child_is_not_failed() {
     let h = harness(ScriptedLlm::new(vec![]), Opts::default()).await;
     let thread = h
         .orch
-        .create_thread(distri_types::CreateThreadRequest {
+        .create_thread(distri_shared::CreateThreadRequest {
             agent_id: AGENT.into(),
             title: None,
             thread_id: Some(h.thread_id.clone()),
@@ -1053,7 +1053,7 @@ async fn s22_waiting_child_is_not_failed() {
         .stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(&thread.id)
+            distri_shared::stores::CreateTaskInput::local(&thread.id)
                 .with_id(&child)
                 .with_status(TaskStatus::InputRequired),
         )
@@ -1232,14 +1232,14 @@ async fn agent_card_advertises_durable_runs() {
         .agent_def_to_card(AGENT.into(), None)
         .await
         .unwrap();
-    assert!(distri_types::card_supports_durable_runs(&card));
+    assert!(distri_shared::card_supports_durable_runs(&card));
     let v = serde_json::to_value(&card).unwrap();
     assert!(v.get("durable_runs").is_none());
     let ext = v["capabilities"]["extensions"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|e| e["uri"] == json!(distri_types::DURABLE_RUNS_EXTENSION_URI))
+        .find(|e| e["uri"] == json!(distri_shared::DURABLE_RUNS_EXTENSION_URI))
         .cloned()
         .expect("durable-runs extension");
     assert_eq!(ext["required"], json!(false));
@@ -1261,7 +1261,7 @@ async fn agent_card_advertises_durable_runs() {
         .agent_def_to_card(AGENT.into(), None)
         .await
         .unwrap();
-    assert!(!distri_types::card_supports_durable_runs(&card));
+    assert!(!distri_shared::card_supports_durable_runs(&card));
     assert!(serde_json::to_value(&card)
         .unwrap()
         .get("durable_runs")

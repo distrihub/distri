@@ -4,7 +4,7 @@ use crate::{agent::ExecutorContext, AgentError};
 #[cfg(test)]
 mod tests;
 
-use distri_types::{ExecutionResult, PlanStep};
+use distri_shared::{ExecutionResult, PlanStep};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

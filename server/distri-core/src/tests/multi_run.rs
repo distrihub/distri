@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use distri_a2a::TaskState;
-use distri_types::invocation::{Invocation, Join, Target};
-use distri_types::runs::fixture;
-use distri_types::stores::CreateTaskInput;
-use distri_types::{
+use distri_shared::invocation::{Invocation, Join, Target};
+use distri_shared::runs::fixture;
+use distri_shared::stores::CreateTaskInput;
+use distri_shared::{
     AgentEventType, CreateThreadRequest, ExternalTool, Message, RunListQuery, RunState, TaskStatus,
     Tool, ToolCall, ToolResponse,
 };
@@ -195,7 +195,7 @@ async fn resubscribe_on_finished_task_replays_its_history() {
         store.add_event_to_task(&worker, e).await.unwrap();
     }
     let mut answer = Message::user("done".into(), None);
-    answer.role = distri_types::MessageRole::Assistant;
+    answer.role = distri_shared::MessageRole::Assistant;
     store.add_message_to_task(&worker, &answer).await.unwrap();
 
     let session = service
@@ -229,7 +229,7 @@ async fn resubscribe_on_finished_task_replays_its_history() {
             .metadata
             .clone()
             .and_then(|m| {
-                serde_json::from_value::<distri_types::AgentEventEnvelope>(
+                serde_json::from_value::<distri_shared::AgentEventEnvelope>(
                     serde_json::Value::Object(m),
                 )
                 .ok()
@@ -495,8 +495,8 @@ async fn resubscribe_ends_with_the_final_answer() {
     let last = session.history.last().cloned().expect("history");
     match last {
         distri_a2a::StreamResponse::Message(m) => {
-            let m = distri_types::Message::try_from(m).unwrap();
-            assert_eq!(m.id, distri_types::Message::final_answer_id(&worker));
+            let m = distri_shared::Message::try_from(m).unwrap();
+            assert_eq!(m.id, distri_shared::Message::final_answer_id(&worker));
             assert_eq!(m.as_text().as_deref(), Some("4 open release issues"));
         }
         other => panic!("expected the final answer last, got {other:?}"),

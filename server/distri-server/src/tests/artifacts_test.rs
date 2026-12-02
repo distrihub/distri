@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use distri_filesystem::ArtifactWrapper;
-    use distri_types::filesystem::FileSystemOps;
+    use distri_shared::filesystem::FileSystemOps;
     use std::sync::Arc;
     use tempfile::TempDir;
 
@@ -11,7 +11,7 @@ mod tests {
         let base_path = temp_dir.path().to_string_lossy().to_string();
 
         use distri_filesystem::{create_file_system, FileSystemConfig};
-        use distri_types::configuration::ObjectStorageConfig;
+        use distri_shared::configuration::ObjectStorageConfig;
 
         let config = FileSystemConfig {
             object_store: ObjectStorageConfig::FileSystem { base_path },
@@ -34,8 +34,8 @@ mod tests {
         let thread_uuid = "29c53413-ad8d-40d5-a055-c4c9ac68e611";
         let task_uuid = "5ab25b3a-f2db-4975-a9d2-f5541dfb718c";
 
-        let thread_namespace = distri_types::ArtifactNamespace::new(thread_uuid.to_string(), None);
-        let task_namespace = distri_types::ArtifactNamespace::new(
+        let thread_namespace = distri_shared::ArtifactNamespace::new(thread_uuid.to_string(), None);
+        let task_namespace = distri_shared::ArtifactNamespace::new(
             thread_uuid.to_string(),
             Some(task_uuid.to_string()),
         );
@@ -126,8 +126,8 @@ mod tests {
         let duplicate_filename = "duplicate.json";
 
         // Use ArtifactNamespace to create paths consistently
-        let thread_namespace = distri_types::ArtifactNamespace::new(thread_uuid.to_string(), None);
-        let task_namespace = distri_types::ArtifactNamespace::new(
+        let thread_namespace = distri_shared::ArtifactNamespace::new(thread_uuid.to_string(), None);
+        let task_namespace = distri_shared::ArtifactNamespace::new(
             thread_uuid.to_string(),
             Some(task_uuid.to_string()),
         );

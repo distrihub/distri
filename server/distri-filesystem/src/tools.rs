@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use distri_types::filesystem::FileSystemOps;
-use distri_types::{Tool, ToolContext};
+use distri_shared::filesystem::FileSystemOps;
+use distri_shared::{Tool, ToolContext};
 use schemars::{schema_for, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -345,9 +345,9 @@ impl Tool for ReadFileTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: ReadFileParams = serde_json::from_value(tool_call.input)?;
 
         // Phase 7.3: Reject known binary file extensions
@@ -359,12 +359,12 @@ impl Tool for ReadFileTool {
             );
         }
 
-        let read_params = distri_types::filesystem::ReadParams {
+        let read_params = distri_shared::filesystem::ReadParams {
             start_line: params.start_line,
             end_line: params.end_line,
         };
         let result = self.filesystem.read(&params.path, read_params).await?;
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             result,
         )?)])
     }
@@ -399,9 +399,9 @@ impl Tool for WriteFileTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: WriteFileParams = serde_json::from_value(tool_call.input)?;
 
         self.filesystem.write(&params.path, &params.content).await?;
@@ -409,7 +409,7 @@ impl Tool for WriteFileTool {
             success: true,
             path: params.path,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -537,9 +537,9 @@ impl Tool for ApplyDiffTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: ApplyDiffParams = serde_json::from_value(tool_call.input)?;
 
         let blocks = self.parse_diff(&params.diff)?;
@@ -548,7 +548,7 @@ impl Tool for ApplyDiffTool {
             .filesystem
             .read(
                 &params.path,
-                distri_types::filesystem::ReadParams::default(),
+                distri_shared::filesystem::ReadParams::default(),
             )
             .await;
 
@@ -625,7 +625,7 @@ impl Tool for ApplyDiffTool {
             .await
             .with_context(|| format!("failed to write updated content to {}", params.path))?;
 
-        Ok(vec![distri_types::Part::Data(json!({
+        Ok(vec![distri_shared::Part::Data(json!({
             "status": "success",
             "path": params.path
         }))])
@@ -661,9 +661,9 @@ impl Tool for ListDirectoryTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: ListDirectoryParams = serde_json::from_value(tool_call.input)?;
 
         let listing = if params.recursive {
@@ -675,7 +675,7 @@ impl Tool for ListDirectoryTool {
             contents: listing.entries.into_iter().map(|e| e.name).collect(),
             path: params.path,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -710,13 +710,13 @@ impl Tool for GetFileInfoTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: GetFileInfoParams = serde_json::from_value(tool_call.input)?;
 
         let info = self.filesystem.info(&params.path).await?;
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(info)?)])
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(info)?)])
     }
 }
 
@@ -749,9 +749,9 @@ impl Tool for SearchFilesTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: SearchFilesParams = serde_json::from_value(tool_call.input)?;
 
         let search_result = self
@@ -768,7 +768,7 @@ impl Tool for SearchFilesTool {
             path: params.path,
             pattern: params.pattern,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -803,9 +803,9 @@ impl Tool for SearchWithinFilesTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: SearchWithinFilesParams = serde_json::from_value(tool_call.input)?;
 
         let search_result = self
@@ -838,7 +838,7 @@ impl Tool for SearchWithinFilesTool {
         let mut result_obj = serde_json::Map::new();
         result_obj.insert("matches".to_string(), serde_json::Value::Array(matches));
         let results = serde_json::Value::Object(result_obj);
-        Ok(vec![distri_types::Part::Data(results)])
+        Ok(vec![distri_shared::Part::Data(results)])
     }
 }
 
@@ -871,9 +871,9 @@ impl Tool for CopyFileTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: CopyFileParams = serde_json::from_value(tool_call.input)?;
 
         self.filesystem
@@ -884,7 +884,7 @@ impl Tool for CopyFileTool {
             source: params.source,
             destination: params.destination,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -919,9 +919,9 @@ impl Tool for MoveFileTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: MoveFileParams = serde_json::from_value(tool_call.input)?;
 
         self.filesystem
@@ -932,7 +932,7 @@ impl Tool for MoveFileTool {
             source: params.source,
             destination: params.destination,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -967,9 +967,9 @@ impl Tool for DeleteFileTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: DeleteFileParams = serde_json::from_value(tool_call.input)?;
         self.filesystem
             .delete(&params.path, params.recursive)
@@ -978,7 +978,7 @@ impl Tool for DeleteFileTool {
             success: true,
             path: params.path,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -1013,16 +1013,16 @@ impl Tool for CreateDirectoryTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: CreateDirectoryParams = serde_json::from_value(tool_call.input)?;
         self.filesystem.mkdir(&params.path).await?;
         let response = FileOperationResponse {
             success: true,
             path: params.path,
         };
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(
             response,
         )?)])
     }
@@ -1057,12 +1057,12 @@ impl Tool for TreeTool {
 
     async fn execute(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
-    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+    ) -> Result<Vec<distri_shared::Part>, anyhow::Error> {
         let params: TreeParams = serde_json::from_value(tool_call.input)?;
         let tree = self.filesystem.tree(&params.path).await?;
-        Ok(vec![distri_types::Part::Data(serde_json::to_value(tree)?)])
+        Ok(vec![distri_shared::Part::Data(serde_json::to_value(tree)?)])
     }
 }
 

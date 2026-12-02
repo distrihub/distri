@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use actix_web::{web, HttpResponse};
 use distri_core::agent::AgentOrchestrator;
-use distri_types::{ApiError, RunListQuery};
+use distri_shared::{ApiError, RunListQuery};
 
 use crate::routes_catalog::Route;
 
@@ -24,7 +24,7 @@ pub fn configure_run_routes(cfg: &mut web::ServiceConfig) {
     tag = "Agents",
     params(RunListQuery),
     responses(
-        (status = 200, description = "One page of runs, each a root task with its task tree", body = distri_types::RunListResponse),
+        (status = 200, description = "One page of runs, each a root task with its task tree", body = distri_shared::RunListResponse),
         (status = 400, description = "Malformed query (e.g. unknown state)"),
     )
 )]
@@ -42,7 +42,7 @@ pub async fn list_runs(
     tag = "Agents",
     params(("task_id" = String, Path, description = "Root or child task id")),
     responses(
-        (status = 200, description = "The run rooted at this task", body = distri_types::RunSummary),
+        (status = 200, description = "The run rooted at this task", body = distri_shared::RunSummary),
         (status = 404, description = "Unknown task"),
     )
 )]

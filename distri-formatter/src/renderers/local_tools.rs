@@ -6,7 +6,7 @@ use std::io::Write;
 use super::{RESULT_PREFIX, truncate_str};
 use crate::colors::{COLOR_GRAY, COLOR_GREEN, COLOR_RED, COLOR_RESET};
 use crate::extract::{ToolFields, extract_fields};
-use distri_types::ToolResponse;
+use distri_shared::ToolResponse;
 
 pub fn render_local_tool(out: &mut dyn Write, result: &ToolResponse) {
     let fields = extract_fields(result);

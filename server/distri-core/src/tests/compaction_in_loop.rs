@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{
+use distri_shared::{
     events::CompactionTier, ExecutionResult, ExecutionStatus, Part, ScratchpadEntryType,
 };
 

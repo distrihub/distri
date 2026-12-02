@@ -17,11 +17,11 @@
 
 use std::sync::Arc;
 
-use distri_types::decision::{
+use distri_shared::decision::{
     systemone_url, DecisionError, DecisionProviderKind, DecisionRequest, DecisionResponse,
     DecisionWire,
 };
-use distri_types::stores::{ProviderStore, SecretStore};
+use distri_shared::stores::{ProviderStore, SecretStore};
 use llm_gateway::{DecisionEndpoint, DecisionProvider, HttpDecisionProvider};
 
 pub struct DecisionService {
@@ -131,8 +131,8 @@ impl DecisionService {
 /// reads (`user_message`). Only for counting; the provider gets the typed
 /// request.
 pub fn decision_messages(
-    req: &distri_types::decision::DecisionRequest,
-) -> Vec<distri_types::Message> {
+    req: &distri_shared::decision::DecisionRequest,
+) -> Vec<distri_shared::Message> {
     let questions = serde_json::to_string(&req.questions).unwrap_or_default();
     let state = match serde_json::to_value(&req.state) {
         Ok(serde_json::Value::String(s)) => s,
@@ -140,19 +140,19 @@ pub fn decision_messages(
         Err(_) => String::new(),
     };
     vec![
-        distri_types::Message::system(questions, None),
-        distri_types::Message::user(state, None),
+        distri_shared::Message::system(questions, None),
+        distri_shared::Message::user(state, None),
     ]
 }
 
 #[cfg(test)]
 mod decision_parts_tests {
     use super::*;
-    use distri_types::RequestPartKind;
+    use distri_shared::RequestPartKind;
 
     #[test]
     fn a_decision_splits_into_instructions_and_state() {
-        let req: distri_types::decision::DecisionRequest =
+        let req: distri_shared::decision::DecisionRequest =
             serde_json::from_value(serde_json::json!({
                 "model": "custom_llama/kev",
                 "state": "A customer asks why their invoice doubled this month.",

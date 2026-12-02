@@ -9,7 +9,7 @@ mod tests {
     use actix_web::{test, web, App};
     use distri_core::initialize_stores;
     use distri_core::AgentOrchestratorBuilder;
-    use distri_types::configuration::{
+    use distri_shared::configuration::{
         DbConnectionConfig, MetadataStoreConfig, ServerConfig, StoreConfig,
     };
     use serde_json::{json, Value};
@@ -35,7 +35,7 @@ mod tests {
         let mut stores = initialize_stores(&test_store_config())
             .await
             .expect("stores");
-        stores.note_store = Some(note_store as Arc<dyn distri_types::stores::NoteStore>);
+        stores.note_store = Some(note_store as Arc<dyn distri_shared::stores::NoteStore>);
 
         Arc::new(
             AgentOrchestratorBuilder::default()

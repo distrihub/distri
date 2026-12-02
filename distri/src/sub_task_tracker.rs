@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::time::Instant;
 
-use distri_types::{AgentEvent, AgentEventType};
+use distri_shared::{AgentEvent, AgentEventType};
 
 use distri_formatter::colors::{
     COLOR_BRIGHT_CYAN, COLOR_GRAY, COLOR_RED, COLOR_RESET, COLOR_YELLOW,
@@ -271,7 +271,7 @@ impl SubTaskTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::AgentEvent;
+    use distri_shared::AgentEvent;
 
     fn ev(task_id: &str, parent: Option<&str>, agent: &str, event: AgentEventType) -> AgentEvent {
         AgentEvent {

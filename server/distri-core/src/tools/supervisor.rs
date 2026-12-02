@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use distri_types::{Part, Tool, ToolCall, ToolContext};
+use distri_shared::{Part, Tool, ToolCall, ToolContext};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -521,7 +521,7 @@ impl Tool for GetTaskResultTool {
 
     async fn execute(
         &self,
-        _tool_call: distri_types::ToolCall,
+        _tool_call: distri_shared::ToolCall,
         _context: Arc<ToolContext>,
     ) -> Result<Vec<Part>, anyhow::Error> {
         anyhow::bail!("GetTaskResultTool requires ExecutorContext")
@@ -532,7 +532,7 @@ impl Tool for GetTaskResultTool {
 impl ExecutorContextTool for GetTaskResultTool {
     async fn execute_with_executor_context(
         &self,
-        tool_call: distri_types::ToolCall,
+        tool_call: distri_shared::ToolCall,
         context: Arc<ExecutorContext>,
     ) -> Result<Vec<Part>, AgentError> {
         let input: GetTaskResultInput =
@@ -560,17 +560,17 @@ impl ExecutorContextTool for GetTaskResultTool {
             .get_history(&row.thread_id, None)
             .await
             .map_err(|e| AgentError::ToolExecution(format!("get_task_result history: {e}")))?;
-        let extract = |msgs: &[distri_types::TaskMessage]| -> Option<String> {
+        let extract = |msgs: &[distri_shared::TaskMessage]| -> Option<String> {
             for m in msgs.iter().rev() {
-                let distri_types::TaskMessage::Message(msg) = m else {
+                let distri_shared::TaskMessage::Message(msg) = m else {
                     continue;
                 };
-                if !matches!(msg.role, distri_types::MessageRole::Assistant) {
+                if !matches!(msg.role, distri_shared::MessageRole::Assistant) {
                     continue;
                 }
                 for p in msg.parts.iter().rev() {
                     match p {
-                        distri_types::Part::ToolCall(tc) if tc.tool_name == "final" => {
+                        distri_shared::Part::ToolCall(tc) if tc.tool_name == "final" => {
                             if let Ok(v) =
                                 crate::tools::builtin::FinalTool::extract_result(&tc.input)
                             {
@@ -583,7 +583,7 @@ impl ExecutorContextTool for GetTaskResultTool {
                                 }
                             }
                         }
-                        distri_types::Part::Text(t) if !t.trim().is_empty() => {
+                        distri_shared::Part::Text(t) if !t.trim().is_empty() => {
                             return Some(t.clone())
                         }
                         _ => {}

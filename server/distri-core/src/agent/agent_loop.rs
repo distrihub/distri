@@ -1,4 +1,4 @@
-use distri_types::{AgentPlan, ExecutionResult, ExecutionStatus, Part};
+use distri_shared::{AgentPlan, ExecutionResult, ExecutionStatus, Part};
 use serde_json::Value;
 
 use crate::durable::SegmentKind;
@@ -24,7 +24,7 @@ enum FoldOutcome {
     /// the turn to end (`should_continue: false`).
     Folded { end_turn: bool },
     /// Some calls are still pending (a crashed segment resumed early).
-    StillWaiting(distri_types::WaitingOn),
+    StillWaiting(distri_shared::WaitingOn),
 }
 
 /// Core agent execution loop using strategy pattern
@@ -574,7 +574,7 @@ impl AgentLoop {
                         .await;
                     let deadline = self.earliest_deadline(&context, &pending).await;
                     return self
-                        .park(&context, distri_types::WaitingOn { pending, deadline })
+                        .park(&context, distri_shared::WaitingOn { pending, deadline })
                         .await;
                 }
                 context
@@ -887,7 +887,7 @@ impl AgentLoop {
     async fn park(
         &self,
         context: &Arc<ExecutorContext>,
-        waiting: distri_types::WaitingOn,
+        waiting: distri_shared::WaitingOn,
     ) -> Result<Option<Value>, AgentError> {
         context
             .update_status(crate::types::TaskStatus::InputRequired)
@@ -945,7 +945,7 @@ impl AgentLoop {
             return Ok(FoldOutcome::Nothing);
         };
         let store = durable.runtime.pending_calls.clone();
-        let calls: std::collections::HashMap<String, distri_types::PendingCall> = store
+        let calls: std::collections::HashMap<String, distri_shared::PendingCall> = store
             .list_for_task(&context.task_id)
             .await
             .map_err(|e| AgentError::Session(e.to_string()))?
@@ -959,13 +959,13 @@ impl AgentLoop {
             .filter(|id| {
                 calls
                     .get(*id)
-                    .is_some_and(|c| c.status == distri_types::PendingStatus::Pending)
+                    .is_some_and(|c| c.status == distri_shared::PendingStatus::Pending)
             })
             .cloned()
             .collect();
         if !still_pending.is_empty() {
             let deadline = self.earliest_deadline(context, &still_pending).await;
-            return Ok(FoldOutcome::StillWaiting(distri_types::WaitingOn {
+            return Ok(FoldOutcome::StillWaiting(distri_shared::WaitingOn {
                 pending: still_pending,
                 deadline,
             }));
@@ -982,7 +982,7 @@ impl AgentLoop {
                 let result = calls
                     .get(id)
                     .and_then(|c| c.result.clone())
-                    .unwrap_or_else(distri_types::CallResult::interrupted);
+                    .unwrap_or_else(distri_shared::CallResult::interrupted);
                 let r = result.to_tool_response(id, &call.tool_name);
                 fresh.push(r.clone());
                 r
@@ -1003,7 +1003,7 @@ impl AgentLoop {
                             parts,
                         )
                     }
-                    None => distri_types::CallResult::interrupted()
+                    None => distri_shared::CallResult::interrupted()
                         .to_tool_response(id, &call.tool_name),
                 };
                 fresh.push(r.clone());
@@ -1012,7 +1012,7 @@ impl AgentLoop {
                 // In flight when the worker died and not replay-safe: never
                 // run twice. A synchronous sub-agent lands here too.
                 let r =
-                    distri_types::CallResult::interrupted().to_tool_response(id, &call.tool_name);
+                    distri_shared::CallResult::interrupted().to_tool_response(id, &call.tool_name);
                 fresh.push(r.clone());
                 r
             };

@@ -1,5 +1,5 @@
-//! Durable-run stores: [`RunQueue`](distri_types::RunQueue) +
-//! [`PendingCallStore`](distri_types::PendingCallStore) implementations.
+//! Durable-run stores: [`RunQueue`](distri_shared::RunQueue) +
+//! [`PendingCallStore`](distri_shared::PendingCallStore) implementations.
 
 pub mod conformance;
 mod diesel;
@@ -10,7 +10,7 @@ pub use in_memory::{InMemoryDurableStore, InProcessWakeNotifier};
 
 use std::sync::Arc;
 
-use distri_types::durable::{PendingCallStore, RunQueue};
+use distri_shared::durable::{PendingCallStore, RunQueue};
 
 // The sqlite DDL is an embedded OSS migration (`server/migrations`). The
 // Postgres DDL for these tables lives in the host that runs distri-stores on
@@ -47,14 +47,14 @@ impl DurableStores {
 /// store) on sqlite builds with persistent sessions; in memory otherwise
 /// (ephemeral sessions, other backends).
 pub async fn initialize_durable_stores(
-    config: &distri_types::configuration::StoreConfig,
+    config: &distri_shared::configuration::StoreConfig,
 ) -> anyhow::Result<DurableStores> {
     #[cfg(feature = "sqlite")]
     {
         if !config.session.ephemeral
             && matches!(
                 config.session.store_type,
-                distri_types::configuration::StoreType::Sqlite
+                distri_shared::configuration::StoreType::Sqlite
             )
         {
             let db = config.session.db_config.clone().unwrap_or_default();

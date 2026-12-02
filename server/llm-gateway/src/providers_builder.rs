@@ -1,6 +1,8 @@
 //! Builds provider definitions from default_models.json.
 //! All model data (completion, TTS, STT) is in the JSON — no hardcoded pricing or merging.
 
+#[allow(unused_imports)]
+use distri_types::ModelProviderExt as _;
 use distri_types::{ModelProvider, ModelProviderDefinition, ProviderKeyDefinition};
 
 /// Builds the full list of provider definitions from default_models.json.

@@ -1,7 +1,7 @@
 use crate::agent::ExecutorContext;
 use crate::llm::LLMResponse;
 use crate::AgentError;
-use distri_types::{
+use distri_shared::{
     AgentEventType, CreateThreadRequest, LlmDefinition, Message, ModelSettings, Tool,
     ToolCallFormat,
 };
@@ -12,7 +12,7 @@ use std::sync::Arc;
 pub struct LlmExecuteService {
     pub orchestrator: Arc<crate::AgentOrchestrator>,
     /// Who sent the request; copied onto the call's usage record.
-    pub caller: Option<distri_types::RequestCaller>,
+    pub caller: Option<distri_shared::RequestCaller>,
 }
 
 impl LlmExecuteService {
@@ -23,7 +23,7 @@ impl LlmExecuteService {
         }
     }
 
-    pub fn with_caller(mut self, caller: Option<distri_types::RequestCaller>) -> Self {
+    pub fn with_caller(mut self, caller: Option<distri_shared::RequestCaller>) -> Self {
         self.caller = caller;
         self
     }
@@ -54,7 +54,7 @@ impl LlmExecuteService {
         let task_id = uuid::Uuid::new_v4().to_string();
 
         // Create ExecutorContext with tenant context
-        let tenant_context = distri_types::TenantContext::new(user_id.clone(), workspace_id);
+        let tenant_context = distri_shared::TenantContext::new(user_id.clone(), workspace_id);
 
         let mut context = ExecutorContext::default();
         context.user_id = user_id.clone();
@@ -129,7 +129,7 @@ impl LlmExecuteService {
         // below (which removes + exports the span) — otherwise spans would leak.
         let agent_span = if !is_sub_task {
             let mut hook_message = Message {
-                role: distri_types::MessageRole::User,
+                role: distri_shared::MessageRole::User,
                 parts: messages.iter().flat_map(|m| m.parts.clone()).collect(),
                 ..Default::default()
             };
@@ -184,7 +184,7 @@ impl LlmExecuteService {
                         .orchestrator
                         .stores
                         .task_store
-                        .update_task_status(&task_id, distri_types::TaskStatus::Failed)
+                        .update_task_status(&task_id, distri_shared::TaskStatus::Failed)
                         .await;
                 }
                 return Err(e);
@@ -205,9 +205,9 @@ impl LlmExecuteService {
         // persisted task (a top-level completion otherwise stays `running` forever, and so does its conversation).
         if persist_task {
             let status = if resp_result.is_ok() {
-                distri_types::TaskStatus::Completed
+                distri_shared::TaskStatus::Completed
             } else {
-                distri_types::TaskStatus::Failed
+                distri_shared::TaskStatus::Failed
             };
             let _ = self
                 .orchestrator

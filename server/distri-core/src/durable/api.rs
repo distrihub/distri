@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use distri_types::durable::{CallResult, ClientClaimOutcome, CompleteOutcome, PendingCall};
-use distri_types::ToolResponse;
+use distri_shared::durable::{CallResult, ClientClaimOutcome, CompleteOutcome, PendingCall};
+use distri_shared::ToolResponse;
 
 use super::RunWorker;
 use crate::AgentOrchestrator;
@@ -249,7 +249,7 @@ impl AgentOrchestrator {
                 super::worker::publish_terminal(
                     self,
                     task_id,
-                    distri_types::AgentEventType::RunError {
+                    distri_shared::AgentEventType::RunError {
                         message: "Task cancelled".to_string(),
                         code: Some("CANCELLED".to_string()),
                         usage: None,

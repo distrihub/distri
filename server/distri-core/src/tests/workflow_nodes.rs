@@ -12,11 +12,11 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use distri_types::configuration::{AgentConfig, WorkflowAgentDefinition};
-use distri_types::script_sdk::{ScriptCall, ScriptCallError};
-use distri_types::stores::NewSecret;
-use distri_types::workflow_ops::{StepOp, StepOpError, StepOpRequest};
-use distri_types::{
+use distri_shared::configuration::{AgentConfig, WorkflowAgentDefinition};
+use distri_shared::script_sdk::{ScriptCall, ScriptCallError};
+use distri_shared::stores::NewSecret;
+use distri_shared::workflow_ops::{StepOp, StepOpError, StepOpRequest};
+use distri_shared::{
     CodeRunOutput, CodeRunRequest, CodeRunner, Message, MessageRole, Part, TaskStatus,
     WorkflowStateKey,
 };
@@ -76,7 +76,7 @@ struct Factory(Arc<Replies>);
 impl LlmExecutorFactory for Factory {
     fn create(
         &self,
-        _llm_def: &distri_types::LlmDefinition,
+        _llm_def: &distri_shared::LlmDefinition,
         _tools: &[Arc<dyn Tool>],
         _context: Arc<ExecutorContext>,
     ) -> Option<Box<dyn LLMExecutorTrait>> {
@@ -89,14 +89,14 @@ impl LlmExecutorFactory for Factory {
 struct Notes(Mutex<Vec<String>>);
 
 #[async_trait::async_trait]
-impl distri_types::Notifier for Notes {
+impl distri_shared::Notifier for Notes {
     async fn notify(
         &self,
-        _origin: &distri_types::NotifyOrigin,
-        request: &distri_types::NotifyRequest,
-    ) -> Result<distri_types::NotifyOutcome, String> {
+        _origin: &distri_shared::NotifyOrigin,
+        request: &distri_shared::NotifyRequest,
+    ) -> Result<distri_shared::NotifyOutcome, String> {
         self.0.lock().unwrap().push(request.text.clone());
-        Ok(distri_types::NotifyOutcome {
+        Ok(distri_shared::NotifyOutcome {
             delivered: vec!["test".into()],
             errors: vec![],
         })
@@ -550,7 +550,7 @@ async fn person_parks_and_completes_with_the_answer() {
         .orch
         .workflow_run_op(
             &task,
-            distri_types::workflow_ops::RunOp::Resume,
+            distri_shared::workflow_ops::RunOp::Resume,
             StepOpRequest::default(),
             "user:u-owner",
         )

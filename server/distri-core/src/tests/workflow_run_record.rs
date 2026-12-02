@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use distri_types::configuration::{AgentConfig, WorkflowAgentDefinition};
-use distri_types::{MessageRole, Part, TaskStatus};
+use distri_shared::configuration::{AgentConfig, WorkflowAgentDefinition};
+use distri_shared::{MessageRole, Part, TaskStatus};
 use distri_workflow::{InMemoryWorkflowStore, WorkflowStore};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};

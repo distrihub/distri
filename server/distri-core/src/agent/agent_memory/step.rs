@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use distri_types::configuration::AgentConfig;
-use distri_types::memory::{
+use distri_shared::configuration::AgentConfig;
+use distri_shared::memory::{
     MemoryAuthor, MemoryConfig, MemoryOp, MemoryPlan, MemorySignal, MemoryStatus, MemoryUri,
     SignalKind, NO_SCOPE, RULES_FOLDER,
 };

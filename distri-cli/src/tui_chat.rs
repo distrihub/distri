@@ -27,7 +27,7 @@ use crate::{COLOR_GRAY, COLOR_RESET};
 pub struct TuiChatOptions {
     pub agent: String,
     pub resume: Option<String>,
-    pub extra_tools: Vec<distri_types::dynamic_tool::DynamicToolFactory>,
+    pub extra_tools: Vec<distri_shared::dynamic_tool::DynamicToolFactory>,
     pub permission_mode: Option<PermissionMode>,
     pub distri_toml: Option<PathBuf>,
     pub open_runs: bool,
@@ -130,11 +130,11 @@ fn save_history(history: &[String]) {
 fn register_ask_human(
     registry: &distri::ExternalToolRegistry,
     broker: SharedBroker,
-) -> distri_types::ToolDefinition {
+) -> distri_shared::ToolDefinition {
     registry.register(
         "*",
         ASK_HUMAN,
-        move |call: distri_types::ToolCall, event: distri_types::AgentEvent| {
+        move |call: distri_shared::ToolCall, event: distri_shared::AgentEvent| {
             let broker = broker.clone();
             async move {
                 let question = distri_cli::interact::question_of(&call);
@@ -152,15 +152,15 @@ fn register_ask_human(
                     }
                     _ => "Nobody could answer (no terminal).".into(),
                 };
-                Ok(distri_types::ToolResponse::from_parts(
+                Ok(distri_shared::ToolResponse::from_parts(
                     call.tool_call_id,
                     call.tool_name,
-                    vec![distri_types::Part::Text(text)],
+                    vec![distri_shared::Part::Text(text)],
                 ))
             }
         },
     );
-    distri_types::ToolDefinition {
+    distri_shared::ToolDefinition {
         name: ASK_HUMAN.into(),
         description: "Ask the person at the terminal a question and wait for their typed answer."
             .into(),

@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use distri_types::{Tool, ToolCall};
+use distri_shared::{Tool, ToolCall};
 use serde_json::json;
 
 use crate::agent::ExecutorContext;
@@ -14,7 +14,7 @@ use crate::tests::helpers::test_store_config;
 use crate::tools::invoke_agent::InvokeAgentTool;
 use crate::tools::ExecutorContextTool;
 use crate::AgentOrchestratorBuilder;
-use distri_types::{RuntimeMode, StandardDefinition};
+use distri_shared::{RuntimeMode, StandardDefinition};
 
 /// Agent definitions can pin a provider via `model = "<provider>/<model>"`.
 /// The parser must split the prefix and set `model_settings.provider`
@@ -34,7 +34,7 @@ builtin = ["final"]
 ---
 body
 "#;
-    let def = distri_types::parse_agent_markdown_content(md)
+    let def = distri_shared::parse_agent_markdown_content(md)
         .await
         .expect("parse ok");
     let ms = def.model_settings.as_ref().expect("model_settings present");
@@ -45,7 +45,7 @@ body
     assert!(
         matches!(
             ms.inner.provider,
-            distri_types::ModelProvider::AzureAiFoundry { .. }
+            distri_shared::ModelProvider::AzureAiFoundry { .. }
         ),
         "provider must be set to AzureAiFoundry; got: {:?}",
         ms.inner.provider
@@ -68,7 +68,7 @@ builtin = ["final"]
 ---
 body
 "#;
-    let err = distri_types::parse_agent_markdown_content(md)
+    let err = distri_shared::parse_agent_markdown_content(md)
         .await
         .expect_err("unknown prefix must error");
     let msg = format!("{err}");
@@ -93,7 +93,7 @@ builtin = ["final"]
 ---
 body
 "#;
-    let def = distri_types::parse_agent_markdown_content(md)
+    let def = distri_shared::parse_agent_markdown_content(md)
         .await
         .expect("parse ok");
     let ms = def.model_settings.as_ref().expect("model_settings present");
@@ -171,7 +171,7 @@ fn invoke_agent_tool_metadata_is_stable() {
 /// task whose `agent_name` matches the dispatched agent.
 #[tokio::test]
 async fn invoke_agent_tool_named_persists_one_child() {
-    use distri_types::stores::TaskStore;
+    use distri_shared::stores::TaskStore;
 
     let orch = build_orch_with_agent("worker").await;
     let ctx = parent_ctx(&orch, "worker");
@@ -179,7 +179,7 @@ async fn invoke_agent_tool_named_persists_one_child() {
     orch.stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(ctx.thread_id.clone())
+            distri_shared::stores::CreateTaskInput::local(ctx.thread_id.clone())
                 .with_id(parent_task_id.clone()),
         )
         .await
@@ -218,7 +218,7 @@ async fn invoke_agent_tool_named_persists_one_child() {
 /// `_adhoc_base` (the AdHoc resolution path).
 #[tokio::test]
 async fn invoke_agent_tool_adhoc_persists_one_child_under_adhoc_base() {
-    use distri_types::stores::TaskStore;
+    use distri_shared::stores::TaskStore;
 
     let orch = build_orch_with_agent("_adhoc_base").await;
     let ctx = parent_ctx(&orch, "_adhoc_base");
@@ -226,7 +226,7 @@ async fn invoke_agent_tool_adhoc_persists_one_child_under_adhoc_base() {
     orch.stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(ctx.thread_id.clone())
+            distri_shared::stores::CreateTaskInput::local(ctx.thread_id.clone())
                 .with_id(parent_task_id.clone()),
         )
         .await
@@ -394,7 +394,7 @@ fn invoke_agent_tool_schema_includes_mode() {
 /// monitor (or the supervisor tools) can find it.
 #[tokio::test]
 async fn invoke_agent_tool_background_returns_task_ids_and_persists_child() {
-    use distri_types::stores::TaskStore;
+    use distri_shared::stores::TaskStore;
 
     let orch = build_orch_with_agent("worker").await;
     let ctx = parent_ctx(&orch, "worker");
@@ -402,7 +402,7 @@ async fn invoke_agent_tool_background_returns_task_ids_and_persists_child() {
     orch.stores
         .task_store
         .create_task(
-            distri_types::stores::CreateTaskInput::local(ctx.thread_id.clone())
+            distri_shared::stores::CreateTaskInput::local(ctx.thread_id.clone())
                 .with_id(parent_task_id.clone()),
         )
         .await
@@ -423,7 +423,7 @@ async fn invoke_agent_tool_background_returns_task_ids_and_persists_child() {
         .expect("background dispatch returns Ok immediately");
 
     // Result shape: InvocationResult::TaskIds.
-    let distri_types::Part::Data(v) = &parts[0] else {
+    let distri_shared::Part::Data(v) = &parts[0] else {
         panic!("expected Part::Data; got {parts:?}");
     };
     assert_eq!(

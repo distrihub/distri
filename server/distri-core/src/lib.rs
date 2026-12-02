@@ -7,7 +7,7 @@ pub mod decision_service;
 pub mod durable;
 
 // Re-export from distri-types so callers can write `distri_core::ApiError`.
-pub use distri_types::{ApiError, ApiResult};
+pub use distri_shared::{ApiError, ApiResult};
 pub mod worker;
 
 pub mod claude_llm;
@@ -28,13 +28,13 @@ pub mod sandbox;
 pub mod servers;
 pub mod tools;
 pub mod types {
-    pub use distri_types::*;
+    pub use distri_shared::*;
 }
 pub mod hooks;
 mod hooks_runtime;
 pub use distri_auth::UserContext;
 pub use distri_stores::*;
-pub use distri_types::AgentError;
+pub use distri_shared::AgentError;
 pub use types::{McpDefinition, McpSession, ModelSettings, StandardDefinition};
 
 #[cfg(test)]

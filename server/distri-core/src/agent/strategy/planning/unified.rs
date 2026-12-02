@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use distri_stores::SessionStoreExt;
-use distri_types::{AgentPlan, ExecutionResult, ExecutionStatus};
+use distri_shared::{AgentPlan, ExecutionResult, ExecutionStatus};
 
 use crate::{agent::ExecutorContext, agent::PlanningStrategy, AgentError};
 
@@ -120,7 +120,7 @@ impl UnifiedPlanner {
     ) -> Result<Option<String>, AgentError> {
         // Get todos from session using parent_task_id if available, otherwise task_id
         let task_id_for_key = context.parent_task_id.as_ref().unwrap_or(&context.task_id);
-        let todos: Option<distri_types::TodoList> = context
+        let todos: Option<distri_shared::TodoList> = context
             .get_session_store()?
             .get(task_id_for_key, "todos")
             .await
@@ -358,7 +358,7 @@ impl UnifiedPlanner {
         context: &Arc<ExecutorContext>,
         template: &str,
         user_template: &str,
-    ) -> Result<(Vec<crate::types::Message>, distri_types::ContextBudget), AgentError> {
+    ) -> Result<(Vec<crate::types::Message>, distri_shared::ContextBudget), AgentError> {
         let todos = if self.agent_def.is_todos_enabled() {
             Self::format_todos_from_context(&context).await?
         } else {

@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use distri_types::stores::SecretStore;
+use distri_shared::stores::SecretStore;
 
 // Re-export pure resolution functions from distri-types
-pub use distri_types::resolve::{
+pub use distri_shared::resolve::{
     extract_vars, extract_vars_from_value, substitute_string, substitute_value,
 };
 
@@ -51,7 +51,7 @@ pub async fn resolve_all(
 /// the resolver directly so it also handles `Custom` and `DistriNative`.
 pub async fn resolve_connection_token(
     connection_id: &str,
-    stores: &distri_types::stores::InitializedStores,
+    stores: &distri_shared::stores::InitializedStores,
 ) -> Result<(String, String), String> {
     use crate::connections::{ConnectionResolver, DefaultResolver, ResolveCtx};
 
@@ -76,11 +76,11 @@ pub async fn resolve_connection_token(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_types::connections::{
+    use distri_shared::connections::{
         AuthScope, Connection, ConnectionAuth, ConnectionKind, ConnectionStatus, ConnectionToken,
         NewConnection,
     };
-    use distri_types::stores::{ConnectionStore, ConnectionTokenStore};
+    use distri_shared::stores::{ConnectionStore, ConnectionTokenStore};
 
     // -- Minimal in-memory stores for testing --
 
@@ -156,11 +156,11 @@ mod tests {
     async fn make_stores(
         conn_store: Arc<dyn ConnectionStore>,
         token_store: Arc<dyn ConnectionTokenStore>,
-    ) -> distri_types::stores::InitializedStores {
+    ) -> distri_shared::stores::InitializedStores {
         let db_name = uuid::Uuid::new_v4();
-        let config = distri_types::configuration::StoreConfig {
-            metadata: distri_types::configuration::MetadataStoreConfig {
-                db_config: Some(distri_types::configuration::DbConnectionConfig {
+        let config = distri_shared::configuration::StoreConfig {
+            metadata: distri_shared::configuration::MetadataStoreConfig {
+                db_config: Some(distri_shared::configuration::DbConnectionConfig {
                     database_url: format!("file:{}?mode=memory&cache=shared", db_name),
                     ..Default::default()
                 }),
@@ -187,7 +187,7 @@ mod tests {
             updated_at: chrono::Utc::now(),
             auth_scope: AuthScope::Workspace,
             auth: ConnectionAuth::Oauth {
-                provider: distri_types::connections::OAuthProviderConfig {
+                provider: distri_shared::connections::OAuthProviderConfig {
                     name: provider.to_string(),
                     display_name: None,
                     authorization_url: format!("https://example.com/{provider}/authorize"),
@@ -312,9 +312,9 @@ mod tests {
     #[tokio::test]
     async fn resolve_no_connection_stores_returns_error() {
         let db_name = uuid::Uuid::new_v4();
-        let config = distri_types::configuration::StoreConfig {
-            metadata: distri_types::configuration::MetadataStoreConfig {
-                db_config: Some(distri_types::configuration::DbConnectionConfig {
+        let config = distri_shared::configuration::StoreConfig {
+            metadata: distri_shared::configuration::MetadataStoreConfig {
+                db_config: Some(distri_shared::configuration::DbConnectionConfig {
                     database_url: format!("file:{}?mode=memory&cache=shared", db_name),
                     ..Default::default()
                 }),

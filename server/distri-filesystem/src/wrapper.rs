@@ -1,7 +1,7 @@
 use crate::GrepSearcher;
 use anyhow::Result;
 use async_trait::async_trait;
-use distri_types::filesystem::{
+use distri_shared::filesystem::{
     DirectoryListing, FileMetadata, FileReadResult, FileSystemOps, ReadParams, SearchResult,
 };
 use std::sync::Arc;
@@ -31,7 +31,7 @@ impl FileSystem {
         self.root_prefix.clone()
     }
 
-    pub fn create_tools(&self) -> Vec<Arc<dyn distri_types::Tool>> {
+    pub fn create_tools(&self) -> Vec<Arc<dyn distri_shared::Tool>> {
         crate::create_filesystem_tools(Arc::new(self.clone()))
     }
 
@@ -161,7 +161,7 @@ impl FileSystemOps for FileSystem {
             entries: listing
                 .entries
                 .into_iter()
-                .map(|e| distri_types::filesystem::DirectoryEntry {
+                .map(|e| distri_shared::filesystem::DirectoryEntry {
                     name: e.name,
                     is_file: e.is_file,
                     is_dir: e.is_dir,
@@ -190,7 +190,7 @@ impl FileSystemOps for FileSystem {
             matches: result
                 .matches
                 .into_iter()
-                .map(|m| distri_types::filesystem::SearchMatch {
+                .map(|m| distri_shared::filesystem::SearchMatch {
                     file_path: m.file_path,
                     line_number: m.line_number,
                     line_content: m.line_content,

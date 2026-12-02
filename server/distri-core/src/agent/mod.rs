@@ -13,7 +13,7 @@ pub mod orchestrator;
 mod parser;
 pub(crate) mod pricing;
 pub mod prompt_registry {
-    pub use distri_types::prompt::*;
+    pub use distri_shared::prompt::*;
 }
 pub mod prompt_validation;
 pub mod reflection;
@@ -33,7 +33,7 @@ pub mod workflow_ops;
 pub(crate) mod workflow_step_exec;
 // Export specific items to avoid conflicts
 pub use agent_loop::*;
-pub use distri_types::parse_agent_markdown_content;
+pub use distri_shared::parse_agent_markdown_content;
 pub use parser::load_agents_from_dir;
 pub use prompt_validation::{
     builtin_partials, extract_partial_references, format_validation_table, validate_agent_prompt,

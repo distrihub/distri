@@ -3,7 +3,7 @@ mod tests {
     use distri_filesystem::{
         FileSystemConfig, FileSystemGrepSearcher, FileSystemStore, GrepSearcher, ReadParams,
     };
-    use distri_types::configuration::ObjectStorageConfig;
+    use distri_shared::configuration::ObjectStorageConfig;
     use std::sync::Arc;
     use tempfile::TempDir;
 

@@ -1,6 +1,6 @@
 use crate::ArtifactStorageConfig;
 use anyhow::Result;
-use distri_types::{filesystem::FileSystemOps, Part, ToolResponse};
+use distri_shared::{filesystem::FileSystemOps, Part, ToolResponse};
 use std::sync::Arc;
 
 /// Artifact wrapper for processing tool responses and managing file storage.
@@ -102,7 +102,7 @@ impl ArtifactWrapper {
     }
 
     /// List all artifacts in the content directory
-    pub async fn list_artifacts(&self) -> Result<Vec<distri_types::filesystem::DirectoryEntry>> {
+    pub async fn list_artifacts(&self) -> Result<Vec<distri_shared::filesystem::DirectoryEntry>> {
         let content_path = self.content_dir();
         let listing = self.filesystem.list(&content_path).await?;
         Ok(listing.entries)
@@ -113,7 +113,7 @@ impl ArtifactWrapper {
     pub async fn list_artifacts_multi_path(
         filesystem: Arc<dyn FileSystemOps>,
         artifact_id: &str,
-    ) -> Result<Vec<distri_types::filesystem::DirectoryEntry>> {
+    ) -> Result<Vec<distri_shared::filesystem::DirectoryEntry>> {
         let paths_to_check = Self::get_paths_to_check(artifact_id);
         let mut all_artifacts = Vec::new();
         let mut seen_filenames = std::collections::HashSet::new();
@@ -142,7 +142,7 @@ impl ArtifactWrapper {
         filename: &str,
         start_line: Option<u64>,
         end_line: Option<u64>,
-    ) -> Result<(distri_types::filesystem::FileReadResult, String)> {
+    ) -> Result<(distri_shared::filesystem::FileReadResult, String)> {
         let paths_to_check = Self::get_paths_to_check(artifact_id);
 
         for path_id in paths_to_check {
@@ -178,9 +178,9 @@ impl ArtifactWrapper {
         filename: &str,
         start_line: Option<u64>,
         end_line: Option<u64>,
-    ) -> Result<distri_types::filesystem::FileReadResult> {
+    ) -> Result<distri_shared::filesystem::FileReadResult> {
         let path = self.artifact_path(filename);
-        let params = distri_types::filesystem::ReadParams {
+        let params = distri_shared::filesystem::ReadParams {
             start_line,
             end_line,
         };
@@ -191,7 +191,7 @@ impl ArtifactWrapper {
     pub async fn search_artifacts(
         &self,
         pattern: &str,
-    ) -> Result<distri_types::filesystem::SearchResult> {
+    ) -> Result<distri_shared::filesystem::SearchResult> {
         let content_path = self.content_dir();
         self.filesystem
             .search(&content_path, Some(pattern), None)
@@ -245,7 +245,7 @@ impl ArtifactWrapper {
         // Store full path relative to the filesystem root so it can be retrieved later
         let relative_path = self.artifact_path(&filename);
 
-        let metadata = distri_types::FileMetadata {
+        let metadata = distri_shared::FileMetadata {
             file_id: filename.clone(),
             relative_path,
             size: content_str.len() as u64,
@@ -310,7 +310,7 @@ impl ArtifactWrapper {
     /// - If loading fails: returns Part::Artifact(metadata) and logs warning
     pub async fn load_artifact(
         filesystem: Arc<dyn FileSystemOps>,
-        metadata: &distri_types::FileMetadata,
+        metadata: &distri_shared::FileMetadata,
         include_artifacts: bool,
     ) -> Part {
         if !include_artifacts {
@@ -354,7 +354,7 @@ impl ArtifactWrapper {
                                                 metadata.file_id
                                             );
                                         } else {
-                                            use distri_types::FileType;
+                                            use distri_shared::FileType;
                                             let image_part = Part::Image(FileType::Bytes {
                                                 bytes: base64_content, // Base64-encoded string
                                                 mime_type: metadata

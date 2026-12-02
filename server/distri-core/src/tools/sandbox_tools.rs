@@ -2,7 +2,7 @@
 //! run's thread.
 //!
 //! Same names, schemas and output as distri-cli's local tools (both use
-//! [`distri_types::coding_tools`]). Before each call the tool asks the
+//! [`distri_shared::coding_tools`]). Before each call the tool asks the
 //! [`SandboxBinder`] for the thread's sandbox, which resumes or recreates it
 //! when needed. Every `Bash` call is a fresh process started in the
 //! binding's working directory; the directory it ends in is saved for the
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use distri_types::coding_tools::{self, BashParams, EditParams, ReadParams, WriteParams};
-use distri_types::{FileType, Part, Tool, ToolCall, ToolContext};
+use distri_shared::coding_tools::{self, BashParams, EditParams, ReadParams, WriteParams};
+use distri_shared::{FileType, Part, Tool, ToolCall, ToolContext};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 

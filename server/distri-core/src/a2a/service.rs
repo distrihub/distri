@@ -24,7 +24,7 @@ use distri_a2a::{
     AgentCard, GetTaskRequest, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ListTasksRequest,
     ListTasksResponse, MessageSendParams, SendMessageResponse, StreamResponse, Task, TaskIdParams,
 };
-use distri_types::a2a_extensions::{ActiveExtensions, DistriExtension};
+use distri_shared::a2a_extensions::{ActiveExtensions, DistriExtension};
 use futures::future::Either;
 use futures_util::future::poll_fn;
 use futures_util::stream::BoxStream;
@@ -54,10 +54,10 @@ pub struct ServiceRequest {
     /// from the request metadata.
     pub executor_context: Option<ExecutorContext>,
     pub verbose: bool,
-    pub workspace_model_settings: Option<distri_types::ModelSettings>,
+    pub workspace_model_settings: Option<distri_shared::ModelSettings>,
     /// Who sent the request, as established by the server (auth middleware
     /// or the channel gateway). `None` for callers that predate it.
-    pub caller: Option<distri_types::RequestCaller>,
+    pub caller: Option<distri_shared::RequestCaller>,
     /// Extension URIs from the `A2A-Extensions` request header
     /// (`distri_a2a::parse_extensions_header`). `Message.extensions` adds to
     /// them; a 0.x method name activates every distri extension.
@@ -115,12 +115,12 @@ pub struct StreamingSession {
     pub event_stream: BoxStream<'static, AgentEvent>,
     /// Where the final answer is read from when the run ended in a later
     /// segment than the one this context ran (B3).
-    pub task_store: Arc<dyn distri_types::stores::TaskStore>,
+    pub task_store: Arc<dyn distri_shared::stores::TaskStore>,
     /// The extensions this request activated (decides the stream mode).
     pub extensions: ActiveExtensions,
     /// Pending-call store (durable runs), to tell a live park from a
     /// replayed one.
-    pub pending_calls: Option<Arc<dyn distri_types::PendingCallStore>>,
+    pub pending_calls: Option<Arc<dyn distri_shared::PendingCallStore>>,
     /// To tell a non-durable step waiting on its client, and to name the
     /// calls a park waits on.
     pub orchestrator: Arc<AgentOrchestrator>,
@@ -488,11 +488,11 @@ impl A2AService {
             .get_history(&task.thread_id, None)
             .await
             .unwrap_or_default();
-        let final_id = distri_types::Message::final_answer_id(&task.id);
+        let final_id = distri_shared::Message::final_answer_id(&task.id);
         let mut messages = Vec::new();
         for (row, msgs) in history.iter().filter(|(row, _)| row.id == task.id) {
             for m in msgs {
-                if let distri_types::TaskMessage::Message(m) = m {
+                if let distri_shared::TaskMessage::Message(m) = m {
                     let mut a2a = crate::a2a::to_a2a_message(m, row);
                     if event_stream {
                         crate::a2a::stamp_message(&mut a2a, m.created_at);
@@ -628,9 +628,9 @@ impl A2AService {
     pub async fn agent_def_to_card(
         &self,
         agent_id: String,
-        server_config: Option<distri_types::configuration::ServerConfig>,
+        server_config: Option<distri_shared::configuration::ServerConfig>,
     ) -> Result<AgentCard, A2AError> {
-        let agent = distri_types::AgentRef::parse(&agent_id)
+        let agent = distri_shared::AgentRef::parse(&agent_id)
             .map_err(|e| AgentError::Validation(e.to_string()))?;
         let agent_config = match self.orchestrator.resolve_agent(&agent).await {
             Ok(config) => config,
@@ -646,9 +646,9 @@ impl A2AService {
         let server_config = server_config.unwrap_or_default();
         let mut card = agent_config.to_card(&server_config);
         if let Some(version_no) = agent.version_no() {
-            distri_types::a2a_extensions::pin_card(&mut card, version_no);
+            distri_shared::a2a_extensions::pin_card(&mut card, version_no);
         }
-        distri_types::a2a_extensions::set_card_extensions(
+        distri_shared::a2a_extensions::set_card_extensions(
             &mut card,
             self.orchestrator.durable_runs_for_caller().await,
         );
@@ -779,7 +779,7 @@ impl A2AService {
         // for TenantSecretStore).
         validate_provider_secrets(
             &self.orchestrator,
-            &distri_types::AgentRef::new(agent_id.clone(), executor_context.agent_version_no)
+            &distri_shared::AgentRef::new(agent_id.clone(), executor_context.agent_version_no)
                 .to_string(),
         )
         .await?;
@@ -899,7 +899,7 @@ impl A2AService {
         runtime: Arc<crate::durable::DurableRuntime>,
         req_id: Option<serde_json::Value>,
         exec_ctx: ExecutorContext,
-        definition_overrides: distri_types::configuration::DefinitionOverrides,
+        definition_overrides: distri_shared::configuration::DefinitionOverrides,
         message: crate::types::Message,
         thread_id: String,
         stream_user_id: String,
@@ -926,11 +926,11 @@ impl A2AService {
             .is_some_and(|t| t.status == crate::types::TaskStatus::InputRequired)
             && waiting.is_some();
 
-        let tool_results: Vec<distri_types::ToolResponse> = message
+        let tool_results: Vec<distri_shared::ToolResponse> = message
             .parts
             .iter()
             .filter_map(|p| match p {
-                distri_types::Part::ToolResult(r) => Some(r.clone()),
+                distri_shared::Part::ToolResult(r) => Some(r.clone()),
                 _ => None,
             })
             .collect();
@@ -1237,7 +1237,7 @@ impl A2AService {
             .map_err(|e| AgentError::Session(format!("Failed to read task: {}", e)))?
             .ok_or_else(|| AgentError::NotFound(format!("Task not found: {}", params.id)))?;
         let (pre_terminal_status, history) = if task.status.is_terminal() {
-            let state = distri_types::a2a_converters::map_task_status_to_a2a_state(&task.status);
+            let state = distri_shared::a2a_converters::map_task_status_to_a2a_state(&task.status);
             let history = task_history_frames(task_store.as_ref(), &task).await?;
             (Some(state), history)
         } else {
@@ -1297,7 +1297,7 @@ impl A2AService {
                     {
                         let mut m = m.clone();
                         if let Some(meta) = m.metadata.as_mut() {
-                            meta.remove(distri_types::a2a_extensions::CREATED_AT_KEY);
+                            meta.remove(distri_shared::a2a_extensions::CREATED_AT_KEY);
                         }
                         snapshot.status.message = Some(m);
                     }
@@ -1392,7 +1392,7 @@ impl A2AService {
         if !tools.read().await.is_empty() {
             return;
         }
-        let Some(distri_types::configuration::AgentConfig::StandardAgent(def)) =
+        let Some(distri_shared::configuration::AgentConfig::StandardAgent(def)) =
             self.orchestrator.context_agent(executor_context).await
         else {
             return;
@@ -1410,7 +1410,7 @@ impl A2AService {
         }
         let mut tools = tools.write().await;
         for name in names {
-            tools.push(Arc::new(distri_types::ExternalTool {
+            tools.push(Arc::new(distri_shared::ExternalTool {
                 description: format!(
                     "`{name}`: a tool the client answers. The run waits (input-required) \
                      until the client replies on this task."
@@ -1429,10 +1429,10 @@ impl A2AService {
     async fn apply_agent_environment(
         &self,
         executor_context: &mut ExecutorContext,
-        caller: Option<&distri_types::RequestCaller>,
+        caller: Option<&distri_shared::RequestCaller>,
     ) -> Result<(), AgentError> {
         executor_context.caller = caller.cloned();
-        let Some(distri_types::configuration::AgentConfig::StandardAgent(def)) =
+        let Some(distri_shared::configuration::AgentConfig::StandardAgent(def)) =
             self.orchestrator.context_agent(executor_context).await
         else {
             return Ok(());
@@ -1444,7 +1444,7 @@ impl A2AService {
         executor_context.runtime_mode = runtime.clone();
 
         if let Some(observer) = &self.orchestrator.request_observer {
-            let external_tools: Vec<distri_types::ToolDefinition> =
+            let external_tools: Vec<distri_shared::ToolDefinition> =
                 match &executor_context.dynamic_tools {
                     Some(tools) => tools
                         .read()
@@ -1455,7 +1455,7 @@ impl A2AService {
                     None => Vec::new(),
                 };
             observer
-                .on_request(distri_types::AgentRequest {
+                .on_request(distri_shared::AgentRequest {
                     agent: &def,
                     task_id: &executor_context.task_id,
                     thread_id: &executor_context.thread_id,
@@ -1497,7 +1497,7 @@ impl A2AService {
         ) {
             let has_tool_result = params.message.parts.iter().any(|part| {
                 let tagged = part
-                    .metadata_value(distri_types::a2a_extensions::PART_TYPE_KEY)
+                    .metadata_value(distri_shared::a2a_extensions::PART_TYPE_KEY)
                     .and_then(|v| v.as_str());
                 let wrapped = part
                     .as_data()
@@ -1585,14 +1585,14 @@ impl A2AService {
         // back to default_agent_version()). Recorded on the agent span.
         let agent_version = self
             .orchestrator
-            .resolve_agent(&distri_types::AgentRef::new(
+            .resolve_agent(&distri_shared::AgentRef::new(
                 agent_id.clone(),
                 agent_version_no,
             ))
             .await
             .ok()
             .and_then(|cfg| cfg.version())
-            .or_else(distri_types::default_agent_version);
+            .or_else(distri_shared::default_agent_version);
 
         let tags = metadata.tags.clone().unwrap_or_default();
         let trace_context = metadata.trace_context.clone();
@@ -1639,7 +1639,7 @@ impl A2AService {
 /// the event is emitted, so this cannot miss them).
 pub async fn live_wait(
     orchestrator: &AgentOrchestrator,
-    pending_calls: Option<&Arc<dyn distri_types::PendingCallStore>>,
+    pending_calls: Option<&Arc<dyn distri_shared::PendingCallStore>>,
     task_id: &str,
     event: &AgentEvent,
     dry_run: bool,
@@ -1681,7 +1681,7 @@ async fn remember_waiting_calls(
         .parts
         .iter()
         .filter(|p| {
-            p.metadata_value(distri_types::a2a_extensions::PART_TYPE_KEY)
+            p.metadata_value(distri_shared::a2a_extensions::PART_TYPE_KEY)
                 .and_then(|v| v.as_str())
                 == Some("tool_call")
         })
@@ -1697,7 +1697,7 @@ async fn remember_waiting_calls(
 pub fn stamp_agent_version_no(task: &mut Task, version_no: Option<u32>) {
     if let Some(n) = version_no {
         task.metadata.get_or_insert_with(Default::default).insert(
-            distri_types::a2a_extensions::AGENT_VERSION_NO_KEY.into(),
+            distri_shared::a2a_extensions::AGENT_VERSION_NO_KEY.into(),
             serde_json::json!(n),
         );
     }
@@ -1808,7 +1808,7 @@ impl A2AService {
         }
         // The answer resumes the task at its own pinned version, whatever
         // reference the answer arrived on (V3).
-        let agent_id = distri_types::AgentRef::parse(&input.agent_id)
+        let agent_id = distri_shared::AgentRef::parse(&input.agent_id)
             .map(|r| r.name)
             .unwrap_or_else(|_| input.agent_id.clone());
         let executor_context = ExecutorContext {
@@ -1844,7 +1844,7 @@ impl A2AService {
 /// it waits on is still pending. A replayed park of an earlier segment (its
 /// calls since answered) is not.
 pub async fn park_is_current(
-    pending_calls: Option<&Arc<dyn distri_types::PendingCallStore>>,
+    pending_calls: Option<&Arc<dyn distri_shared::PendingCallStore>>,
     pending: &[String],
 ) -> bool {
     let Some(store) = pending_calls else {
@@ -1889,12 +1889,12 @@ pub fn map_agent_error(e: AgentError) -> JsonRpcError {
 /// (a later segment, maybe on another server, produced it — B3).
 pub async fn final_message(
     executor_context: &ExecutorContext,
-    task_store: &dyn distri_types::stores::TaskStore,
+    task_store: &dyn distri_shared::stores::TaskStore,
 ) -> Option<distri_a2a::Message> {
     if let Some(m) = build_final_message(executor_context).await {
         return Some(m);
     }
-    let final_id = distri_types::Message::final_answer_id(&executor_context.task_id);
+    let final_id = distri_shared::Message::final_answer_id(&executor_context.task_id);
     let history = task_store
         .get_history(&executor_context.thread_id, None)
         .await
@@ -1904,7 +1904,7 @@ pub async fn final_message(
         .filter(|(row, _)| row.id == executor_context.task_id)
         .flat_map(|(row, msgs)| msgs.iter().map(move |m| (row, m)))
         .filter_map(|(row, m)| match m {
-            distri_types::TaskMessage::Message(m) if m.id == final_id => Some((row, m)),
+            distri_shared::TaskMessage::Message(m) if m.id == final_id => Some((row, m)),
             _ => None,
         })
         .next_back()?;
@@ -1919,11 +1919,11 @@ pub async fn final_message(
 
 /// Pending calls in the wire shape clients read (`GET .../pending-calls`,
 /// `message/send`'s input-required metadata).
-pub fn pending_calls_json(calls: &[distri_types::PendingCall]) -> serde_json::Value {
+pub fn pending_calls_json(calls: &[distri_shared::PendingCall]) -> serde_json::Value {
     serde_json::Value::Array(calls.iter().map(pending_call_json).collect())
 }
 
-pub fn pending_call_json(c: &distri_types::PendingCall) -> serde_json::Value {
+pub fn pending_call_json(c: &distri_shared::PendingCall) -> serde_json::Value {
     let mut v = serde_json::json!({
         "id": c.id,
         "task_id": c.task_id,
@@ -1967,7 +1967,7 @@ pub async fn build_final_message(
     }
     // Same id and metadata as the persisted final answer (see `a2a/stream.rs`),
     // so a reload replays exactly what the live stream showed.
-    let message = distri_types::Message::final_answer(&executor_context.task_id, text);
+    let message = distri_shared::Message::final_answer(&executor_context.task_id, text);
     Some(crate::a2a::to_a2a_message_parts(
         &message,
         &executor_context.task_id,
@@ -2044,7 +2044,7 @@ impl FinalAnswer {
     /// The `Message::final_answer` frame (same id as the persisted one).
     fn into_message(self, task_id: &str, thread_id: &str) -> Option<distri_a2a::Message> {
         let text = self.text.filter(|t| !t.is_empty())?;
-        let message = distri_types::Message::final_answer(task_id, text);
+        let message = distri_shared::Message::final_answer(task_id, text);
         Some(crate::a2a::to_a2a_message_parts(
             &message,
             task_id,
@@ -2058,22 +2058,22 @@ impl FinalAnswer {
 /// first. Text deltas are not persisted, so this is tool calls, results and
 /// whole messages.
 async fn task_history_frames(
-    task_store: &dyn distri_types::stores::TaskStore,
-    task: &distri_types::Task,
+    task_store: &dyn distri_shared::stores::TaskStore,
+    task: &distri_shared::Task,
 ) -> Result<Vec<StreamResponse>, AgentError> {
     let history = task_store
         .get_history(&task.thread_id, None)
         .await
         .map_err(|e| AgentError::Session(format!("Failed to load task history: {e}")))?;
     let mut frames = Vec::new();
-    let final_id = distri_types::Message::final_answer_id(&task.id);
+    let final_id = distri_shared::Message::final_answer_id(&task.id);
     let mut answer = FinalAnswer::default();
     let mut has_final = false;
     for (row, messages) in history.iter().filter(|(row, _)| row.id == task.id) {
         for message in messages {
             match message {
-                distri_types::TaskMessage::Message(m) => has_final |= m.id == final_id,
-                distri_types::TaskMessage::Event(e) => {
+                distri_shared::TaskMessage::Message(m) => has_final |= m.id == final_id,
+                distri_shared::TaskMessage::Event(e) => {
                     let mut event = AgentEvent::from_task_event(e, &task.thread_id);
                     event.task_id = task.id.clone();
                     event.parent_task_id = task.parent_task_id.clone();
@@ -2081,13 +2081,13 @@ async fn task_history_frames(
                 }
             }
             frames.push(match message {
-                distri_types::TaskMessage::Message(m) => {
+                distri_shared::TaskMessage::Message(m) => {
                     // Replays are event-stream frames: stamped (G1).
                     let mut msg = crate::a2a::to_a2a_message(m, row);
                     crate::a2a::stamp_message(&mut msg, m.created_at);
                     StreamResponse::Message(msg)
                 }
-                distri_types::TaskMessage::Event(e) => {
+                distri_shared::TaskMessage::Event(e) => {
                     StreamResponse::StatusUpdate(crate::a2a::to_a2a_task_update(e, row))
                 }
             });

@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use chrono::Local;
 use distri_a2a::MessageSendParams;
-use distri_types::{AgentEvent, AgentEventType, MessageRole, ToolResponse};
+use distri_shared::{AgentEvent, AgentEventType, MessageRole, ToolResponse};
 use tokio::sync::{Mutex, RwLock};
 
 use crate::client_stream::{AgentStreamClient, StreamError, StreamItem};
@@ -60,12 +60,12 @@ pub struct ContextHealth {
     /// Estimated cost in USD
     pub cost_usd: Option<f64>,
     /// Last received full context budget breakdown
-    pub last_budget: Option<distri_types::ContextBudget>,
+    pub last_budget: Option<distri_shared::ContextBudget>,
 }
 
 impl ContextHealth {
     /// Update from a ContextBudget
-    pub fn update_from_budget(&mut self, budget: &distri_types::ContextBudget) {
+    pub fn update_from_budget(&mut self, budget: &distri_shared::ContextBudget) {
         self.utilization = budget.utilization();
         self.tokens_used = budget.total_tokens();
         self.tokens_limit = budget.context_window_size;
@@ -107,7 +107,7 @@ impl ContextHealth {
     }
 
     /// Update from RunUsage (per-step delta — adds to current run total).
-    pub fn update_from_usage(&mut self, usage: &distri_types::events::RunUsage) {
+    pub fn update_from_usage(&mut self, usage: &distri_shared::events::RunUsage) {
         self.api_input_tokens = self.api_input_tokens.saturating_add(usage.input_tokens);
         self.api_output_tokens = self.api_output_tokens.saturating_add(usage.output_tokens);
         self.api_cached_tokens = self.api_cached_tokens.saturating_add(usage.cached_tokens);
@@ -174,12 +174,12 @@ impl ContextHealth {
 
 /// Pure formatter used by both the terminal (with colors) and non-terminal
 /// (channel bots) surfaces. Returns `None` if the budget has no window size.
-pub fn format_context_breakdown(budget: &distri_types::ContextBudget) -> Option<String> {
+pub fn format_context_breakdown(budget: &distri_shared::ContextBudget) -> Option<String> {
     format_context_breakdown_inner(budget, false)
 }
 
 fn format_context_breakdown_inner(
-    budget: &distri_types::ContextBudget,
+    budget: &distri_shared::ContextBudget,
     colored: bool,
 ) -> Option<String> {
     if budget.context_window_size == 0 {
@@ -255,8 +255,8 @@ fn format_token_count(count: usize) -> String {
 /// reader can scan the change line and the full list (when the
 /// renderer falls back to it) without context-switching the
 /// vocabulary.
-fn format_todo_change(ch: &distri_types::todos::TodoChange) -> String {
-    use distri_types::todos::TodoChangeKind;
+fn format_todo_change(ch: &distri_shared::todos::TodoChange) -> String {
+    use distri_shared::todos::TodoChangeKind;
     // Bright green for adds; printer.rs doesn't already import a
     // green constant so define it inline here.
     const COLOR_GREEN: &str = "\x1b[92m";
@@ -278,8 +278,8 @@ fn format_todo_change(ch: &distri_types::todos::TodoChange) -> String {
     }
 }
 
-fn status_icon(s: &distri_types::todos::TodoStatus) -> &'static str {
-    use distri_types::todos::TodoStatus;
+fn status_icon(s: &distri_shared::todos::TodoStatus) -> &'static str {
+    use distri_shared::todos::TodoStatus;
     match s {
         TodoStatus::Done => "■",
         TodoStatus::InProgress => "◐",
@@ -287,7 +287,7 @@ fn status_icon(s: &distri_types::todos::TodoStatus) -> &'static str {
     }
 }
 
-fn print_usage_line(out: &mut dyn Write, u: &distri_types::RunUsage) {
+fn print_usage_line(out: &mut dyn Write, u: &distri_shared::RunUsage) {
     let input = format_token_count(u.input_tokens as usize);
     let output = format_token_count(u.output_tokens as usize);
     let mut parts = vec![format!("{} in, {} out", input, output)];
@@ -447,8 +447,8 @@ impl EventPrinter {
 
     /// Print the run's final assistant message (the `final` tool's answer),
     /// as `distri run` does at the end of a stream.
-    pub fn handle_final_message(&mut self, message: &distri_types::Message) {
-        if message.role == distri_types::MessageRole::Assistant
+    pub fn handle_final_message(&mut self, message: &distri_shared::Message) {
+        if message.role == distri_shared::MessageRole::Assistant
             && let Some(text) = message.as_text()
             && !text.is_empty()
         {
@@ -565,9 +565,9 @@ impl EventPrinter {
                 self.state.is_planning = true;
                 let idx = self.state.steps.len();
                 let phrase = if *initial_plan {
-                    distri_types::thinking::pick_planning(idx)
+                    distri_shared::thinking::pick_planning(idx)
                 } else {
-                    distri_types::thinking::pick_replanning(idx)
+                    distri_shared::thinking::pick_replanning(idx)
                 };
                 self.show_planning(format!("{} {}…", phrase.emoji, phrase.text));
             }
@@ -847,9 +847,9 @@ impl EventPrinter {
                 ..
             } => {
                 let tier_label = match tier {
-                    distri_types::CompactionTier::Trim => "Trim",
-                    distri_types::CompactionTier::Summarize => "Summarize",
-                    distri_types::CompactionTier::Reset => "Reset",
+                    distri_shared::CompactionTier::Trim => "Trim",
+                    distri_shared::CompactionTier::Summarize => "Summarize",
+                    distri_shared::CompactionTier::Reset => "Reset",
                 };
                 outln!(
                     self.out,
@@ -998,7 +998,7 @@ impl EventPrinter {
         }
     }
 
-    fn handle_tool_calls(&mut self, _tool_calls: &[distri_types::ToolCall], _parent: Option<&str>) {
+    fn handle_tool_calls(&mut self, _tool_calls: &[distri_shared::ToolCall], _parent: Option<&str>) {
         // Suppressed — individual ToolExecutionStart events show each call
     }
 

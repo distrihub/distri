@@ -13,7 +13,7 @@
 //! routing without each having to rebuild on boot).
 
 use crate::types::WorkflowDefinition;
-use distri_types::WorkflowTrigger;
+use distri_shared::WorkflowTrigger;
 use std::collections::HashMap;
 
 /// What a registry hit resolves to.
@@ -236,7 +236,7 @@ impl WorkflowTriggerRegistry for InMemoryWorkflowTriggerRegistry {
 mod tests {
     use super::*;
     use crate::types::{EntryPoint, WorkflowDefinition, WorkflowStep};
-    use distri_types::workflow_triggers::WebhookAuth;
+    use distri_shared::workflow_triggers::WebhookAuth;
 
     fn def_with(triggers: Vec<WorkflowTrigger>) -> WorkflowDefinition {
         WorkflowDefinition::new(vec![WorkflowStep::checkpoint("s", "S", "ok")]).with_entry_points(

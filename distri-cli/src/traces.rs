@@ -2,7 +2,7 @@ use anyhow::Result;
 use chrono::Utc;
 use crossterm::terminal;
 use distri::{Distri, TraceSummary};
-use distri_types::{Message, Part};
+use distri_shared::{Message, Part};
 
 use crate::{
     OptimizeCommands, TracesCommands, COLOR_BRIGHT_GREEN, COLOR_BRIGHT_MAGENTA, COLOR_GRAY,

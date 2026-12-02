@@ -9,13 +9,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use distri_types::configuration::AgentConfig;
-use distri_types::memory::{
+use distri_shared::configuration::AgentConfig;
+use distri_shared::memory::{
     plan::{validate_plan, PlanContext},
     MemoryAuthor, MemoryChange, MemoryConfig, MemoryItem, MemoryPlan, MemorySignal, SignalKind,
     SkippedSignal,
 };
-use distri_types::{ModelSettings, Part, ReflectMode, StandardDefinition, ToolsConfig};
+use distri_shared::{ModelSettings, Part, ReflectMode, StandardDefinition, ToolsConfig};
 use serde::Serialize;
 
 use super::{session_of, MemorySession};
@@ -156,7 +156,7 @@ fn task_text(
         config
             .folders()
             .into_iter()
-            .filter(|f| f != distri_types::memory::RULES_FOLDER)
+            .filter(|f| f != distri_shared::memory::RULES_FOLDER)
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -186,7 +186,7 @@ fn task_text(
     }
     t.push_str("\n## Signals (newest last)\n");
     for s in signals {
-        use distri_types::memory::guard::{clip, REFLECTION_FIELD_CHARS};
+        use distri_shared::memory::guard::{clip, REFLECTION_FIELD_CHARS};
         let cut = |t: &Option<String>| t.as_deref().map(|t| clip(t, REFLECTION_FIELD_CHARS));
         let line = serde_json::json!({
             "id": format!("sig:{}", s.id),
@@ -406,7 +406,7 @@ pub async fn reflect(
 /// reflection sees what was summarised away.
 pub async fn queue_on_compaction(
     ctx: &ExecutorContext,
-    tier: &distri_types::events::CompactionTier,
+    tier: &distri_shared::events::CompactionTier,
     summary: Option<&str>,
 ) {
     let Some(session) = session_of(ctx).await else {
@@ -432,7 +432,7 @@ pub async fn queue_on_compaction(
 fn compaction_signal(
     session: &MemorySession,
     ctx: &ExecutorContext,
-    tier: &distri_types::events::CompactionTier,
+    tier: &distri_shared::events::CompactionTier,
     summary: Option<&str>,
 ) -> MemorySignal {
     MemorySignal {

@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use distri_types::workflow_ops::{
+use distri_shared::workflow_ops::{
     AttachTarget, RunOp, StepOp, StepOpError, StepOpOutcome, StepOpRequest,
 };
-use distri_types::{
+use distri_shared::{
     AgentEvent, AgentEventType, CallResult, CompleteOutcome, NewPendingCall, Part, PendingCall,
     PendingCallKind, PendingStatus, TaskStatus, Tool, ToolCall,
 };
@@ -812,13 +812,13 @@ impl AgentOrchestrator {
             .as_deref()
             .and_then(|w| uuid::Uuid::parse_str(w).ok());
         let user_id = state.user_id.clone();
-        // Both task-locals: the engine's (distri_types) and the one multi-tenant stores read
+        // Both task-locals: the engine's (distri_shared) and the one multi-tenant stores read
         // (distri_auth, e.g. the cloud task store), as the durable worker and invoke do.
         let auth_user = user_id.clone();
         tokio::spawn(distri_auth::context::with_user_and_workspace(
             auth_user,
             workspace_uuid,
-            distri_types::context::with_user_and_workspace(
+            distri_shared::context::with_user_and_workspace(
                 user_id.clone(),
                 workspace_uuid,
                 async move {
@@ -827,7 +827,7 @@ impl AgentOrchestrator {
                         let _ = me
                             .stores
                             .thread_store
-                            .create_thread(distri_types::CreateThreadRequest {
+                            .create_thread(distri_shared::CreateThreadRequest {
                                 agent_id: agent.clone(),
                                 title: Some(format!(
                                     "Debug {} · {}",
@@ -849,7 +849,7 @@ impl AgentOrchestrator {
                         .stores
                         .task_store
                         .create_task(
-                            distri_types::stores::CreateTaskInput::local(&thread_id)
+                            distri_shared::stores::CreateTaskInput::local(&thread_id)
                                 .with_id(&task_id)
                                 .with_status(TaskStatus::Running)
                                 .with_parent(&run),
@@ -885,8 +885,8 @@ impl AgentOrchestrator {
                         ..Default::default()
                     };
                     let ctx = Arc::new(me.with_own_event_topic(ctx));
-                    let message = distri_types::Message {
-                        role: distri_types::MessageRole::User,
+                    let message = distri_shared::Message {
+                        role: distri_shared::MessageRole::User,
                         parts: vec![Part::Text(brief)],
                         ..Default::default()
                     };
@@ -972,7 +972,7 @@ async fn debug_brief(
                 .collect()
         })
         .unwrap_or_default();
-    let key = distri_types::WorkflowStateKey::new(state.workspace_id.as_deref(), &state.agent_id);
+    let key = distri_shared::WorkflowStateKey::new(state.workspace_id.as_deref(), &state.agent_id);
     let wf_state = orch
         .workflow_state_store
         .get_state(&key)
@@ -1144,7 +1144,7 @@ macro_rules! debug_tool {
             async fn execute(
                 &self,
                 _tool_call: ToolCall,
-                _context: Arc<distri_types::ToolContext>,
+                _context: Arc<distri_shared::ToolContext>,
             ) -> Result<Vec<Part>, anyhow::Error> {
                 anyhow::bail!("{} requires executor context", $name)
             }
@@ -1355,7 +1355,7 @@ impl ExecutorContextTool for WorkflowStateGetTool {
             .await
             .map_err(|e| terr(e.to_string()))?;
         let key =
-            distri_types::WorkflowStateKey::new(state.workspace_id.as_deref(), &state.agent_id);
+            distri_shared::WorkflowStateKey::new(state.workspace_id.as_deref(), &state.agent_id);
         let doc = orch
             .workflow_state_store
             .get_state(&key)
@@ -1389,7 +1389,7 @@ impl ExecutorContextTool for WorkflowStateSetTool {
             .await
             .map_err(|e| terr(e.to_string()))?;
         let key =
-            distri_types::WorkflowStateKey::new(state.workspace_id.as_deref(), &state.agent_id);
+            distri_shared::WorkflowStateKey::new(state.workspace_id.as_deref(), &state.agent_id);
         let doc = orch
             .workflow_state_store
             .merge_state(&key, patch.clone())
