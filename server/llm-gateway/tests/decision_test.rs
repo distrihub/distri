@@ -9,7 +9,7 @@
 //! `https://decisions-dev.distri.dev/v1`, key in `DISTRI_DECISION_LIVE_KEY`);
 //! without it there is nothing to talk to and the test returns early.
 
-use distri_shared::decision::{
+use distri_types::decision::{
     systemone_url, DecisionAnswer, DecisionError, DecisionRequest, DecisionWire,
 };
 use llm_gateway::{DecisionEndpoint, DecisionProvider, HttpDecisionProvider};
@@ -186,7 +186,7 @@ async fn provider_errors_keep_status_and_body() {
     assert!(
         matches!(&err, DecisionError::Provider { status: 422, body } if body.contains("too many options"))
     );
-    assert_eq!(distri_shared::ApiError::from(err).status(), 422);
+    // The ApiError status mapping is tested where the conversion lives (distri-shared/src/decision.rs).
 }
 
 #[tokio::test]
@@ -202,7 +202,7 @@ async fn unreadable_body_is_a_decode_error() {
         .await
         .unwrap_err();
     assert!(matches!(err, DecisionError::Decode(_)));
-    assert_eq!(distri_shared::ApiError::from(err).status(), 502);
+    // The ApiError status mapping is tested where the conversion lives (distri-shared/src/decision.rs).
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 // Re-export shared types from distri-types
-pub use distri_shared::{
+pub use distri_types::{
     Model, ModelCapability, ModelPricing, ModelProviderDefinition, ProviderKeyDefinition,
     ProviderType, TtsVoiceInfo,
 };

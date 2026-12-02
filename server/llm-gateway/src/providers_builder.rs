@@ -2,8 +2,8 @@
 //! All model data (completion, TTS, STT) is in the JSON — no hardcoded pricing or merging.
 
 #[allow(unused_imports)]
-use distri_shared::ModelProviderExt as _;
-use distri_shared::{ModelProvider, ModelProviderDefinition, ProviderKeyDefinition};
+use distri_types::ModelProviderExt as _;
+use distri_types::{ModelProvider, ModelProviderDefinition, ProviderKeyDefinition};
 
 /// Builds the full list of provider definitions from default_models.json.
 pub fn build_provider_definitions() -> Vec<ModelProviderDefinition> {

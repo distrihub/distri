@@ -21,3 +21,4 @@ anyhow = { workspace = true }
 indexmap = { version = "2", features = ["serde"] }
 distri-a2a = { path = "../distri-a2a", version = "0.5.0" }
 base64 = "0.22.1"
+tracing = "0.1"

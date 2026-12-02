@@ -1,7 +1,7 @@
 //! Image-generation request/response types — the shared shape the gateway
 //! uses to dispatch to OpenAI's `/v1/images/generations` and to fal.ai.
 
-use distri_shared::ProviderType;
+use distri_types::ProviderType;
 use serde::{Deserialize, Serialize};
 
 /// Encoding the caller wants back. `Url` returns a hosted link, `B64Json`

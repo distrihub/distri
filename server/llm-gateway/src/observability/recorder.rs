@@ -3,7 +3,7 @@
 //! All public functions accept **typed** Distri/OTel types; serialization is
 //! handled internally so callers never build raw JSON strings.
 
-use distri_shared::{Message, MessageRole, Part, ToolCall, ToolDefinition};
+use distri_types::{Message, MessageRole, Part, ToolCall, ToolDefinition};
 
 /// Cap on a single recorded span value. Generous so that image/file parts
 /// (which embed base64 bytes inline) survive without truncate-corrupting the
@@ -234,7 +234,7 @@ impl Drop for SpanEndGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use distri_shared::{MessageRole, Part, ToolCall};
+    use distri_types::{MessageRole, Part, ToolCall};
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn input_with_tool_result_part_serializes_correctly() {
-        use distri_shared::ToolResponse;
+        use distri_types::ToolResponse;
         let messages = vec![Message {
             role: MessageRole::Tool,
             parts: vec![Part::ToolResult(ToolResponse {
