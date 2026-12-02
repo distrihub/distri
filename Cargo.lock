@@ -2128,10 +2128,12 @@ name = "distri-types"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "base64 0.22.1",
  "chrono",
  "distri-a2a",
  "indexmap 2.13.0",
+ "rand 0.10.0",
  "regex",
  "schemars",
  "serde",
@@ -2140,6 +2142,7 @@ dependencies = [
  "thiserror 1.0.69",
  "toml 0.8.23",
  "tracing",
+ "url",
  "utoipa",
  "uuid",
 ]

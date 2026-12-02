@@ -33,7 +33,7 @@ pub use orchestrator::*;
 
 mod hooks;
 
-pub mod auth;
+pub use distri_types::auth;
 pub use distri_types::channels;
 pub use distri_types::coding_tools;
 pub mod context;
@@ -111,7 +111,7 @@ pub use client_config::DistriConfig;
 
 pub mod api;
 pub mod channel_commands;
-pub mod connections;
+pub use distri_types::connections;
 pub use distri_types::dynamic_tool;
 pub use distri_types::http_request;
 pub use distri_types::mock_tool;

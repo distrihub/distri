@@ -28,3 +28,11 @@ pub mod models;
 pub use models::*;
 pub mod agent;
 pub use agent::*;
+pub mod a2a {
+    pub use distri_a2a::*;
+}
+pub mod auth;
+pub use auth::*;
+pub mod mcp;
+pub use mcp::*;
+pub mod connections;
