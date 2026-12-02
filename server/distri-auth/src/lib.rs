@@ -8,7 +8,7 @@ pub mod providers;
 pub mod token;
 
 // Re-export commonly used types and traits from distri-types
-pub use distri_shared::auth::{
+pub use distri_types::auth::{
     AuthProvider, AuthSecret, AuthSession, AuthType, OAuth2FlowType, OAuth2State, OAuthHandler,
     ProviderRegistry as BaseProviderRegistry,
 };

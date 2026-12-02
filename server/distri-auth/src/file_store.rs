@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-use distri_shared::auth::{AuthError, AuthSecret, AuthSession, OAuth2State, ToolAuthStore};
+use distri_types::auth::{AuthError, AuthSecret, AuthSession, OAuth2State, ToolAuthStore};
 
 /// File-based persistent implementation of AuthStore
 /// Stores authentication sessions in JSON files in the user's home directory

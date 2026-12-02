@@ -1771,22 +1771,18 @@ dependencies = [
 name = "distri-auth"
 version = "0.5.0"
 dependencies = [
- "actix-cors",
- "actix-web",
  "anyhow",
  "async-trait",
  "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
- "distri-shared",
+ "distri-types",
  "hmac",
  "oauth2",
- "open",
  "rand 0.10.0",
  "reqwest 0.13.2",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2 0.11.0",
  "subtle",
  "tempfile",

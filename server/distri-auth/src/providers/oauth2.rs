@@ -18,8 +18,8 @@ use oauth2::{
     PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, Scope, TokenResponse, TokenUrl,
 };
 
-use distri_shared::auth::{AuthError, AuthProvider, AuthSession, AuthType};
-use distri_shared::connections::{OAuthProviderConfig, TokenAuthMethod};
+use distri_types::auth::{AuthError, AuthProvider, AuthSession, AuthType};
+use distri_types::connections::{OAuthProviderConfig, TokenAuthMethod};
 
 /// Aliases for the fully-configured `BasicClient` after we set auth/token
 /// URLs and redirect URI. Required because `oauth2::Client`'s endpoint
@@ -556,7 +556,7 @@ mod custom_flow_tests {
 
     fn auth_type() -> AuthType {
         AuthType::OAuth2 {
-            flow_type: distri_shared::auth::OAuth2FlowType::AuthorizationCode,
+            flow_type: distri_types::auth::OAuth2FlowType::AuthorizationCode,
             authorization_url: "https://www.tiktok.com/v2/auth/authorize/".into(),
             token_url: "https://open.tiktokapis.com/v2/oauth/token/".into(),
             refresh_url: None,
