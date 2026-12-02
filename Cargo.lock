@@ -2127,7 +2127,11 @@ dependencies = [
 name = "distri-types"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
+ "base64 0.22.1",
  "chrono",
+ "distri-a2a",
+ "indexmap 2.13.0",
  "regex",
  "schemars",
  "serde",

@@ -20,7 +20,7 @@ pub enum AgentError {
     #[error("LLM error: {0}")]
     LLMError(String),
     #[error("{0}")]
-    OpenAIError(#[from] async_openai::error::OpenAIError),
+    OpenAIError(String),
     #[error("Invalid configuration: {0}")]
     InvalidConfiguration(String),
     #[error("Session error: {0}")]

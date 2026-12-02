@@ -39,7 +39,7 @@ pub use distri_types::coding_tools;
 pub mod context;
 mod core;
 pub mod durable;
-mod errors;
+use distri_types::errors;
 pub mod events;
 pub mod invocation;
 pub mod runs;

@@ -680,7 +680,7 @@ impl LLMExecutor {
                                 context
                                     .emit(AgentEventType::TextMessageStart {
                                         message_id: message_id.clone(),
-                                        role: Role::Assistant.into(),
+                                        role: distri_shared::message_role_from_openai(Role::Assistant),
                                         step_id: message_id.clone(),
                                     })
                                     .await;
@@ -936,7 +936,7 @@ impl LLMExecutor {
             .map(|t| {
                 let mut definition = t.get_tool_definition();
                 definition.parameters = Self::normalize_tool_parameters(definition.parameters);
-                definition.into()
+                distri_shared::tool_definition_to_openai(definition)
             })
             .collect()
     }
