@@ -9,7 +9,6 @@ use async_mcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use utoipa::ToSchema;
 
 use crate::auth::AuthType;
 

@@ -1,14 +1,12 @@
 #[allow(unused_imports)]
 pub use distri_types::core::*;
 use anyhow::Context;
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{self, Value, json};
+use serde_json::{self, json};
 use std::default::Default;
-use std::{collections::HashMap, time::SystemTime};
+use std::collections::HashMap;
 use utoipa::ToSchema;
 
-use crate::filesystem::FileMetadata;
 
 use crate::events::AgentEventType;
 

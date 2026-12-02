@@ -2,11 +2,6 @@
 pub use distri_types::filesystem::*;
 use anyhow::Result;
 use async_trait::async_trait;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 /// Legacy filesystem operations interface for tool compatibility
 #[async_trait]

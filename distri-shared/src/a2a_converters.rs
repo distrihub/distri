@@ -1,14 +1,10 @@
 #[allow(unused_imports)]
 pub use distri_types::a2a_converters::*;
-use distri_a2a::{Message, Part, PartContent, Role, StreamResponse, Task, TaskState, TaskStatus};
+use distri_a2a::StreamResponse;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as BASE64;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::a2a_extensions::PART_TYPE_KEY;
-use crate::{AgentError, core::FileType};
+use crate::AgentError;
 
 impl TryFrom<distri_a2a::TaskStatusUpdateEvent> for crate::TaskEvent {
     type Error = AgentError;

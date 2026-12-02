@@ -1,11 +1,9 @@
-use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use utoipa::ToSchema;
 
-use crate::auth::AuthType;
 
 /// Client-side transport configuration for connecting to an MCP server.
 ///

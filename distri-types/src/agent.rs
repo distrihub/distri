@@ -1,4 +1,3 @@
-use crate::AgentError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::default::Default;

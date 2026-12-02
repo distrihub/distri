@@ -1,4 +1,4 @@
-use distri_a2a::{Message, Part, PartContent, Role, StreamResponse, Task, TaskState, TaskStatus};
+use distri_a2a::{Message, Part, PartContent, Role, Task, TaskState, TaskStatus};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
