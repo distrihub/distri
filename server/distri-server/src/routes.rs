@@ -1766,6 +1766,9 @@ pub struct ListTasksQuery {
     pub roots_only: bool,
     /// Only tasks of this kind (the agent file's `[task] kind`).
     pub kind: Option<String>,
+    /// Only tasks this starter started (a row's `started_by.id`). distri-cloud also takes
+    /// `me`: the caller's own.
+    pub started_by: Option<String>,
     /// Only tasks carrying every one of these labels: `tag` repeated
     /// (`tag=unit:3&tag=class:1A`), each may also be comma-separated. Read
     /// from the raw query (see [`query_tags`]).
@@ -1873,6 +1876,7 @@ pub fn task_list_filter(
         task_ids: None,
         statuses,
         kind: query.kind.clone(),
+        started_by: query.started_by.clone().filter(|s| !s.is_empty()),
         agent_id,
         tags,
         to: query.to.clone(),

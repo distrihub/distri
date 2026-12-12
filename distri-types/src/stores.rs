@@ -128,6 +128,8 @@ pub struct TaskListFilter {
     pub statuses: Option<Vec<crate::TaskStatus>>,
     pub kind: Option<String>,
     pub agent_id: Option<String>,
+    /// Only tasks this starter started (`Task::started_by`, as stored).
+    pub started_by: Option<String>,
     /// Each one `key:value`; a task must carry all of them.
     pub tags: Vec<String>,
     /// The record API's `metadata.to`.
@@ -169,6 +171,9 @@ impl TaskListFilter {
             return false;
         }
         if self.agent_id.is_some() && self.agent_id != task.agent_id {
+            return false;
+        }
+        if self.started_by.is_some() && self.started_by != task.started_by {
             return false;
         }
         if !self.tags.iter().all(|t| task.tags.contains(t)) {

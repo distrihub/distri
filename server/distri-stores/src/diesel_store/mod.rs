@@ -2198,6 +2198,9 @@ where
         if let Some(kind) = filter.kind.as_deref() {
             query = query.filter(tasks::kind.eq(kind.to_string()));
         }
+        if let Some(started_by) = filter.started_by.as_deref() {
+            query = query.filter(tasks::started_by.eq(started_by.to_string()));
+        }
         if let Some(agent_id) = filter.agent_id.as_deref() {
             query = query.filter(tasks::agent_id.eq(agent_id.to_string()));
         }

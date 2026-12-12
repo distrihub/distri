@@ -117,7 +117,10 @@ mod tests {
         let r1 = tasks
             .create_task(
                 CreateTaskInput::local(&th)
-                    .with_fields(fields("report", &["class:1A"]))
+                    .with_fields(TaskFields {
+                        started_by: Some("user:api:t2".into()),
+                        ..fields("report", &["class:1A"])
+                    })
                     .with_invocation(json!({"metadata": {"to": "hub"}})),
             )
             .await
@@ -152,6 +155,11 @@ mod tests {
 
         let agent = list(&store, TaskListFilter { agent_id: Some("report_agent".into()), ..Default::default() }).await;
         assert_eq!(agent, sorted(&[&r1]));
+
+        let mine = list(&store, TaskListFilter { started_by: Some("user:api:t1".into()), ..Default::default() }).await;
+        assert_eq!(mine, sorted(&[&l1, &l2]));
+        let theirs = list(&store, TaskListFilter { started_by: Some("user:api:t2".into()), ..Default::default() }).await;
+        assert_eq!(theirs, sorted(&[&r1]));
 
         let to = list(&store, TaskListFilter { to: Some("hub".into()), ..Default::default() }).await;
         assert_eq!(to, sorted(&[&r1]));
