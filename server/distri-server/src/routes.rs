@@ -1919,6 +1919,7 @@ async fn list_tasks(
                 let activity = store.task_activity(&t.id).await.unwrap_or(None);
                 let mut row = task_with_activity(t, activity);
                 row.activity.apply_invocation(invocation);
+                row.settle();
                 enriched.push(row);
             }
             HttpResponse::Ok().json(enriched)
@@ -1955,6 +1956,7 @@ async fn get_task_handler(
             {
                 row.activity.apply_invocation(&invocation);
             }
+            row.settle();
             HttpResponse::Ok().json(row)
         }
         Ok(None) => {

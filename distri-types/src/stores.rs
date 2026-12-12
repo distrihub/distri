@@ -600,6 +600,23 @@ pub struct TaskWithActivity {
     pub activity: TaskActivity,
 }
 
+impl TaskWithActivity {
+    /// One `agent_id` and one `title` on the wire: the task's own columns
+    /// win, the invocation's fill in (both flatten to the same keys).
+    pub fn settle(&mut self) {
+        if self.task.agent_id.is_none() {
+            self.task.agent_id = self.activity.agent_id.take();
+        } else {
+            self.activity.agent_id = None;
+        }
+        if self.task.title.is_none() {
+            self.task.title = self.activity.title.take();
+        } else {
+            self.activity.title = None;
+        }
+    }
+}
+
 /// See [`TaskStore::task_activity`].
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TaskActivity {
@@ -612,11 +629,11 @@ pub struct TaskActivity {
     /// The agent that ran this task: the registered name for a named target,
     /// `_adhoc_base` for an ad-hoc worker. Read from the task's stored
     /// invocation, so `None` for root tasks (no invocation) and old rows.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     /// The caller's label for a helper (`invoke_agent`'s `title`), also from
     /// the stored invocation. `None` when the caller gave none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Caller-supplied metadata of a task written through the record API
     /// (`POST /v1/threads/{thread_id}/tasks`), from the stored invocation.
