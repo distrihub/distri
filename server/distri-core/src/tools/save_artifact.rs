@@ -162,7 +162,7 @@ pub(crate) async fn store_artifact(
         let fs = orchestrator.session_filesystem();
         let wrapper = match &fs {
             Ok(fs) => fs.create_artifact_wrapper(base_path.clone()).await,
-            Err(e) => Err(anyhow::anyhow!("{e}")),
+            Err(e) => Err(anyhow::anyhow!("{e:#}")),
         };
         match wrapper {
             Ok(wrapper) => {
@@ -217,8 +217,14 @@ pub(crate) async fn store_artifact(
 /// Where a saved file's raw bytes live in the session filesystem: `{task namespace}/files/{name}`
 /// (`threads/{thread hash}/tasks/{task hash}/files/{name}`), beside the base64 artifact under
 /// `content/`. A host lists `files/` for a task's files and signs links to them.
+/// A `/` or `\\` in `filename` becomes `_`, so every saved file sits directly in `files/` and
+/// shows in its listing.
 pub fn task_file_path(task_namespace: &str, filename: &str) -> String {
-    format!("{}/{TASK_FILES_DIR}/{}", task_namespace.trim_end_matches('/'), filename)
+    format!(
+        "{}/{TASK_FILES_DIR}/{}",
+        task_namespace.trim_end_matches('/'),
+        filename.replace(['/', '\\'], "_")
+    )
 }
 
 /// The folder of a task namespace that holds its saved files' raw bytes.
@@ -304,5 +310,14 @@ mod tests {
         assert_eq!(listing.entries.len(), 1);
         let b64 = std::fs::read_to_string(dir.path().join(format!("{ns}/content/plot.png"))).unwrap();
         assert_eq!(general_purpose::STANDARD.decode(b64).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_saved_file_always_sits_directly_in_files() {
+        assert_eq!(task_file_path("threads/a/tasks/b", "x.png"), "threads/a/tasks/b/files/x.png");
+        assert_eq!(
+            task_file_path("threads/a/tasks/b/", "sub/dir\\x.png"),
+            "threads/a/tasks/b/files/sub_dir_x.png"
+        );
     }
 }
