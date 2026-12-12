@@ -159,15 +159,24 @@ pub(crate) async fn store_artifact(
             &context.thread_id,
             &context.task_id,
         );
-        let wrapper = match orchestrator.session_filesystem() {
-            Ok(fs) => fs.create_artifact_wrapper(base_path).await,
-            Err(e) => Err(e),
+        let fs = orchestrator.session_filesystem();
+        let wrapper = match &fs {
+            Ok(fs) => fs.create_artifact_wrapper(base_path.clone()).await,
+            Err(e) => Err(anyhow::anyhow!("{e}")),
         };
         match wrapper {
             Ok(wrapper) => {
                 let ap = format!("{}/content/{}", wrapper.prefix_path(), filename);
                 if let Err(e) = wrapper.save_artifact(&filename, &base64_str).await {
                     tracing::warn!("Failed to save artifact: {}", e);
+                }
+                // The file itself, byte for byte, beside the base64 copy the artifact routes
+                // read: what a task's file list shows and a signed download link serves.
+                if let Ok(fs) = &fs {
+                    let raw = task_file_path(&base_path, &filename);
+                    if let Err(e) = fs.write_binary(&raw, &bytes).await {
+                        tracing::warn!("Failed to save the task file {raw}: {e}");
+                    }
                 }
                 Some(ap)
             }
@@ -205,8 +214,18 @@ pub(crate) async fn store_artifact(
     Ok(vec![Part::Artifact(metadata)])
 }
 
+/// Where a saved file's raw bytes live in the session filesystem: `{task namespace}/files/{name}`
+/// (`threads/{thread hash}/tasks/{task hash}/files/{name}`), beside the base64 artifact under
+/// `content/`. A host lists `files/` for a task's files and signs links to them.
+pub fn task_file_path(task_namespace: &str, filename: &str) -> String {
+    format!("{}/{TASK_FILES_DIR}/{}", task_namespace.trim_end_matches('/'), filename)
+}
+
+/// The folder of a task namespace that holds its saved files' raw bytes.
+pub const TASK_FILES_DIR: &str = "files";
+
 /// Infer MIME type from filename extension.
-fn mime_from_filename(filename: &str) -> &'static str {
+pub fn mime_from_filename(filename: &str) -> &'static str {
     match std::path::Path::new(filename)
         .extension()
         .and_then(|e| e.to_str())
@@ -227,5 +246,63 @@ fn mime_from_filename(filename: &str) -> &'static str {
         Some("mp4") => "video/mp4",
         Some("webm") => "video/webm",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use distri_types::filesystem::FileSystemOps;
+
+    /// A saved file lands byte for byte under the task's `files/` folder (what a host lists and
+    /// signs links to), and its base64 copy under `content/` stays as the artifact routes read it.
+    #[tokio::test]
+    async fn saves_the_raw_bytes_beside_the_base64_artifact() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = Arc::new(
+            distri_filesystem::create_file_system(distri_filesystem::FileSystemConfig {
+                object_store: distri_types::configuration::ObjectStorageConfig::FileSystem {
+                    base_path: dir.path().to_string_lossy().to_string(),
+                },
+                root_prefix: None,
+            })
+            .await
+            .unwrap(),
+        );
+        let orchestrator = Arc::new(
+            crate::AgentOrchestratorBuilder::default()
+                .with_store_config(crate::tests::helpers::test_store_config())
+                .with_session_filesystem(fs.clone())
+                .build()
+                .await
+                .unwrap(),
+        );
+        let context = ExecutorContext {
+            orchestrator: Some(orchestrator),
+            thread_id: "thread-1".to_string(),
+            task_id: "task-1".to_string(),
+            ..Default::default()
+        };
+        let bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0, 1, 2, 255];
+        let req = ArtifactRequest {
+            path: None,
+            content: None,
+            filename: "plot.png".to_string(),
+            caption: None,
+        };
+        let parts = store_artifact(&context, req, bytes.clone()).await.unwrap();
+        let Part::Artifact(meta) = &parts[0] else {
+            panic!("an artifact part")
+        };
+        assert_eq!(meta.size, 8);
+        assert_eq!(meta.content_type.as_deref(), Some("image/png"));
+
+        let ns = distri_filesystem::ArtifactWrapper::task_namespace("thread-1", "task-1");
+        let raw = std::fs::read(dir.path().join(task_file_path(&ns, "plot.png"))).unwrap();
+        assert_eq!(raw, bytes, "the raw file is stored byte for byte");
+        let listing = fs.list(&format!("{ns}/{TASK_FILES_DIR}")).await.unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        let b64 = std::fs::read_to_string(dir.path().join(format!("{ns}/content/plot.png"))).unwrap();
+        assert_eq!(general_purpose::STANDARD.decode(b64).unwrap(), bytes);
     }
 }
