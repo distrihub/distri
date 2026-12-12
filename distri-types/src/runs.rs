@@ -583,6 +583,7 @@ mod tests {
                 status,
                 created_at: updated - 10,
                 updated_at: updated,
+                ..Default::default()
             },
             agent_id: Some(format!("agent-{id}")),
         }
@@ -702,6 +703,7 @@ mod tests {
                     },
                     created_at: n.created_at,
                     updated_at: n.updated_at,
+                    ..Default::default()
                 },
                 agent_id: n.agent_id.clone(),
             })
