@@ -684,7 +684,9 @@ pub struct Task {
     /// Short number, rising per workspace (per store in the standalone server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<i64>,
-    /// What the task made elsewhere: each tool result's top-level `outputs`.
+    /// What the task made elsewhere: each tool result's top-level `outputs`. A cache of
+    /// those tool results (merged by kind+id as they come), stored so a list need not
+    /// rebuild it from the thread's events.
     #[serde(default)]
     pub outputs: Vec<TaskOutput>,
 }
