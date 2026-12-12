@@ -156,6 +156,13 @@ mod tests {
         let agent = list(&store, TaskListFilter { agent_id: Some("report_agent".into()), ..Default::default() }).await;
         assert_eq!(agent, sorted(&[&r1]));
 
+        // The carrier aside, a plain run (no kind, no starter) is left out by started_only.
+        let plain = tasks.create_task(CreateTaskInput::local(&th)).await.unwrap();
+        let started = list(&store, TaskListFilter { started_only: true, ..Default::default() }).await;
+        assert_eq!(started, sorted(&[&l1, &l2, &r1]));
+        let all = list(&store, TaskListFilter::default()).await;
+        assert!(all.contains(&plain.id));
+
         let mine = list(&store, TaskListFilter { started_by: Some("user:api:t1".into()), ..Default::default() }).await;
         assert_eq!(mine, sorted(&[&l1, &l2]));
         let theirs = list(&store, TaskListFilter { started_by: Some("user:api:t2".into()), ..Default::default() }).await;
@@ -176,13 +183,13 @@ mod tests {
 
         // Newest first, cut in SQL.
         let first = tasks
-            .list_tasks_filtered(&TaskListFilter { limit: 1, ..Default::default() })
+            .list_tasks_filtered(&TaskListFilter { limit: 1, started_only: true, ..Default::default() })
             .await
             .unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].0.id, r1.id);
         let rest = tasks
-            .list_tasks_filtered(&TaskListFilter { limit: 10, offset: 1, ..Default::default() })
+            .list_tasks_filtered(&TaskListFilter { limit: 10, offset: 1, started_only: true, ..Default::default() })
             .await
             .unwrap();
         assert_eq!(rest.len(), 2);

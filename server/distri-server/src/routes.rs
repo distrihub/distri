@@ -1764,6 +1764,9 @@ pub struct ListTasksQuery {
     /// Only tasks with no parent.
     #[serde(default)]
     pub roots_only: bool,
+    /// Only tasks started as tasks (a kind or a starter): no chat or agent runs.
+    #[serde(default)]
+    pub started_only: bool,
     /// Only tasks of this kind (the agent file's `[task] kind`).
     pub kind: Option<String>,
     /// Only tasks this starter started (a row's `started_by.id`). distri-cloud also takes
@@ -1881,6 +1884,7 @@ pub fn task_list_filter(
         tags,
         to: query.to.clone(),
         roots_only: query.roots_only,
+        started_only: query.started_only,
         limit: query.limit.unwrap_or(50).min(200),
         offset: query.offset.unwrap_or(0),
     })

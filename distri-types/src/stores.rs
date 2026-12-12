@@ -136,6 +136,8 @@ pub struct TaskListFilter {
     pub to: Option<String>,
     /// Only tasks with no parent.
     pub roots_only: bool,
+    /// Only tasks started as tasks (a kind or a starter), not chat or agent runs.
+    pub started_only: bool,
     pub limit: u32,
     pub offset: u32,
 }
@@ -155,6 +157,9 @@ impl TaskListFilter {
             return false;
         }
         if self.roots_only && task.parent_task_id.is_some() {
+            return false;
+        }
+        if self.started_only && task.kind.is_none() && task.started_by.is_none() {
             return false;
         }
         if self.task_ids.as_ref().is_some_and(|ids| !ids.contains(&task.id)) {

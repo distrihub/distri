@@ -2191,6 +2191,9 @@ where
         if filter.roots_only {
             query = query.filter(tasks::parent_task_id.is_null());
         }
+        if filter.started_only {
+            query = query.filter(tasks::kind.is_not_null().or(tasks::started_by.is_not_null()));
+        }
         if let Some(statuses) = filter.statuses.as_ref() {
             let names: Vec<&str> = statuses.iter().map(task_status_to_str).collect();
             query = query.filter(tasks::status.eq_any(names));
