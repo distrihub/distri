@@ -563,7 +563,43 @@ pub async fn execute_tool_calls_with_timeout(
         let mut pending = Vec::new();
         let mut replay_safe = Vec::new();
         for (tool, tool_call) in &tool_tuples {
-            if tool.is_external() {
+            if let Some(kind) = tool.waits_on_person() {
+                // A question the server asks (`ask_user`, `approval`): a
+                // pending call with no deadline (a person may answer late).
+                // A bad input is answered with an error below, not parked.
+                if crate::tools::ask::validate_input(&tool_call.tool_name, &tool_call.input)
+                    .is_err()
+                {
+                    continue;
+                }
+                let input =
+                    crate::tools::ask::normalized_input(&tool_call.tool_name, &tool_call.input);
+                let created = d
+                    .runtime
+                    .pending_calls
+                    .create(distri_types::NewPendingCall {
+                        id: tool_call.tool_call_id.clone(),
+                        workspace_id: context.workspace_id.clone(),
+                        task_id: context.task_id.clone(),
+                        thread_id: context.thread_id.clone(),
+                        kind,
+                        tool_name: Some(tool_call.tool_name.clone()),
+                        request: serde_json::json!({
+                            "tool_call_id": tool_call.tool_call_id,
+                            "tool_name": tool_call.tool_name,
+                            "input": input,
+                        }),
+                        deadline: None,
+                    })
+                    .await;
+                if let Err(e) = created {
+                    return Err(AgentError::ToolExecution(format!(
+                        "failed to record pending call {}: {e}",
+                        tool_call.tool_call_id
+                    )));
+                }
+                pending.push(tool_call.tool_call_id.clone());
+            } else if tool.is_external() {
                 let created = d
                     .runtime
                     .pending_calls
@@ -728,6 +764,33 @@ pub async fn execute_tool_calls_with_timeout(
                     tool_call.tool_name.clone(),
                     parts,
                 ));
+            }
+
+            if tool.waits_on_person().is_some() && durable.is_some() {
+                if let Err(e) =
+                    crate::tools::ask::validate_input(&tool_call.tool_name, &tool_call.input)
+                {
+                    return ToolResultWithSkip::ToolResult(
+                        crate::types::ToolResponse::from_parts(
+                            tool_call.tool_call_id.clone(),
+                            tool_call.tool_name.clone(),
+                            vec![Part::Text(e)],
+                        ),
+                    );
+                }
+                // Parked on the person's answer, like an external call.
+                context
+                    .emit(AgentEventType::ToolExecutionStart {
+                        step_id: step_id.clone(),
+                        tool_call_id: tool_call.tool_call_id.clone(),
+                        tool_call_name: tool_call.tool_name.clone(),
+                        input: tool_call.input.clone(),
+                    })
+                    .await;
+                return ToolResultWithSkip::Skip {
+                    tool_call_id: tool_call.tool_call_id.clone(),
+                    reason: "pending".to_string(),
+                };
             }
 
             if tool.is_external() && durable.is_some() {

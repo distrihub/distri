@@ -18,6 +18,7 @@ pub mod context;
 mod state;
 pub use context::to_tool_context;
 pub(crate) mod builtin;
+pub mod ask;
 pub mod dynamic_factory;
 pub mod inject_env;
 pub mod invoke_agent;
@@ -212,6 +213,10 @@ impl Tool for DynExecutorTool {
         self.inner.is_external()
     }
 
+    fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
+        self.inner.waits_on_person()
+    }
+
     fn get_auth_metadata(&self) -> Option<Box<dyn distri_types::auth::AuthMetadata>> {
         self.inner.get_auth_metadata()
     }
@@ -320,8 +325,15 @@ pub async fn resolve_tools_config_with_pool(
 
     let use_all_builtins = config.builtin.iter().any(|name| name == "*");
     if use_all_builtins {
-        // Wildcard: include all builtin tools
-        all_tools.extend(builtin_tools.iter().cloned());
+        // Wildcard: include all builtin tools, except the ones that make the
+        // run wait on a person (`ask_user`, `approval`): those are opt-in by
+        // name, so an agent asks only when its author meant it to.
+        all_tools.extend(
+            builtin_tools
+                .iter()
+                .filter(|t| t.waits_on_person().is_none())
+                .cloned(),
+        );
     } else {
         let mut require_tool_names = vec!["final"];
         for builtin_name in &config.builtin {

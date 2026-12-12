@@ -116,6 +116,10 @@ pub fn distri(cfg: &mut web::ServiceConfig) {
         web::resource(Route::PendingCallClaim.path())
             .route(web::post().to(claim_pending_call_handler)),
     )
+    .service(
+        web::resource(Route::PendingCallAnswer.path())
+            .route(web::post().to(answer_pending_call_handler)),
+    )
     .service(web::resource(Route::Tools.path()).route(web::get().to(list_tools)))
     // Webhook endpoint for triggering agents
     // Thread endpoints
@@ -2496,6 +2500,40 @@ async fn claim_pending_call_handler(
         Ok(ClientClaimOutcome::NotFound) => HttpResponse::NotFound()
             .json(json!({ "error": format!("pending call '{id}' not found") })),
         Err(e) => HttpResponse::InternalServerError().json(json!({ "error": e.to_string() })),
+    }
+}
+
+/// `POST /pending-calls/{id}/answer {text? | choice? | approved?}` — a
+/// person answers a question (`ask_user`) or an approval. 200
+/// `{status:"completed"|"duplicate"}`; 400 an answer that does not fit (or a
+/// call that is not a question); 404 unknown or not the caller's; 409 already
+/// answered differently, or closed.
+async fn answer_pending_call_handler(
+    path: web::Path<String>,
+    request: web::Json<distri_core::durable::PendingAnswer>,
+    executor: web::Data<Arc<AgentOrchestrator>>,
+) -> HttpResponse {
+    let id = path.into_inner();
+    let orchestrator: Arc<AgentOrchestrator> = executor.get_ref().clone();
+    match orchestrator
+        .answer_pending_call(&id, &request.into_inner())
+        .await
+    {
+        Ok(distri_core::durable::CompleteToolOutcome::Completed) => {
+            HttpResponse::Ok().json(json!({ "id": id, "status": "completed" }))
+        }
+        Ok(distri_core::durable::CompleteToolOutcome::Duplicate) => {
+            HttpResponse::Ok().json(json!({ "id": id, "status": "duplicate" }))
+        }
+        Err(e) => {
+            let code = actix_web::http::StatusCode::from_u16(e.http_status())
+                .unwrap_or(actix_web::http::StatusCode::BAD_REQUEST);
+            HttpResponse::build(code).json(json!({
+                "id": id,
+                "status": e.status(),
+                "error": e.to_string()
+            }))
+        }
     }
 }
 

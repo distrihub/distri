@@ -164,6 +164,9 @@ pub trait RunQueue: Send + Sync {
 pub enum PendingCallKind {
     ClientTool,
     Approval,
+    /// A question the server asks a person (`ask_user`): `request.input` is
+    /// `{question, choices?, allow_text}`; the answer `{text}` or `{choice}`.
+    Question,
     Process,
     SubAgent,
     /// A paused workflow step (`request`: `{step_id, reason, error?, attempt}`; `result`: the
@@ -176,6 +179,7 @@ impl PendingCallKind {
         match self {
             PendingCallKind::ClientTool => "client_tool",
             PendingCallKind::Approval => "approval",
+            PendingCallKind::Question => "question",
             PendingCallKind::Process => "process",
             PendingCallKind::SubAgent => "sub_agent",
             PendingCallKind::WorkflowStep => "workflow_step",
@@ -184,6 +188,7 @@ impl PendingCallKind {
     pub fn parse(s: &str) -> Self {
         match s {
             "approval" => PendingCallKind::Approval,
+            "question" => PendingCallKind::Question,
             "process" => PendingCallKind::Process,
             "sub_agent" => PendingCallKind::SubAgent,
             "workflow_step" => PendingCallKind::WorkflowStep,
