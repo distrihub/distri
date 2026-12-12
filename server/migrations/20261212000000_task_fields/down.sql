@@ -1,0 +1,10 @@
+DROP INDEX IF EXISTS idx_tasks_updated_at;
+DROP INDEX IF EXISTS idx_tasks_agent_id;
+DROP INDEX IF EXISTS idx_tasks_kind;
+ALTER TABLE tasks DROP COLUMN n;
+ALTER TABLE tasks DROP COLUMN via;
+ALTER TABLE tasks DROP COLUMN started_by;
+ALTER TABLE tasks DROP COLUMN tags;
+ALTER TABLE tasks DROP COLUMN agent_id;
+ALTER TABLE tasks DROP COLUMN kind;
+ALTER TABLE tasks DROP COLUMN title;

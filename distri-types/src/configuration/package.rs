@@ -97,6 +97,9 @@ pub struct WorkflowAgentDefinition {
     /// The workflow's memory (`[memory]`): what its `memory` steps write to by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<crate::memory::MemoryConfig>,
+    /// How the workflow is started as a task (`[task]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::TaskSpec>,
 }
 
 fn default_version() -> String {
@@ -130,6 +133,14 @@ impl AgentConfig {
                 .clone()
                 .or_else(crate::agent::default_agent_version),
             AgentConfig::WorkflowAgent(def) => Some(def.version.clone()),
+        }
+    }
+
+    /// The agent's `[task]` block, if it may be started as a task.
+    pub fn task_spec(&self) -> Option<&crate::TaskSpec> {
+        match self {
+            AgentConfig::StandardAgent(def) => def.task.as_ref(),
+            AgentConfig::WorkflowAgent(def) => def.task.as_ref(),
         }
     }
 

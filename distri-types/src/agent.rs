@@ -497,6 +497,11 @@ pub struct StandardDefinition {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 
+    /// How the agent is started as a task (`[task]`): kind, title and tag
+    /// templates, who may start it, step words, a per-user running limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<crate::TaskSpec>,
+
     /// The version of the agent. Runtime falls back to `default_agent_version()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,

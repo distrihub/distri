@@ -662,6 +662,46 @@ pub struct Task {
     pub status: TaskStatus,
     pub created_at: i64,
     pub updated_at: i64,
+    /// What the task is, in plain words ("Create lessons: unit 3, 1A").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The kind it was started as: the agent file's `[task] kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The agent that runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Labels, each `key:value` (or a bare word).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Who started it: the member's user id or the end user's key, set from
+    /// the token by the start route, never from a parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// How it was started (`api`, `batch`, `chat`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Short number, rising per workspace (per store in the standalone server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<i64>,
+}
+
+/// The descriptive fields a task is created with ([`Task::title`] …
+/// [`Task::via`]); the store assigns [`Task::n`].
+#[derive(Debug, Serialize, Deserialize, Clone, JsonSchema, Default, ToSchema, PartialEq)]
+pub struct TaskFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// Lifecycle state of a task. Snake-case in JSON to match the

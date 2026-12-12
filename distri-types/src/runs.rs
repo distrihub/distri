@@ -25,6 +25,9 @@ pub const MAX_RUN_PAGE: u32 = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunState {
+    /// Accepted, not yet running (`tasks.status = pending`), e.g. held back
+    /// by `[task] max_running_per_user`.
+    Queued,
     Working,
     /// Waiting on a person: an external tool, an approval or a question.
     NeedsInput,
@@ -36,7 +39,8 @@ pub enum RunState {
 impl From<&TaskStatus> for RunState {
     fn from(status: &TaskStatus) -> Self {
         match status {
-            TaskStatus::Pending | TaskStatus::Running => RunState::Working,
+            TaskStatus::Pending => RunState::Queued,
+            TaskStatus::Running => RunState::Working,
             TaskStatus::InputRequired => RunState::NeedsInput,
             TaskStatus::Completed => RunState::Done,
             TaskStatus::Failed => RunState::Failed,
@@ -46,6 +50,19 @@ impl From<&TaskStatus> for RunState {
 }
 
 impl RunState {
+    /// The wire name (`queued`, `working`, `needs_input`, …).
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "queued" => RunState::Queued,
+            "working" => RunState::Working,
+            "needs_input" => RunState::NeedsInput,
+            "done" => RunState::Done,
+            "failed" => RunState::Failed,
+            "canceled" | "cancelled" => RunState::Canceled,
+            _ => return None,
+        })
+    }
+
     pub fn is_terminal(self) -> bool {
         matches!(self, RunState::Done | RunState::Failed | RunState::Canceled)
     }
@@ -53,7 +70,8 @@ impl RunState {
     /// The `tasks.status` values that map to this state.
     pub fn task_statuses(self) -> &'static [&'static str] {
         match self {
-            RunState::Working => &["pending", "running"],
+            RunState::Queued => &["pending"],
+            RunState::Working => &["running"],
             RunState::NeedsInput => &["input_required"],
             RunState::Done => &["completed"],
             RunState::Failed => &["failed"],
@@ -572,7 +590,7 @@ mod tests {
 
     #[test]
     fn state_mapping_covers_every_status() {
-        assert_eq!(RunState::from(&TaskStatus::Pending), RunState::Working);
+        assert_eq!(RunState::from(&TaskStatus::Pending), RunState::Queued);
         assert_eq!(RunState::from(&TaskStatus::Running), RunState::Working);
         assert_eq!(
             RunState::from(&TaskStatus::InputRequired),
@@ -675,6 +693,7 @@ mod tests {
                     thread_id: n.thread_id.clone(),
                     parent_task_id: n.parent_task_id.clone(),
                     status: match n.state {
+                        RunState::Queued => TaskStatus::Pending,
                         RunState::Working => TaskStatus::Running,
                         RunState::NeedsInput => TaskStatus::InputRequired,
                         RunState::Done => TaskStatus::Completed,

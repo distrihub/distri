@@ -44,6 +44,8 @@ mod errors;
 pub mod events;
 pub mod invocation;
 pub mod runs;
+pub mod task_spec;
+pub use task_spec::TaskSpec;
 pub use durable::{
     CallResult, Claim, ClientClaimOutcome, CompleteOutcome, DEFAULT_PENDING_CALL_DEADLINE_SECS,
     DURABLE_RUNS_EXTENSION_URI, DurableRunState, NewPendingCall, ParkOutcome, PendingCall,

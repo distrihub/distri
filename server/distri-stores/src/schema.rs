@@ -54,6 +54,13 @@ diesel::table! {
         inner_task_id -> Nullable<Text>,
         ended_at -> Nullable<BigInt>,
         invocation -> Text,
+        title -> Nullable<Text>,
+        kind -> Nullable<Text>,
+        agent_id -> Nullable<Text>,
+        tags -> Text,
+        started_by -> Nullable<Text>,
+        via -> Nullable<Text>,
+        n -> Nullable<BigInt>,
     }
 }
 
