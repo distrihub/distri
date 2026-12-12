@@ -1492,6 +1492,19 @@ async fn s41_approval_parks_as_an_approval() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].kind, distri_types::PendingCallKind::Approval);
     assert_eq!(pending[0].request["input"]["summary"], "Publish 4 lessons");
+    // Any way of answering takes only a yes or a no (complete-tool, A2A text).
+    let vague = ToolResponse::from_parts(
+        "call_ok".into(),
+        "approval".into(),
+        vec![Part::Text("maybe later".into())],
+    );
+    let err = h
+        .orch
+        .clone()
+        .complete_tool_call("call_ok", vague)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CompleteToolError::Invalid(_)), "{err:?}");
     let answer = ToolResponse::from_parts(
         "call_ok".into(),
         "approval".into(),
