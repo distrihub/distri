@@ -6,7 +6,6 @@
 //! title = "Lessons: unit {{unit}}, {{class}}"
 //! tags = ["unit:{{unit}}", "class:{{class}}"]
 //! access = ["teacher"]
-//! max_running_per_user = 3
 //! [task.steps]
 //! zippy_push_lessons = "Saving the lessons as drafts"
 //! ```
@@ -41,8 +40,8 @@ pub struct TaskSpec {
     /// A tool's name and the plain words the task's step line shows while it runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub steps: BTreeMap<String, String>,
-    /// At most this many of one user's started tasks run at once (across every kind); a start
-    /// beyond it is accepted as queued and runs when one ends.
+    /// Accepted and ignored: the running cap is the server's (distri-cloud: the workspace's
+    /// `max_running_tasks_per_user`), not the agent file's. Kept so files that set it load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_running_per_user: Option<u32>,
 }
