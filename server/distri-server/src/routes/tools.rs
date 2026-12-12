@@ -81,6 +81,11 @@ async fn call_tool_handler(
         agent_id: format!("tool:{}", payload.tool_name),
         orchestrator: Some(executor.get_ref().clone()),
         stores: Some(executor.stores.clone()),
+        identity: req
+            .extensions()
+            .get::<distri_types::RunIdentity>()
+            .cloned()
+            .unwrap_or_default(),
         ..Default::default()
     };
 

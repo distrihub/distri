@@ -399,6 +399,7 @@ pub async fn run_inputs_from_context(
             parent_task_id: ctx.parent_task_id.clone(),
             depth: ctx.depth,
             child: ctx.child.clone(),
+            identity: ctx.identity.clone(),
             ..Default::default()
         },
         external_tools,
@@ -480,6 +481,7 @@ pub fn context_from_inputs(
         agent_version: inputs.agent_version.clone(),
         agent_version_no: inputs.agent_version_no,
         caller: p.caller.clone(),
+        identity: p.identity.clone(),
         trace_context: inputs.trace_context.clone(),
         ..Default::default()
     }

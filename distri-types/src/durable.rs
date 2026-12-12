@@ -435,6 +435,9 @@ pub struct RunPrincipal {
     pub depth: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<ChildRun>,
+    /// The end user the run acts for (see [`crate::RunIdentity`]).
+    #[serde(default, skip_serializing_if = "crate::durable::identity_is_owner")]
+    pub identity: crate::RunIdentity,
     /// Host-defined fields (anything the host's `ResumeHook` needs).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, String>,
@@ -557,3 +560,7 @@ pub struct SkillSnapshotState {
 }
 
 pub type DurableRunState = RunState;
+
+fn identity_is_owner(identity: &crate::RunIdentity) -> bool {
+    !identity.is_end_user()
+}

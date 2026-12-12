@@ -174,6 +174,8 @@ pub struct InProcessCoordinator {
     mailbox_txs: DashMap<String, InMemoryMailboxSender>,
     mailbox_rxs: DashMap<String, InMemoryMailbox>,
     names: DashMap<String, String>,
+    /// task_id → the workspace it was registered in.
+    task_workspaces: DashMap<String, String>,
     /// channel_id → active task_id. Populated by gateway so a user's
     /// `/stop` can find the in-flight task on their channel.
     channel_tasks: DashMap<String, String>,
@@ -195,6 +197,7 @@ impl InProcessCoordinator {
             mailbox_txs: DashMap::new(),
             mailbox_rxs: DashMap::new(),
             names: DashMap::new(),
+            task_workspaces: DashMap::new(),
             channel_tasks: DashMap::new(),
             subtask_callbacks: DashMap::new(),
             pending_subtask_callbacks: DashSet::new(),
@@ -212,6 +215,7 @@ impl AgentTaskCoordinator for InProcessCoordinator {
         &self,
         task_id: &str,
         thread_id: &str,
+        workspace_id: Option<&str>,
         agent_name: Option<&str>,
     ) -> anyhow::Result<Arc<dyn CancellationSignal>> {
         // Delegate to TaskStore for persistent task lifecycle
@@ -231,8 +235,13 @@ impl AgentTaskCoordinator for InProcessCoordinator {
         self.mailbox_txs.insert(task_id.to_string(), mailbox_tx);
         self.mailbox_rxs.insert(task_id.to_string(), mailbox_rx);
 
+        self.task_workspaces
+            .insert(task_id.to_string(), workspace_id.unwrap_or("").to_string());
         if let Some(name) = agent_name {
-            self.names.insert(name.to_string(), task_id.to_string());
+            self.names.insert(
+                super::workspace_name_key(workspace_id, name),
+                task_id.to_string(),
+            );
         }
 
         Ok(cancel_signal)
@@ -270,6 +279,7 @@ impl AgentTaskCoordinator for InProcessCoordinator {
         self.cancel_signals.remove(task_id);
         self.mailbox_txs.remove(task_id);
         self.mailbox_rxs.remove(task_id);
+        self.task_workspaces.remove(task_id);
         Ok(())
     }
 
@@ -311,20 +321,35 @@ impl AgentTaskCoordinator for InProcessCoordinator {
         Ok(Box::new(mailbox))
     }
 
-    async fn resolve_name(&self, name: &str) -> Option<String> {
-        // 1. Check name registry
-        if let Some(task_id) = self.names.get(name) {
+    async fn resolve_name(&self, workspace_id: Option<&str>, name: &str) -> Option<String> {
+        // 1. Check this workspace's name registry
+        if let Some(task_id) = self
+            .names
+            .get(&super::workspace_name_key(workspace_id, name))
+        {
             return Some(task_id.clone());
         }
-        // 2. Check if name is a direct task_id (via TaskStore)
+        // 2. A direct task_id, registered in this workspace (or known to the
+        //    TaskStore and registered nowhere else)
+        if let Some(ws) = self.task_workspaces.get(name) {
+            return (ws.as_str() == workspace_id.unwrap_or("")).then(|| name.to_string());
+        }
         if let Ok(Some(_)) = self.task_store.get_task(name).await {
             return Some(name.to_string());
         }
         None
     }
 
-    async fn register_name(&self, name: &str, task_id: &str) -> anyhow::Result<()> {
-        self.names.insert(name.to_string(), task_id.to_string());
+    async fn register_name(
+        &self,
+        workspace_id: Option<&str>,
+        name: &str,
+        task_id: &str,
+    ) -> anyhow::Result<()> {
+        self.names.insert(
+            super::workspace_name_key(workspace_id, name),
+            task_id.to_string(),
+        );
         Ok(())
     }
 

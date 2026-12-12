@@ -1,4 +1,6 @@
-use crate::connections::{Connection, ConnectionStatus, ConnectionToken, NewConnection};
+use crate::connections::{
+    Connection, ConnectionStatus, ConnectionToken, NewConnection, UserApiKeySession,
+};
 use crate::{ScratchpadEntry, ToolAuthStore, ToolResponse};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -1988,6 +1990,28 @@ pub trait ConnectionTokenStore: Send + Sync + 'static {
         _user_id: &str,
     ) -> anyhow::Result<Option<crate::auth::AuthSession>> {
         Ok(None)
+    }
+
+    /// Read the **user-scope** API-key session of `session_user` (see
+    /// [`crate::RunIdentity::session_user`]) on `connection`. Returned even
+    /// when expired, so the resolver can say so. Default: none.
+    async fn get_user_api_key(
+        &self,
+        _connection: &Connection,
+        _session_user: &str,
+    ) -> anyhow::Result<Option<UserApiKeySession>> {
+        Ok(None)
+    }
+
+    /// Store `session_user`'s own API-key session on `connection`,
+    /// replacing any earlier one. Default: not supported.
+    async fn store_user_api_key(
+        &self,
+        _connection: &Connection,
+        _session_user: &str,
+        _session: UserApiKeySession,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("per-user API-key sessions are not supported by this store")
     }
 
     async fn store_oauth_state(

@@ -89,6 +89,8 @@ pub mod llm_usage;
 pub use llm_usage::*;
 pub mod request_observer;
 pub use request_observer::*;
+pub mod run_identity;
+pub use run_identity::{RunIdentity, end_user_session_key};
 
 pub mod integration;
 pub use integration::*;

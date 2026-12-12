@@ -54,7 +54,7 @@ async fn test_register_task_creates_in_task_store() {
     let (coord, task_store) = make_coordinator().await;
 
     let _signal = coord
-        .register_task("task-1", "thread-1", Some("my-agent"))
+        .register_task("task-1", "thread-1", None, Some("my-agent"))
         .await
         .unwrap();
 
@@ -157,7 +157,7 @@ async fn test_cancel_from_separate_handle() {
     let (coord, task_store) = make_coordinator().await;
 
     let signal = coord
-        .register_task("task-cancel", "thread-1", None)
+        .register_task("task-cancel", "thread-1", None, None)
         .await
         .unwrap();
 
@@ -186,7 +186,7 @@ async fn test_inter_agent_mailbox_messaging() {
     let (coord, _task_store) = make_coordinator().await;
 
     coord
-        .register_task("child-1", "thread-1", Some("child-agent"))
+        .register_task("child-1", "thread-1", None, Some("child-agent"))
         .await
         .unwrap();
 
@@ -240,31 +240,69 @@ async fn test_name_resolution() {
 
     // Register task with a name
     coord
-        .register_task("task-named", "thread-1", Some("my-worker"))
+        .register_task("task-named", "thread-1", None, Some("my-worker"))
         .await
         .unwrap();
 
     // Resolve by name
     assert_eq!(
-        coord.resolve_name("my-worker").await,
+        coord.resolve_name(None, "my-worker").await,
         Some("task-named".to_string())
     );
 
     // Register additional name
-    coord.register_name("alias", "task-named").await.unwrap();
+    coord
+        .register_name(None, "alias", "task-named")
+        .await
+        .unwrap();
     assert_eq!(
-        coord.resolve_name("alias").await,
+        coord.resolve_name(None, "alias").await,
         Some("task-named".to_string())
     );
 
     // Resolve by direct task_id (falls through to TaskStore lookup)
     assert_eq!(
-        coord.resolve_name("task-named").await,
+        coord.resolve_name(None, "task-named").await,
         Some("task-named".to_string())
     );
 
     // Unknown name returns None
-    assert_eq!(coord.resolve_name("nonexistent").await, None);
+    assert_eq!(coord.resolve_name(None, "nonexistent").await, None);
+}
+
+#[tokio::test]
+async fn agent_names_do_not_cross_workspaces() {
+    let (coord, _task_store) = make_coordinator().await;
+    coord
+        .register_task("task-a", "thread-a", Some("ws-a"), Some("helper"))
+        .await
+        .unwrap();
+    coord
+        .register_task("task-b", "thread-b", Some("ws-b"), Some("helper"))
+        .await
+        .unwrap();
+
+    // One name, two customers: each resolves to its own.
+    assert_eq!(
+        coord.resolve_name(Some("ws-a"), "helper").await.as_deref(),
+        Some("task-a")
+    );
+    assert_eq!(
+        coord.resolve_name(Some("ws-b"), "helper").await.as_deref(),
+        Some("task-b")
+    );
+    // A name only another workspace registered is not found.
+    coord
+        .register_name(Some("ws-b"), "only-b", "task-b")
+        .await
+        .unwrap();
+    assert_eq!(coord.resolve_name(Some("ws-a"), "only-b").await, None);
+    // Nor is another workspace's task by its id.
+    assert_eq!(coord.resolve_name(Some("ws-a"), "task-b").await, None);
+    assert_eq!(
+        coord.resolve_name(Some("ws-b"), "task-b").await.as_deref(),
+        Some("task-b")
+    );
 }
 
 // ── Scenario 7: completed task rejects mailbox delivery ──────────────────
@@ -274,7 +312,7 @@ async fn test_completed_task_rejects_delivery() {
     let (coord, _task_store) = make_coordinator().await;
 
     coord
-        .register_task("task-done", "thread-1", None)
+        .register_task("task-done", "thread-1", None, None)
         .await
         .unwrap();
 
@@ -358,7 +396,7 @@ async fn test_full_iteration_simulation() {
 
     // 1. Register task
     let signal = coord
-        .register_task("task-sim", "thread-sim", Some("sim-agent"))
+        .register_task("task-sim", "thread-sim", None, Some("sim-agent"))
         .await
         .unwrap();
 
@@ -403,7 +441,7 @@ async fn test_full_iteration_simulation() {
 
     // 8. Verify name resolution still works for cancelled tasks
     assert_eq!(
-        coord.resolve_name("sim-agent").await,
+        coord.resolve_name(None, "sim-agent").await,
         Some("task-sim".to_string())
     );
 }

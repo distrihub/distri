@@ -244,6 +244,22 @@ pub struct McpClientPool {
     handles: HashMap<String, McpServerHandle>,
     clients: RwLock<HashMap<String, Arc<RemoteMcpClient>>>,
     connect_lock: Mutex<()>,
+    /// Per server: why its login cannot be used (it is never dialed), or
+    /// when the login it was given stops working.
+    logins: HashMap<String, McpLogin>,
+}
+
+/// The state of a server's login, as the pool's builder resolved it.
+#[derive(Debug, Clone)]
+pub enum McpLogin {
+    /// The login is missing or expired: every use fails with this message.
+    Unavailable(String),
+    /// The login works until `expires_at`; after it, every use fails with
+    /// `message` (no refresh).
+    ExpiresAt {
+        expires_at: chrono::DateTime<chrono::Utc>,
+        message: String,
+    },
 }
 
 impl McpClientPool {
@@ -257,6 +273,37 @@ impl McpClientPool {
             handles,
             clients: RwLock::new(HashMap::new()),
             connect_lock: Mutex::new(()),
+            logins: HashMap::new(),
+        }
+    }
+
+    /// Record the login state of server `name` (see [`McpLogin`]).
+    pub fn with_login(mut self, name: impl Into<String>, login: McpLogin) -> Self {
+        self.logins.insert(name.into(), login);
+        self
+    }
+
+    /// Servers whose login cannot be used, with the message their tools
+    /// fail with.
+    pub fn unavailable_logins(&self) -> Vec<(String, String)> {
+        self.logins
+            .iter()
+            .filter_map(|(name, login)| match login {
+                McpLogin::Unavailable(msg) => Some((name.clone(), msg.clone())),
+                McpLogin::ExpiresAt { .. } => None,
+            })
+            .collect()
+    }
+
+    /// `Err(message)` when server `name`'s login is unavailable or expired.
+    pub fn check_login(&self, name: &str) -> std::result::Result<(), String> {
+        match self.logins.get(name) {
+            Some(McpLogin::Unavailable(msg)) => Err(msg.clone()),
+            Some(McpLogin::ExpiresAt {
+                expires_at,
+                message,
+            }) if *expires_at <= chrono::Utc::now() => Err(message.clone()),
+            _ => Ok(()),
         }
     }
 
@@ -270,6 +317,7 @@ impl McpClientPool {
 
     /// Connect (or reuse) a named server.
     pub async fn connect_named(&self, name: &str) -> Result<Arc<RemoteMcpClient>> {
+        self.check_login(name).map_err(|msg| anyhow!(msg))?;
         if let Some(client) = self.clients.read().await.get(name).cloned() {
             return Ok(client);
         }
@@ -310,5 +358,55 @@ impl McpClientPool {
 impl Default for McpClientPool {
     fn default() -> Self {
         Self::new(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    fn handle(name: &str) -> McpServerHandle {
+        McpServerHandle {
+            name: name.to_string(),
+            transport: McpClientTransport::StreamableHttp {
+                url: "http://127.0.0.1:9/mcp".to_string(),
+                headers: None,
+            },
+            resolved_headers: HashMap::new(),
+            enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_login_is_never_dialed() {
+        let pool = McpClientPool::new(vec![handle("zippy")])
+            .with_login("zippy", McpLogin::Unavailable("open zippy again".into()));
+        let err = pool.connect_named("zippy").await.err().unwrap();
+        assert_eq!(err.to_string(), "open zippy again");
+        assert_eq!(
+            pool.unavailable_logins(),
+            vec![("zippy".to_string(), "open zippy again".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_login_fails_once_it_expires() {
+        let live = McpClientPool::new(vec![handle("zippy")]).with_login(
+            "zippy",
+            McpLogin::ExpiresAt {
+                expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+                message: "expired".into(),
+            },
+        );
+        assert!(live.check_login("zippy").is_ok());
+        let lapsed = McpClientPool::new(vec![handle("zippy")]).with_login(
+            "zippy",
+            McpLogin::ExpiresAt {
+                expires_at: chrono::Utc::now() - chrono::Duration::seconds(1),
+                message: "expired".into(),
+            },
+        );
+        assert_eq!(lapsed.check_login("zippy"), Err("expired".to_string()));
+        assert!(lapsed.check_login("other").is_ok());
     }
 }

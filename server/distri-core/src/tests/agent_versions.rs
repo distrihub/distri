@@ -261,6 +261,7 @@ impl Harness {
             verbose: false,
             workspace_model_settings: None,
             caller: None,
+            identity: Default::default(),
             extensions: vec![],
         }
     }

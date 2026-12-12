@@ -47,6 +47,10 @@ pub struct WorkflowExecutionState {
     pub user_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    /// The end user the run acts for (`RunIdentity::end_user_key`), so a
+    /// resumed run keeps acting as that end user. `None`: the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_user_key: Option<String>,
     /// Workflow definition snapshotted at run start. Later edits to
     /// the agent config cannot corrupt an in-flight run.
     pub definition: WorkflowDefinition,
@@ -139,6 +143,7 @@ impl WorkflowExecutionState {
             thread_id: thread_id.into(),
             user_id: user_id.into(),
             workspace_id: None,
+            end_user_key: None,
             definition,
             entry_point: None,
             input: serde_json::json!({}),
@@ -164,6 +169,11 @@ impl WorkflowExecutionState {
 
     pub fn with_workspace_id(mut self, workspace_id: Option<String>) -> Self {
         self.workspace_id = workspace_id;
+        self
+    }
+
+    pub fn with_end_user_key(mut self, end_user_key: Option<String>) -> Self {
+        self.end_user_key = end_user_key;
         self
     }
 

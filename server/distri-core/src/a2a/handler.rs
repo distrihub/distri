@@ -88,6 +88,7 @@ impl A2AHandler {
                 // No header here: 0.x method names activate every distri
                 // extension; 1.0 callers should use `A2AService` directly
                 // and pass their `A2A-Extensions`.
+                identity: Default::default(),
                 extensions: Vec::new(),
             })
             .await

@@ -533,7 +533,12 @@ impl AgentOrchestrator {
         // tree (or of the child) only reaches the child's own signal.
         let signal = self
             .coordinator()
-            .register_task(&task_id, &child_ctx.thread_id, None)
+            .register_task(
+                &task_id,
+                &child_ctx.thread_id,
+                child_ctx.workspace_id.as_deref(),
+                None,
+            )
             .await
             .map_err(|e| AgentError::Session(format!("failed to register child task: {e}")))?;
         let child_ctx = {

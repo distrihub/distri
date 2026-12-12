@@ -385,6 +385,23 @@ fn default_token_type() -> String {
     "Bearer".to_string()
 }
 
+/// A user's own API key for a user-scoped connection: set by the user (an
+/// end user through `PUT /v1/connections/{id}/my-session`), sent as
+/// `Authorization: Bearer <api_key>`, never refreshed. Once `expires_at`
+/// has passed the connection fails for that user until they set a new one
+/// (for Zippy: open Zippy again).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct UserApiKeySession {
+    pub api_key: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+impl UserApiKeySession {
+    pub fn is_expired(&self) -> bool {
+        self.expires_at <= Utc::now()
+    }
+}
+
 impl ConnectionToken {
     pub fn is_expired(&self) -> bool {
         self.expires_at.map(|exp| exp < Utc::now()).unwrap_or(false)

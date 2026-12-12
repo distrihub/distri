@@ -1954,7 +1954,9 @@ impl AgentOrchestrator {
     )> {
         let coordinator = self.coordinator();
 
-        let cancel_signal = coordinator.register_task(task_id, thread_id, None).await?;
+        let cancel_signal = coordinator
+            .register_task(task_id, thread_id, exec_ctx.workspace_id.as_deref(), None)
+            .await?;
 
         let mailbox = coordinator.take_mailbox(task_id).await.ok();
 
@@ -2802,6 +2804,9 @@ impl AgentOrchestrator {
         let agent_id = state.agent_id.clone();
         let thread_id = state.thread_id.clone();
         let workspace_str = state.workspace_id.clone();
+        let identity = distri_types::RunIdentity {
+            end_user_key: state.end_user_key.clone(),
+        };
         let self_inner = self.clone();
         let run_task_id_for_ctx = run_task_id.clone();
 
@@ -2817,6 +2822,7 @@ impl AgentOrchestrator {
                     workspace_id: workspace_str,
                     session_id: thread_id.clone(),
                     orchestrator: Some(self_inner.clone()),
+                    identity,
                     ..Default::default()
                 };
 
