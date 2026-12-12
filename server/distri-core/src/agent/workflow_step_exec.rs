@@ -235,6 +235,11 @@ pub(crate) async fn execute_step_as(
                     .await
                     {
                         Ok(parts) => {
+                            // A workflow tool step emits no tool-results event:
+                            // keep what it made here.
+                            context
+                                .record_output_list(distri_types::TaskOutput::in_parts(&parts))
+                                .await;
                             let result_text = parts
                                 .iter()
                                 .filter_map(|p| {

@@ -170,6 +170,7 @@ fn to_task(model: TaskModel) -> Task {
         started_by: model.started_by,
         via: model.via,
         n: model.n,
+        outputs: serde_json::from_str(&model.outputs).unwrap_or_default(),
     }
 }
 
@@ -1857,14 +1858,6 @@ where
         let agent_id = input.resolved_agent_id();
         let tags_text =
             serde_json::to_string(&input.fields.tags).context("failed to serialize tags")?;
-        // The short number: one more than the largest so far. The standalone
-        // server has one writer, so read-then-insert does not race.
-        let last_n: Option<i64> = tasks::table
-            .select(diesel::dsl::max(tasks::n))
-            .first(&mut connection)
-            .await
-            .context("failed to read the last task number")?;
-        let n = last_n.unwrap_or(0) + 1;
 
         let new_task = NewTaskModel {
             id: &task_id,
@@ -1882,7 +1875,8 @@ where
             tags: &tags_text,
             started_by: input.fields.started_by.as_deref(),
             via: input.fields.via.as_deref(),
-            n: Some(n),
+            n: None,
+            outputs: "[]",
         };
 
         diesel::insert_into(tasks::table)
@@ -1890,6 +1884,22 @@ where
             .execute(&mut connection)
             .await
             .context("failed to insert task")?;
+        // The short number: one more than the largest so far, given in one
+        // statement so two inserts never take the same one.
+        diesel::sql_query(
+            "UPDATE tasks SET n = (SELECT COALESCE(MAX(n), 0) + 1 FROM tasks) WHERE id = ?",
+        )
+        .bind::<diesel::sql_types::Text, _>(&task_id)
+        .execute(&mut connection)
+        .await
+        .context("failed to number the task")?;
+        let n: Option<i64> = tasks::table
+            .find(&task_id)
+            .select(tasks::n)
+            .first(&mut connection)
+            .await
+            .context("failed to read the task number")?;
+        let n = n.unwrap_or_default();
 
         Ok(Task {
             id: task_id,
@@ -1905,6 +1915,7 @@ where
             started_by: input.fields.started_by,
             via: input.fields.via,
             n: Some(n),
+            outputs: Vec::new(),
         })
     }
 
@@ -2134,6 +2145,34 @@ where
             .collect())
     }
 
+    async fn append_task_outputs(
+        &self,
+        task_id: &str,
+        outputs: &[distri_types::TaskOutput],
+    ) -> Result<()> {
+        let mut connection = self.conn().await?;
+        let current: Option<String> = tasks::table
+            .find(task_id)
+            .select(tasks::outputs)
+            .first(&mut connection)
+            .await
+            .optional()
+            .context("failed to read task outputs")?;
+        let Some(current) = current else {
+            return Ok(());
+        };
+        let merged = distri_types::TaskOutput::merge(
+            serde_json::from_str(&current).unwrap_or_default(),
+            outputs.to_vec(),
+        );
+        diesel::update(tasks::table.find(task_id))
+            .set(tasks::outputs.eq(serde_json::to_string(&merged)?))
+            .execute(&mut connection)
+            .await
+            .context("failed to keep task outputs")?;
+        Ok(())
+    }
+
     async fn list_tasks_filtered(
         &self,
         filter: &distri_types::stores::TaskListFilter,
@@ -2149,6 +2188,9 @@ where
         if let Some(ids) = filter.task_ids.as_ref() {
             query = query.filter(tasks::id.eq_any(ids.clone()));
         }
+        if filter.roots_only {
+            query = query.filter(tasks::parent_task_id.is_null());
+        }
         if let Some(statuses) = filter.statuses.as_ref() {
             let names: Vec<&str> = statuses.iter().map(task_status_to_str).collect();
             query = query.filter(tasks::status.eq_any(names));
@@ -2159,6 +2201,7 @@ where
         if let Some(agent_id) = filter.agent_id.as_deref() {
             query = query.filter(tasks::agent_id.eq(agent_id.to_string()));
         }
+        // sqlite's LIKE ignores ASCII case: it narrows, the exact check below decides.
         for tag in &filter.tags {
             let quoted = serde_json::to_string(tag).context("failed to encode tag")?;
             query = query.filter(
@@ -2188,9 +2231,11 @@ where
                 let invocation = invocation_value(&m.invocation);
                 (to_task(m), invocation)
             })
-            // The LIKE on `to` may also hit a nested `to`; the exact check
-            // drops those.
-            .filter(|(t, inv)| filter.to.is_none() || filter.matches(t, inv))
+            // LIKE may also hit a nested `to` or a tag in another case; the
+            // exact check drops those.
+            .filter(|(t, inv)| {
+                (filter.to.is_none() && filter.tags.is_empty()) || filter.matches(t, inv)
+            })
             .collect())
     }
 

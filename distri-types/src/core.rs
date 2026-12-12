@@ -672,7 +672,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     /// Labels, each `key:value` (or a bare word).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tags: Vec<String>,
     /// Who started it: the member's user id or the end user's key, set from
     /// the token by the start route, never from a parameter.
@@ -684,6 +684,74 @@ pub struct Task {
     /// Short number, rising per workspace (per store in the standalone server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<i64>,
+    /// What the task made elsewhere: each tool result's top-level `outputs`.
+    #[serde(default)]
+    pub outputs: Vec<TaskOutput>,
+}
+
+/// One thing a task made, named by a tool result's top-level `outputs`
+/// (`{"outputs": [{"kind": "lesson", "id": "42", "title": "…", "url": "…"}]}`).
+#[derive(Debug, Serialize, Deserialize, Clone, JsonSchema, Default, ToSchema, PartialEq)]
+pub struct TaskOutput {
+    pub kind: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl TaskOutput {
+    /// The `outputs` a tool result names: a data part's `outputs`, or a text
+    /// part's when the text is a JSON object. An entry without a `kind` and an
+    /// `id` is skipped; a numeric id is kept as text.
+    pub fn in_parts(parts: &[Part]) -> Vec<TaskOutput> {
+        let mut found = Vec::new();
+        for part in parts {
+            let value = match part {
+                Part::Data(v) => Some(v.clone()),
+                Part::Text(t) if t.trim_start().starts_with('{') => serde_json::from_str(t).ok(),
+                _ => None,
+            };
+            if let Some(list) = value
+                .as_ref()
+                .and_then(|v| v.get("outputs"))
+                .and_then(Value::as_array)
+            {
+                found.extend(list.iter().filter_map(Self::from_value));
+            }
+        }
+        found
+    }
+
+    fn from_value(v: &Value) -> Option<TaskOutput> {
+        let text = |k: &str| match v.get(k)? {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        };
+        Some(TaskOutput {
+            kind: text("kind")?,
+            id: text("id")?,
+            title: text("title"),
+            url: text("url"),
+        })
+    }
+
+    /// `existing` with `new` added; an output already there (same kind and id)
+    /// is replaced in place.
+    pub fn merge(mut existing: Vec<TaskOutput>, new: Vec<TaskOutput>) -> Vec<TaskOutput> {
+        for out in new {
+            match existing
+                .iter_mut()
+                .find(|e| e.kind == out.kind && e.id == out.id)
+            {
+                Some(e) => *e = out,
+                None => existing.push(out),
+            }
+        }
+        existing
+    }
 }
 
 /// The descriptive fields a task is created with ([`Task::title`] …

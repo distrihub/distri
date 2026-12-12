@@ -61,6 +61,7 @@ diesel::table! {
         started_by -> Nullable<Text>,
         via -> Nullable<Text>,
         n -> Nullable<BigInt>,
+        outputs -> Text,
     }
 }
 

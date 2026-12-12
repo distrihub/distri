@@ -106,6 +106,8 @@ pub struct TaskModel {
     pub started_by: Option<String>,
     pub via: Option<String>,
     pub n: Option<i64>,
+    /// JSON array of `TaskOutput`.
+    pub outputs: String,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -127,6 +129,7 @@ pub struct NewTaskModel<'a> {
     pub started_by: Option<&'a str>,
     pub via: Option<&'a str>,
     pub n: Option<i64>,
+    pub outputs: &'a str,
 }
 
 #[derive(Debug, Clone, AsChangeset)]

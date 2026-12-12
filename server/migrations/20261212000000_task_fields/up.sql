@@ -1,5 +1,5 @@
 -- Task fields (sqlite): a task's title, kind, agent, labels, who started it,
--- how, and a short number. Tags are a JSON array of "key:value" strings.
+-- how, a short number and its outputs. Tags are a JSON array of "key:value" strings.
 -- Postgres twin: distri-cloud pg_migrations/20261212000000_task_fields.
 
 ALTER TABLE tasks ADD COLUMN title TEXT;
@@ -9,6 +9,8 @@ ALTER TABLE tasks ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE tasks ADD COLUMN started_by TEXT;
 ALTER TABLE tasks ADD COLUMN via TEXT;
 ALTER TABLE tasks ADD COLUMN n BIGINT;
+-- What the task made elsewhere: a JSON array of {kind, id, title, url}.
+ALTER TABLE tasks ADD COLUMN outputs TEXT NOT NULL DEFAULT '[]';
 
 -- The agent of tasks made before: the invocation's first target.
 UPDATE tasks

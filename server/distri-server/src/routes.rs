@@ -1744,37 +1744,96 @@ async fn get_message_votes_handler(
 // Tasks endpoints
 
 #[derive(Deserialize)]
-struct ListTasksQuery {
-    thread_id: Option<String>,
+pub struct ListTasksQuery {
+    pub thread_id: Option<String>,
     /// Scope to the sub-tree rooted at this task (root + all descendants) —
     /// how a monitor asks "what are the children of task X doing?".
-    parent_task_id: Option<String>,
+    pub parent_task_id: Option<String>,
     /// Filter by status: the schema name (`pending`/`running`/`input_required`/
     /// `completed`/`failed`/`canceled`) or the A2A name the record API uses
     /// (`submitted`/`working`/`input-required`/…).
-    status: Option<String>,
+    pub status: Option<String>,
     /// Only tasks the record API created with this `metadata.to`.
-    to: Option<String>,
+    pub to: Option<String>,
     /// Only tasks run by this agent (a recorded task's `agent_id`).
-    from: Option<String>,
+    pub from: Option<String>,
     /// Only tasks run by this agent (the same as `from`).
-    agent: Option<String>,
+    pub agent_id: Option<String>,
+    /// `agent_id`'s older spelling.
+    pub agent: Option<String>,
+    /// Only tasks with no parent.
+    #[serde(default)]
+    pub roots_only: bool,
     /// Only tasks of this kind (the agent file's `[task] kind`).
-    kind: Option<String>,
-    /// Only tasks carrying every one of these labels, comma-separated
-    /// (`tag=unit:3,class:1A`).
-    tag: Option<String>,
+    pub kind: Option<String>,
+    /// Only tasks carrying every one of these labels: `tag` repeated
+    /// (`tag=unit:3&tag=class:1A`), each may also be comma-separated. Read
+    /// from the raw query (see [`query_tags`]).
+    #[serde(skip)]
+    pub tag: Vec<String>,
     /// Filter by what the task is doing: `queued`, `working`, `needs_input`,
     /// `done`, `failed`, `canceled`.
-    state: Option<String>,
-    limit: Option<u32>,
-    offset: Option<u32>,
+    pub state: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 use distri_types::stores::TaskWithActivity;
 
+/// The store filter for a `GET /v1/tasks` request (its query, repeated `tag`s,
+/// and a `parent_task_id` sub-tree resolved through the caller's scope), or
+/// the response refusing it.
+pub async fn request_task_filter(
+    store: &dyn distri_types::stores::TaskStore,
+    req: &HttpRequest,
+    mut query: ListTasksQuery,
+) -> Result<distri_types::stores::TaskListFilter, HttpResponse> {
+    query.tag = query_tags(req.query_string());
+    let filter = task_list_filter(&query)
+        .map_err(|message| HttpResponse::BadRequest().json(json!({ "error": message })))?;
+    Ok(match query.parent_task_id.as_deref() {
+        // Sub-tree scope: the descendants of the root, not the root itself
+        // (the caller already has it). The walk is scoped like every read.
+        Some(root) => {
+            let tasks = store.list_descendant_tasks(root).await.map_err(|e| {
+                HttpResponse::InternalServerError().json(json!({
+                    "error": format!("Failed to list tasks: {}", e)
+                }))
+            })?;
+            distri_types::stores::TaskListFilter {
+                task_ids: Some(
+                    tasks
+                        .into_iter()
+                        .map(|t| t.id)
+                        .filter(|id| id != root)
+                        .collect(),
+                ),
+                ..filter
+            }
+        }
+        None => filter,
+    })
+}
+
+/// Every `tag` of a raw query string, repeated or comma-separated.
+pub fn query_tags(query_string: &str) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    let pairs: Vec<(String, String)> =
+        serde_urlencoded::from_str(query_string).unwrap_or_default();
+    for (k, v) in pairs {
+        if k == "tag" {
+            for t in v.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                if !tags.iter().any(|have| have == t) {
+                    tags.push(t.to_string());
+                }
+            }
+        }
+    }
+    tags
+}
+
 /// The store filter for `GET /v1/tasks`, or what is wrong with the query.
-fn task_list_filter(
+pub fn task_list_filter(
     query: &ListTasksQuery,
 ) -> Result<distri_types::stores::TaskListFilter, String> {
     let mut statuses: Option<Vec<distri_types::TaskStatus>> = None;
@@ -1795,21 +1854,20 @@ fn task_list_filter(
             None => wanted,
         });
     }
-    let agent_id = match (query.agent.as_deref(), query.from.as_deref()) {
-        (Some(a), Some(f)) if a != f => return Err("agent and from differ".into()),
-        (a, f) => a.or(f).map(str::to_string),
-    };
-    let tags = query
-        .tag
-        .as_deref()
-        .map(|t| {
-            t.split(',')
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut named: Vec<&str> = [
+        query.agent_id.as_deref(),
+        query.agent.as_deref(),
+        query.from.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    named.dedup();
+    if named.len() > 1 {
+        return Err("agent_id, agent and from name different agents".into());
+    }
+    let agent_id = named.first().map(|a| a.to_string());
+    let tags = query.tag.clone();
     Ok(distri_types::stores::TaskListFilter {
         thread_id: query.thread_id.clone(),
         task_ids: None,
@@ -1818,6 +1876,7 @@ fn task_list_filter(
         agent_id,
         tags,
         to: query.to.clone(),
+        roots_only: query.roots_only,
         limit: query.limit.unwrap_or(50).min(200),
         offset: query.offset.unwrap_or(0),
     })
@@ -1841,35 +1900,14 @@ fn task_with_activity(
     responses((status = 200, description = "List tasks (optionally scoped to a parent task's sub-tree), newest first, with a latest-update preview per task"))
 )]
 async fn list_tasks(
+    req: HttpRequest,
     query: web::Query<ListTasksQuery>,
     executor: web::Data<Arc<AgentOrchestrator>>,
 ) -> HttpResponse {
     let store = &executor.stores.task_store;
-    let filter = match task_list_filter(&query) {
+    let filter = match request_task_filter(store.as_ref(), &req, query.into_inner()).await {
         Ok(filter) => filter,
-        Err(message) => return HttpResponse::BadRequest().json(json!({ "error": message })),
-    };
-    let filter = match query.parent_task_id.as_deref() {
-        // Sub-tree scope: the descendants of the root, not the root itself
-        // (the caller already has it). The walk is scoped like every read.
-        Some(root) => match store.list_descendant_tasks(root).await {
-            Ok(tasks) => distri_types::stores::TaskListFilter {
-                task_ids: Some(
-                    tasks
-                        .into_iter()
-                        .map(|t| t.id)
-                        .filter(|id| id != root)
-                        .collect(),
-                ),
-                ..filter
-            },
-            Err(e) => {
-                return HttpResponse::InternalServerError().json(json!({
-                    "error": format!("Failed to list tasks: {}", e)
-                }));
-            }
-        },
-        None => filter,
+        Err(response) => return response,
     };
     // Every filter, the order and the page run in the store.
     match store.list_tasks_filtered(&filter).await {

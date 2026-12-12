@@ -573,6 +573,38 @@ impl ExecutorContext {
                 tracing::error!("Failed to save event: {}", e);
             }
         }
+        self.record_outputs(&event.event).await;
+    }
+
+    /// Keep on this task what a tool result says it made (its top-level
+    /// `outputs`): the task row's `outputs`. A parent relaying a child's
+    /// results keeps them too, so the top task lists all the run made.
+    pub async fn record_outputs(&self, event: &AgentEventType) {
+        let AgentEventType::ToolResults { results, .. } = event else {
+            return;
+        };
+        let outputs: Vec<distri_types::TaskOutput> = results
+            .iter()
+            .flat_map(|r| distri_types::TaskOutput::in_parts(&r.parts))
+            .collect();
+        self.record_output_list(outputs).await;
+    }
+
+    /// [`Self::record_outputs`] for outputs already read from a result.
+    pub async fn record_output_list(&self, outputs: Vec<distri_types::TaskOutput>) {
+        if outputs.is_empty() {
+            return;
+        }
+        if let Some(orchestrator) = &self.orchestrator {
+            if let Err(e) = orchestrator
+                .stores
+                .task_store
+                .append_task_outputs(&self.task_id, &outputs)
+                .await
+            {
+                tracing::warn!(task_id = %self.task_id, "Failed to keep task outputs: {}", e);
+            }
+        }
     }
 
     /// Emit a verbose diagnostic message to the client (no-op when not verbose).
@@ -629,12 +661,13 @@ impl ExecutorContext {
             if let Err(e) = orchestrator
                 .stores
                 .task_store
-                .add_event_to_task(&self.task_id, event)
+                .add_event_to_task(&self.task_id, event.clone())
                 .await
             {
                 tracing::error!("Failed to save relayed event: {}", e);
             }
         }
+        self.record_outputs(&event.event).await;
     }
 
     /// Emit event to parent agent only (for subagent communication)

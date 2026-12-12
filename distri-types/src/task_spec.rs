@@ -33,10 +33,15 @@ pub struct TaskSpec {
     /// `groups`). Empty: workspace members only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub access: Vec<String>,
+    /// The start form: a JSON Schema for the start's `inputs` (`[task.inputs]`), served by
+    /// `GET /v1/task-kinds` and checked on start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub inputs: Option<Value>,
     /// A tool's name and the plain words the task's step line shows while it runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub steps: BTreeMap<String, String>,
-    /// At most this many tasks of the kind run at once for one user; a start
+    /// At most this many of one user's started tasks run at once (across every kind); a start
     /// beyond it is accepted as queued and runs when one ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_running_per_user: Option<u32>,
@@ -107,6 +112,11 @@ title = "Lessons: unit {{unit}}, {{ class }}"
 tags = ["unit:{{unit}}", "class:{{class}}", "term:{{term}}", "lessons"]
 access = ["teacher"]
 max_running_per_user = 3
+[inputs]
+type = "object"
+required = ["unit"]
+[inputs.properties.unit]
+type = "integer"
 [steps]
 zippy_push_lessons = "Saving the lessons as drafts"
 "#,
@@ -120,6 +130,10 @@ zippy_push_lessons = "Saving the lessons as drafts"
         assert_eq!(s.kind, "create_lessons");
         assert_eq!(s.access, vec!["teacher"]);
         assert_eq!(s.max_running_per_user, Some(3));
+        assert_eq!(
+            s.inputs.as_ref().and_then(|i| i.get("required")),
+            Some(&serde_json::json!(["unit"]))
+        );
         assert_eq!(
             s.steps.get("zippy_push_lessons").map(String::as_str),
             Some("Saving the lessons as drafts")
@@ -151,5 +165,22 @@ zippy_push_lessons = "Saving the lessons as drafts"
         assert!(s.admits(false, &["teacher".into()]));
         assert!(!s.admits(false, &["student".into()]));
         assert!(!TaskSpec::default().admits(false, &["teacher".into()]));
+    }
+
+    #[test]
+    fn outputs_are_read_from_tool_results() {
+        use crate::{Part, TaskOutput};
+        let parts = vec![
+            Part::Text(r#"{"ok":true,"outputs":[{"kind":"lesson","id":42,"title":"Fractions"},{"kind":"x"}]}"#.into()),
+            Part::Data(json!({"outputs": [{"kind": "course", "id": "c1", "url": "https://z/c1"}]})),
+            Part::Text("not json".into()),
+        ];
+        let found = TaskOutput::in_parts(&parts);
+        assert_eq!(found.len(), 2, "an entry without an id is skipped");
+        assert_eq!(found[0].id, "42");
+        assert_eq!(found[1].url.as_deref(), Some("https://z/c1"));
+        let merged = TaskOutput::merge(found.clone(), vec![TaskOutput { title: Some("New".into()), ..found[0].clone() }]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].title.as_deref(), Some("New"));
     }
 }

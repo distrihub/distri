@@ -132,6 +132,8 @@ pub struct TaskListFilter {
     pub tags: Vec<String>,
     /// The record API's `metadata.to`.
     pub to: Option<String>,
+    /// Only tasks with no parent.
+    pub roots_only: bool,
     pub limit: u32,
     pub offset: u32,
 }
@@ -148,6 +150,9 @@ impl TaskListFilter {
             return false;
         }
         if self.thread_id.as_ref().is_some_and(|t| *t != task.thread_id) {
+            return false;
+        }
+        if self.roots_only && task.parent_task_id.is_some() {
             return false;
         }
         if self.task_ids.as_ref().is_some_and(|ids| !ids.contains(&task.id)) {
@@ -424,6 +429,7 @@ pub trait TaskStore: Send + Sync {
             started_by: input.fields.started_by.clone(),
             via: input.fields.via.clone(),
             n: None,
+            outputs: Vec::new(),
         }
     }
 
@@ -507,6 +513,16 @@ pub trait TaskStore: Send + Sync {
             .into_iter()
             .map(|t| (t, serde_json::Value::Object(Default::default())))
             .collect())
+    }
+
+    /// Add `outputs` to the task's (an output with the same kind and id is
+    /// replaced). Default: kept nowhere.
+    async fn append_task_outputs(
+        &self,
+        _task_id: &str,
+        _outputs: &[crate::TaskOutput],
+    ) -> anyhow::Result<()> {
+        Ok(())
     }
 
     /// One page of tasks matching `filter`, newest `updated_at` first, each

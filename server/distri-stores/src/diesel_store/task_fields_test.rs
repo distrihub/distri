@@ -179,4 +179,50 @@ mod tests {
             .unwrap();
         assert_eq!(rest.len(), 2);
     }
+
+    #[tokio::test]
+    async fn outputs_are_kept_and_merged() {
+        use distri_types::TaskOutput;
+        let store = test_store().await;
+        let tasks = store.task_store();
+        let th = thread(&store).await;
+        let t = tasks.create_task(CreateTaskInput::local(&th)).await.unwrap();
+        let out = |id: &str, title: &str| TaskOutput {
+            kind: "lesson".into(),
+            id: id.into(),
+            title: Some(title.into()),
+            url: None,
+        };
+        tasks.append_task_outputs(&t.id, &[out("1", "a")]).await.unwrap();
+        tasks
+            .append_task_outputs(&t.id, &[out("1", "a2"), out("2", "b")])
+            .await
+            .unwrap();
+        let read = tasks.get_task(&t.id).await.unwrap().unwrap();
+        assert_eq!(read.outputs, vec![out("1", "a2"), out("2", "b")]);
+    }
+
+    #[tokio::test]
+    async fn roots_only_and_case_exact_tags() {
+        let store = test_store().await;
+        let tasks = store.task_store();
+        let th = thread(&store).await;
+        let root = tasks
+            .create_task(CreateTaskInput::local(&th).with_fields(fields("k", &["Unit:3"])))
+            .await
+            .unwrap();
+        let child = tasks
+            .create_task(
+                CreateTaskInput::local(&th)
+                    .with_parent(&root.id)
+                    .with_fields(fields("k", &["unit:3"])),
+            )
+            .await
+            .unwrap();
+        assert_ne!(root.n, child.n, "numbers never repeat");
+        let roots = list(&store, TaskListFilter { roots_only: true, ..Default::default() }).await;
+        assert_eq!(roots, sorted(&[&root]));
+        let lower = list(&store, TaskListFilter { tags: vec!["unit:3".into()], ..Default::default() }).await;
+        assert_eq!(lower, sorted(&[&child]), "tags match case-exact, as in Postgres");
+    }
 }
