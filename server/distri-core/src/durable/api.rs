@@ -35,6 +35,9 @@ pub enum CompleteToolError {
     /// 409: canceled or interrupted.
     #[error("pending call {0} is closed")]
     Closed(String),
+    /// 400: the answer does not fit the question or approval it answers.
+    #[error("{0}")]
+    Invalid(String),
     /// 400 with the legacy "No pending external tool execution found" text.
     #[error("{}", not_found_message(.0))]
     NotFound(String),
@@ -50,6 +53,7 @@ impl CompleteToolError {
             CompleteToolError::Expired(_) => "expired",
             CompleteToolError::Closed(_) => "closed",
             CompleteToolError::NotFound(_) => "not_found",
+            CompleteToolError::Invalid(_) => "invalid",
             CompleteToolError::Other(_) => "error",
         }
     }
@@ -99,6 +103,7 @@ impl AnswerError {
             AnswerError::NotFound(_) => 404,
             AnswerError::NotAQuestion(..) | AnswerError::Invalid(_) => 400,
             AnswerError::Complete(CompleteToolError::NotFound(_)) => 404,
+            AnswerError::Complete(CompleteToolError::Invalid(_)) => 400,
             AnswerError::Complete(e) => e.http_status(),
         }
     }
@@ -187,6 +192,63 @@ pub fn answer_result(
     }
 }
 
+/// Read a tool response sent for a question or an approval (by
+/// `complete-tool`, an A2A DataPart or an A2A text answer) as an answer:
+/// `{text?, choice?, approved?}` data, or plain text. A text that is one of
+/// the question's choices is that choice; a yes/no text answers an approval.
+pub fn pending_answer_of(call: &PendingCall, response: &ToolResponse) -> PendingAnswer {
+    use distri_types::{Part, PendingCallKind};
+    use serde_json::Value;
+    let mut answer = PendingAnswer::default();
+    for part in &response.parts {
+        match part {
+            Part::Data(Value::String(t)) | Part::Text(t) if answer.text.is_none() => {
+                answer.text = Some(t.clone());
+            }
+            Part::Data(v @ Value::Object(_)) => {
+                if let Ok(a) = serde_json::from_value::<PendingAnswer>(v.clone()) {
+                    answer.text = answer.text.or(a.text);
+                    answer.choice = answer.choice.or(a.choice);
+                    answer.approved = answer.approved.or(a.approved);
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = answer.text.as_deref().map(str::trim).unwrap_or("");
+    match call.kind {
+        PendingCallKind::Question if answer.choice.is_none() && !text.is_empty() => {
+            let input = call.request.get("input");
+            let is_choice = input
+                .and_then(|i| i.get("choices"))
+                .and_then(Value::as_array)
+                .is_some_and(|c| c.iter().any(|v| v.as_str() == Some(text)));
+            if is_choice {
+                answer.choice = Some(text.to_string());
+                answer.text = None;
+            }
+        }
+        PendingCallKind::Approval if answer.approved.is_none() => {
+            let word = text.to_ascii_lowercase();
+            let first = word
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or("");
+            match first {
+                "yes" | "y" | "approve" | "approved" | "ok" | "okay" | "true" => {
+                    answer.approved = Some(true)
+                }
+                "no" | "n" | "deny" | "denied" | "reject" | "rejected" | "false" => {
+                    answer.approved = Some(false)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    answer
+}
+
 impl AgentOrchestrator {
     /// Start the durable worker loops (wake listener, queue poll every second,
     /// deadline/lease tick every 15 s). `None` when durable mode is off.
@@ -236,6 +298,24 @@ impl AgentOrchestrator {
                 if !self.caller_can_read_task(&call.task_id).await {
                     return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
                 }
+                // A question or an approval takes only an answer that fits it,
+                // whichever way it arrives (`/answer`, `complete-tool`, A2A).
+                let tool_response = if matches!(
+                    call.kind,
+                    distri_types::PendingCallKind::Question
+                        | distri_types::PendingCallKind::Approval
+                ) {
+                    let answer = pending_answer_of(&call, &tool_response);
+                    let value = answer_result(&call, &answer)
+                        .map_err(|e| CompleteToolError::Invalid(e.to_string()))?;
+                    ToolResponse::from_parts(
+                        tool_call_id.to_string(),
+                        call.tool_name.clone().unwrap_or_default(),
+                        vec![distri_types::Part::Data(value)],
+                    )
+                } else {
+                    tool_response
+                };
                 let by = distri_auth::context::current_user_id().unwrap_or_else(|| "client".into());
                 let outcome = durable
                     .pending_calls
@@ -456,6 +536,24 @@ mod answer_tests {
             json!({"question": "q", "choices": ["x"], "allow_text": false}),
         );
         assert!(answer_result(&closed, &a(Some("hi"), None, None)).is_err());
+    }
+
+    #[test]
+    fn answers_read_from_any_response() {
+        let q = call(
+            PendingCallKind::Question,
+            json!({"question": "q", "choices": ["quiz", "memory"], "allow_text": true}),
+        );
+        let resp = |parts: Vec<distri_types::Part>| ToolResponse::from_parts("c1".into(), "ask_user".into(), parts);
+        let a = pending_answer_of(&q, &resp(vec![distri_types::Part::Data(json!({"text": "memory"}))]));
+        assert_eq!(a.choice.as_deref(), Some("memory"), "a text that is a choice is the choice");
+        let a = pending_answer_of(&q, &resp(vec![distri_types::Part::Text("chess".into())]));
+        assert_eq!(a.text.as_deref(), Some("chess"));
+        let ap = call(PendingCallKind::Approval, json!({"summary": "s"}));
+        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "Yes, go"}))]));
+        assert_eq!(a.approved, Some(true));
+        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "maybe"}))]));
+        assert!(answer_result(&ap, &a).is_err(), "an approval needs a yes or a no");
     }
 
     #[test]

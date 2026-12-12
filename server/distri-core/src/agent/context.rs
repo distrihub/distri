@@ -317,7 +317,18 @@ impl Default for ExecutorContext {
 impl ExecutorContext {
     pub async fn get_tools(&self) -> Vec<Arc<dyn Tool>> {
         let tools: tokio::sync::RwLockReadGuard<'_, Vec<Arc<dyn Tool>>> = self.tools.read().await;
-        tools.clone().into_iter().map(|t| t.clone()).collect()
+        // The server's questions (`ask_user`, `approval`) win over a client
+        // tool of the same name: the answer is checked and the run parks.
+        let server_asks: HashSet<String> = tools
+            .iter()
+            .filter(|t| t.waits_on_person().is_some())
+            .map(|t| t.get_name())
+            .collect();
+        tools
+            .iter()
+            .filter(|t| t.waits_on_person().is_some() || !server_asks.contains(&t.get_name()))
+            .cloned()
+            .collect()
     }
 
     /// Number of client-shipped external tools currently bound to this context.
