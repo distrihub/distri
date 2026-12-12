@@ -334,8 +334,11 @@ impl AgentTaskCoordinator for InProcessCoordinator {
         if let Some(ws) = self.task_workspaces.get(name) {
             return (ws.as_str() == workspace_id.unwrap_or("")).then(|| name.to_string());
         }
-        if let Ok(Some(_)) = self.task_store.get_task(name).await {
-            return Some(name.to_string());
+        // A task no longer registered: only a run without a workspace (OSS) may name it.
+        if workspace_id.is_none() {
+            if let Ok(Some(_)) = self.task_store.get_task(name).await {
+                return Some(name.to_string());
+            }
         }
         None
     }

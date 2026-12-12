@@ -3247,6 +3247,12 @@ async fn resolve_declared_connections(
         // auth lives on the connection.
         let mut resolve_ctx = ResolveCtx::new(stores).with_workspace(&workspace_id);
         resolve_ctx = resolve_ctx.with_user(context.user_id.as_str());
+        // As the run's end user, if it acts for one (see `inject_connection_env`).
+        let end_user_session = context
+            .identity
+            .is_end_user()
+            .then(|| context.identity.session_user(&context.user_id));
+        resolve_ctx = resolve_ctx.with_end_user_session_opt(end_user_session.as_deref());
         if let Some(ev) = req.env_var.as_deref() {
             resolve_ctx = resolve_ctx.with_env_override(ev);
         }
