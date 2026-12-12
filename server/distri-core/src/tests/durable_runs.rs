@@ -315,7 +315,7 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
         .unwrap_or_default();
     let md = format!(
         "---\nname = \"{AGENT}\"\ndescription = \"durable test agent\"\nmax_iterations = 10\ntool_format = \"provider\"\n\
-         [model_settings]\nmodel = \"gpt-4.1-mini\"\n[tools]\nexternal = [\"*\"]\n{timeout}---\nDo the task.\n"
+         [model_settings]\nmodel = \"gpt-4.1-mini\"\n[tools]\nexternal = [\"*\"]\nbuiltin = [\"ask_user\", \"approval\"]\n{timeout}---\nDo the task.\n"
     );
     let def = parse_agent_markdown_content(&md).await.unwrap();
     orch.stores
@@ -1400,6 +1400,154 @@ async fn agent_card_advertises_durable_runs() {
         .unwrap()
         .get("durable_runs")
         .is_none());
+}
+
+/// A2: `ask_user` under durable runs: a `question` pending call with no
+/// deadline and `allow_text` made explicit, listed by `waiting_calls`; the
+/// answer resumes the run and the model sees it.
+#[tokio::test]
+async fn s40_ask_user_parks_as_a_question_and_the_answer_resumes() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call(
+                "call_ask",
+                "ask_user",
+                json!({"question": "Which game for page 3?", "choices": ["quiz", "memory"]}),
+            ),
+            final_answer("memory it is"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "make a lesson").await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    wait_for("park", || async {
+        h.store
+            .get_entry_sync(&task_id)
+            .is_some_and(|e| e.waiting_on.is_some())
+    })
+    .await;
+
+    let pending = h
+        .orch
+        .list_task_pending_calls(&task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, distri_types::PendingCallKind::Question);
+    assert_eq!(pending[0].tool_name.as_deref(), Some("ask_user"));
+    assert!(pending[0].deadline.is_none(), "a question does not expire");
+    assert_eq!(pending[0].request["input"]["allow_text"], json!(true));
+    assert_eq!(
+        pending[0].request["input"]["choices"],
+        json!(["quiz", "memory"])
+    );
+
+    let waiting = h.orch.waiting_calls(&task_id).await;
+    assert_eq!(waiting.len(), 1, "waiting_calls lists the question");
+    assert_eq!(waiting[0].tool_name, "ask_user");
+
+    let answer = ToolResponse::from_parts(
+        "call_ask".into(),
+        "ask_user".into(),
+        vec![Part::Data(json!({ "choice": "memory" }))],
+    );
+    let out = h
+        .orch
+        .clone()
+        .complete_tool_call("call_ask", answer)
+        .await
+        .unwrap();
+    assert_eq!(out, CompleteToolOutcome::Completed);
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+    let second = h.llm.seen(2);
+    assert_valid_transcript(&second, &["call_ask"]);
+    assert!(tool_result_text(&second, "call_ask").contains("memory"));
+}
+
+/// A2: `approval` parks as an `approval` pending call.
+#[tokio::test]
+async fn s41_approval_parks_as_an_approval() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call(
+                "call_ok",
+                "approval",
+                json!({"summary": "Publish 4 lessons", "details": "unit 3"}),
+            ),
+            final_answer("published"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "publish").await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    let pending = h
+        .orch
+        .list_task_pending_calls(&task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].kind, distri_types::PendingCallKind::Approval);
+    assert_eq!(pending[0].request["input"]["summary"], "Publish 4 lessons");
+    let answer = ToolResponse::from_parts(
+        "call_ok".into(),
+        "approval".into(),
+        vec![Part::Data(json!({ "approved": true }))],
+    );
+    h.orch
+        .clone()
+        .complete_tool_call("call_ok", answer)
+        .await
+        .unwrap();
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+    assert!(tool_result_text(&h.llm.seen(2), "call_ok").contains("approved"));
+}
+
+/// A2: a bad question is answered with an error at once, never parked.
+#[tokio::test]
+async fn s42_empty_question_is_an_error_not_a_park() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_ask", "ask_user", json!({"question": " "})),
+            final_answer("fine"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "ask nothing").await;
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+    assert!(h
+        .orch
+        .list_task_pending_calls(&task_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    assert!(tool_result_text(&h.llm.seen(2), "call_ask").contains("non-empty"));
+}
+
+/// A2: without durable runs `ask_user` is refused with a clear error.
+#[tokio::test]
+async fn s43_ask_user_is_refused_without_durable_runs() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_ask", "ask_user", json!({"question": "Which game?"})),
+            final_answer("went on"),
+        ]),
+        Opts {
+            durable: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "ask").await;
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+    let text = tool_result_text(&h.llm.seen(2), "call_ask");
+    assert!(text.contains("refused"), "{text}");
+    assert!(text.contains("DISTRI_DURABLE_RUNS"), "{text}");
 }
 
 // Keep the unused-import lint quiet for helpers some scenarios skip.

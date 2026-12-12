@@ -149,6 +149,7 @@ impl AgentOrchestrator {
                     c.kind,
                     distri_types::PendingCallKind::ClientTool
                         | distri_types::PendingCallKind::Approval
+                        | distri_types::PendingCallKind::Question
                 ) {
                     continue;
                 }

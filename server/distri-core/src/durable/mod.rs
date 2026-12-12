@@ -26,7 +26,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::agent::ExecutorContext;
 use crate::AgentError;
 
-pub use api::{CompleteToolError, CompleteToolOutcome};
+pub use api::{AnswerError, CompleteToolError, CompleteToolOutcome, PendingAnswer};
 pub use worker::{RunWorker, SegmentStart, TickReport};
 
 /// Host hook run before every resumed segment (B7, S1): re-establish the

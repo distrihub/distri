@@ -117,6 +117,8 @@ define_routes! {
     TaskPendingCalls  => "/tasks/{task_id}/pending-calls" { GET: Execute },
     /// Durable runs: a client claims a pending call before running it.
     PendingCallClaim  => "/pending-calls/{id}/claim" { POST: Execute },
+    /// A person answers a question (`ask_user`) or an approval: `{text? | choice? | approved?}`.
+    PendingCallAnswer => "/pending-calls/{id}/answer" { POST: Execute },
     /// Run tree: root tasks with their sub-agents and background forks.
     Runs              => "/runs" { GET: Execute },
     RunGet            => "/runs/{task_id}" { GET: Execute },
