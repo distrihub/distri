@@ -2014,6 +2014,16 @@ pub trait ConnectionTokenStore: Send + Sync + 'static {
         anyhow::bail!("per-user API-key sessions are not supported by this store")
     }
 
+    /// Remove `session_user`'s own API-key session on `connection` (a no-op
+    /// when there is none). Default: not supported.
+    async fn remove_user_api_key(
+        &self,
+        _connection: &Connection,
+        _session_user: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("per-user API-key sessions are not supported by this store")
+    }
+
     async fn store_oauth_state(
         &self,
         state_key: &str,

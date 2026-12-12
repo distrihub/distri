@@ -394,6 +394,9 @@ fn default_token_type() -> String {
 pub struct UserApiKeySession {
     pub api_key: String,
     pub expires_at: DateTime<Utc>,
+    /// Whatever the setter sent with the key, stored as is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 impl UserApiKeySession {

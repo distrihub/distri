@@ -1219,6 +1219,7 @@ mod tests {
                 distri_types::connections::UserApiKeySession {
                     api_key: key.to_string(),
                     expires_at: chrono::Utc::now() + expires_in,
+                    metadata: None,
                 },
             )
             .await

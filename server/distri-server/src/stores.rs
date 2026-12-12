@@ -199,6 +199,18 @@ impl ConnectionTokenStore for InMemoryConnectionTokenStore {
         Ok(())
     }
 
+    async fn remove_user_api_key(
+        &self,
+        connection: &distri_types::connections::Connection,
+        session_user: &str,
+    ) -> anyhow::Result<()> {
+        self.user_api_keys
+            .write()
+            .await
+            .remove(&(connection.id.to_string(), session_user.to_string()));
+        Ok(())
+    }
+
     async fn store_oauth_state(
         &self,
         state_key: &str,
