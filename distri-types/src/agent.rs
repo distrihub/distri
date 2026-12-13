@@ -993,6 +993,9 @@ pub const VALID_BUILTIN_TOOLS: &[&str] = &[
     "load_skill",
     // Connection & secrets
     "inject_connection_env",
+    // Questions the server asks a person (durable runs only; opt-in by name)
+    "ask_user",
+    "approval",
     // Logging
     "console_log",
     // Artifacts & filesystem

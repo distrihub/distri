@@ -26,7 +26,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::agent::ExecutorContext;
 use crate::AgentError;
 
-pub use api::{CompleteToolError, CompleteToolOutcome};
+pub use api::{AnswerError, CompleteToolError, CompleteToolOutcome, PendingAnswer};
 pub use worker::{RunWorker, SegmentStart, TickReport};
 
 /// Host hook run before every resumed segment (B7, S1): re-establish the
@@ -74,6 +74,15 @@ pub trait ResumeHook: Send + Sync {
     /// Default: always.
     async fn durable_enabled(&self, workspace_id: Option<&str>) -> bool {
         let _ = workspace_id;
+        true
+    }
+
+    /// Whether the request's caller is a person who may answer a question or
+    /// an approval (`ask_user`, `approval`): a host refuses credentials with no
+    /// person behind them (a run's own token, an execute-only key), so an agent
+    /// cannot grant its own approval. Client-tool calls are not affected.
+    /// Default: everyone.
+    async fn caller_is_person(&self) -> bool {
         true
     }
 

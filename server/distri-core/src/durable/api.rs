@@ -35,6 +35,13 @@ pub enum CompleteToolError {
     /// 409: canceled or interrupted.
     #[error("pending call {0} is closed")]
     Closed(String),
+    /// 403: a question or an approval answered by a credential with no person
+    /// behind it ([`super::ResumeHook::caller_is_person`]).
+    #[error("pending call {0} is answered by a person: this credential is not one")]
+    NotAPerson(String),
+    /// 400: the answer does not fit the question or approval it answers.
+    #[error("{0}")]
+    Invalid(String),
     /// 400 with the legacy "No pending external tool execution found" text.
     #[error("{}", not_found_message(.0))]
     NotFound(String),
@@ -50,6 +57,8 @@ impl CompleteToolError {
             CompleteToolError::Expired(_) => "expired",
             CompleteToolError::Closed(_) => "closed",
             CompleteToolError::NotFound(_) => "not_found",
+            CompleteToolError::Invalid(_) => "invalid",
+            CompleteToolError::NotAPerson(_) => "not_a_person",
             CompleteToolError::Other(_) => "error",
         }
     }
@@ -59,9 +68,201 @@ impl CompleteToolError {
             CompleteToolError::Conflict(_)
             | CompleteToolError::Expired(_)
             | CompleteToolError::Closed(_) => 409,
+            CompleteToolError::NotAPerson(_) => 403,
             _ => 400,
         }
     }
+}
+
+/// A person's answer to a question the server asked (`ask_user`) or an
+/// approval it asked for: `POST /pending-calls/{id}/answer`.
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct PendingAnswer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
+}
+
+/// An answer that was refused.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum AnswerError {
+    /// 404: no such call, or the caller cannot read its task.
+    #[error("pending call '{0}' not found")]
+    NotFound(String),
+    /// 400: the call is not a question or an approval (answer it with complete-tool).
+    #[error("pending call '{0}' is a {1} call, not a question or an approval")]
+    NotAQuestion(String, &'static str),
+    /// 400: the answer does not fit the question.
+    #[error("{0}")]
+    Invalid(String),
+    /// The completion was refused (409 conflict / expired / closed).
+    #[error(transparent)]
+    Complete(#[from] CompleteToolError),
+}
+
+impl AnswerError {
+    pub fn http_status(&self) -> u16 {
+        match self {
+            AnswerError::NotFound(_) => 404,
+            AnswerError::NotAQuestion(..) | AnswerError::Invalid(_) => 400,
+            AnswerError::Complete(CompleteToolError::NotFound(_)) => 404,
+            AnswerError::Complete(CompleteToolError::Invalid(_)) => 400,
+            AnswerError::Complete(CompleteToolError::NotAPerson(_)) => 403,
+            AnswerError::Complete(e) => e.http_status(),
+        }
+    }
+    pub fn status(&self) -> &'static str {
+        match self {
+            AnswerError::NotFound(_) => "not_found",
+            AnswerError::NotAQuestion(..) => "not_a_question",
+            AnswerError::Invalid(_) => "invalid",
+            AnswerError::Complete(e) => e.status(),
+        }
+    }
+}
+
+/// The tool result an answer gives `call`, or why it does not fit.
+pub fn answer_result(
+    call: &PendingCall,
+    answer: &PendingAnswer,
+) -> Result<serde_json::Value, AnswerError> {
+    use distri_types::PendingCallKind;
+    use serde_json::{json, Value};
+    let input = call.request.get("input").cloned().unwrap_or(Value::Null);
+    let text = answer
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    match call.kind {
+        PendingCallKind::Question => {
+            if answer.approved.is_some() {
+                return Err(AnswerError::Invalid(
+                    "a question is answered with `text` or `choice`, not `approved`".into(),
+                ));
+            }
+            match (&answer.choice, text) {
+                (Some(_), Some(_)) => Err(AnswerError::Invalid(
+                    "give either `text` or `choice`, not both".into(),
+                )),
+                (Some(choice), None) => {
+                    let choices: Vec<&str> = input
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    if !choices.contains(&choice.as_str()) {
+                        return Err(AnswerError::Invalid(format!(
+                            "`{choice}` is not one of the choices"
+                        )));
+                    }
+                    Ok(json!({ "choice": choice }))
+                }
+                (None, Some(text)) => {
+                    let allow_text = input
+                        .get("allow_text")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if !allow_text {
+                        return Err(AnswerError::Invalid(
+                            "this question takes one of its choices, not text".into(),
+                        ));
+                    }
+                    Ok(json!({ "text": text }))
+                }
+                (None, None) => Err(AnswerError::Invalid(
+                    "an answer needs `text` or `choice`".into(),
+                )),
+            }
+        }
+        PendingCallKind::Approval => {
+            if answer.choice.is_some() {
+                return Err(AnswerError::Invalid(
+                    "an approval is answered with `approved`, not `choice`".into(),
+                ));
+            }
+            let Some(approved) = answer.approved else {
+                return Err(AnswerError::Invalid(
+                    "an approval needs `approved: true|false`".into(),
+                ));
+            };
+            let mut v = json!({ "approved": approved });
+            if let Some(text) = text {
+                v["text"] = json!(text);
+            }
+            Ok(v)
+        }
+        other => Err(AnswerError::NotAQuestion(call.id.clone(), other.as_str())),
+    }
+}
+
+/// Read a tool response sent for a question or an approval (by
+/// `complete-tool`, an A2A DataPart or an A2A text answer) as an answer:
+/// `{text?, choice?, approved?}` data, or plain text. A text that is one of
+/// the question's choices is that choice; a yes/no text answers an approval.
+pub fn pending_answer_of(call: &PendingCall, response: &ToolResponse) -> PendingAnswer {
+    use distri_types::{Part, PendingCallKind};
+    use serde_json::Value;
+    let mut answer = PendingAnswer::default();
+    for part in &response.parts {
+        match part {
+            Part::Data(Value::String(t)) | Part::Text(t) if answer.text.is_none() => {
+                answer.text = Some(t.clone());
+            }
+            Part::Data(v @ Value::Object(_)) => {
+                if let Ok(a) = serde_json::from_value::<PendingAnswer>(v.clone()) {
+                    answer.text = answer.text.or(a.text);
+                    answer.choice = answer.choice.or(a.choice);
+                    answer.approved = answer.approved.or(a.approved);
+                }
+            }
+            _ => {}
+        }
+    }
+    resolve_answer(call, answer)
+}
+
+/// The same reading on every path (`/answer`, complete-tool, A2A): a text
+/// that is one of the question's choices is that choice; a plain yes/no text
+/// answers an approval.
+pub fn resolve_answer(call: &PendingCall, mut answer: PendingAnswer) -> PendingAnswer {
+    use distri_types::PendingCallKind;
+    use serde_json::Value;
+    let text = answer.text.as_deref().map(str::trim).unwrap_or("");
+    match call.kind {
+        PendingCallKind::Question if answer.choice.is_none() && !text.is_empty() => {
+            let input = call.request.get("input");
+            let is_choice = input
+                .and_then(|i| i.get("choices"))
+                .and_then(Value::as_array)
+                .is_some_and(|c| c.iter().any(|v| v.as_str() == Some(text)));
+            if is_choice {
+                answer.choice = Some(text.to_string());
+                answer.text = None;
+            }
+        }
+        PendingCallKind::Approval if answer.approved.is_none() => {
+            // The whole answer must be a plain yes or no: "Yes, but not
+            // lesson 4" is not an approval.
+            let word = text
+                .trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+                .to_ascii_lowercase();
+            match word.as_str() {
+                "yes" | "y" | "approve" | "approved" | "ok" | "okay" | "true" => {
+                    answer.approved = Some(true)
+                }
+                "no" | "n" | "deny" | "denied" | "reject" | "rejected" | "false" => {
+                    answer.approved = Some(false)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    answer
 }
 
 impl AgentOrchestrator {
@@ -113,6 +314,28 @@ impl AgentOrchestrator {
                 if !self.caller_can_read_task(&call.task_id).await {
                     return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
                 }
+                // A question or an approval takes only an answer that fits it,
+                // whichever way it arrives (`/answer`, `complete-tool`, A2A).
+                let asks_a_person = matches!(
+                    call.kind,
+                    distri_types::PendingCallKind::Question
+                        | distri_types::PendingCallKind::Approval
+                );
+                if asks_a_person && !durable.resume_hook.caller_is_person().await {
+                    return Err(CompleteToolError::NotAPerson(tool_call_id.to_string()));
+                }
+                let tool_response = if asks_a_person {
+                    let answer = pending_answer_of(&call, &tool_response);
+                    let value = answer_result(&call, &answer)
+                        .map_err(|e| CompleteToolError::Invalid(e.to_string()))?;
+                    ToolResponse::from_parts(
+                        tool_call_id.to_string(),
+                        call.tool_name.clone().unwrap_or_default(),
+                        vec![distri_types::Part::Data(value)],
+                    )
+                } else {
+                    tool_response
+                };
                 let by = distri_auth::context::current_user_id().unwrap_or_else(|| "client".into());
                 let outcome = durable
                     .pending_calls
@@ -158,6 +381,48 @@ impl AgentOrchestrator {
             }
             Err(e) => Err(CompleteToolError::Other(e)),
         }
+    }
+
+    /// Answer a question (`ask_user`) or an approval: the answer is checked
+    /// against the question, then completed through [`Self::complete_tool_call`]
+    /// (which checks the caller may read the task, and wakes the run).
+    pub async fn answer_pending_call(
+        self: Arc<Self>,
+        id: &str,
+        answer: &PendingAnswer,
+    ) -> Result<CompleteToolOutcome, AnswerError> {
+        let Some(durable) = self.durable.clone() else {
+            return Err(AnswerError::NotFound(id.to_string()));
+        };
+        let call = durable
+            .pending_calls
+            .get(id)
+            .await
+            .map_err(|e| AnswerError::Complete(CompleteToolError::Other(e.to_string())))?
+            .ok_or_else(|| AnswerError::NotFound(id.to_string()))?;
+        if !self.caller_can_read_task(&call.task_id).await {
+            return Err(AnswerError::NotFound(id.to_string()));
+        }
+        // A credential with no person behind it is told so before its answer
+        // is read (complete_tool_call checks again).
+        let asks_a_person = matches!(
+            call.kind,
+            distri_types::PendingCallKind::Question | distri_types::PendingCallKind::Approval
+        );
+        if asks_a_person && !durable.resume_hook.caller_is_person().await {
+            return Err(AnswerError::Complete(CompleteToolError::NotAPerson(
+                id.to_string(),
+            )));
+        }
+        let answer = resolve_answer(&call, answer.clone());
+        let result = answer_result(&call, &answer)?;
+        let tool_name = call.tool_name.clone().unwrap_or_default();
+        let response = ToolResponse::from_parts(
+            id.to_string(),
+            tool_name,
+            vec![distri_types::Part::Data(result)],
+        );
+        Ok(self.complete_tool_call(id, response).await?)
     }
 
     /// Pending calls of a thread the caller can read (`None`: no such thread
@@ -258,5 +523,131 @@ impl AgentOrchestrator {
                 .await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    #[test]
+    fn a_choice_typed_as_text_is_the_choice_on_every_path() {
+        let call = call(
+            PendingCallKind::Question,
+            serde_json::json!({"question": "Which?", "choices": ["quiz", "memory"], "allow_text": false}),
+        );
+        let a = super::resolve_answer(&call, a(Some(" quiz "), None, None));
+        assert_eq!(a.choice.as_deref(), Some("quiz"));
+        assert!(a.text.is_none());
+        assert!(super::answer_result(&call, &a).is_ok());
+    }
+
+    use super::*;
+    use distri_types::{PendingCallKind, PendingStatus};
+    use serde_json::json;
+
+    fn call(kind: PendingCallKind, input: serde_json::Value) -> PendingCall {
+        serde_json::from_value(json!({
+            "id": "c1", "workspace_id": null, "task_id": "t1", "thread_id": "th1",
+            "kind": kind, "tool_name": "ask_user",
+            "request": { "input": input }, "status": PendingStatus::Pending,
+            "result": null, "deadline": null, "claimed_by": null, "claimed_until": null,
+            "completed_by": null, "created_at": chrono::Utc::now(), "completed_at": null
+        }))
+        .unwrap()
+    }
+
+    fn a(text: Option<&str>, choice: Option<&str>, approved: Option<bool>) -> PendingAnswer {
+        PendingAnswer {
+            text: text.map(String::from),
+            choice: choice.map(String::from),
+            approved,
+        }
+    }
+
+    #[test]
+    fn question_answers() {
+        let q = call(
+            PendingCallKind::Question,
+            json!({"question": "q", "choices": ["x", "y"], "allow_text": true}),
+        );
+        assert_eq!(
+            answer_result(&q, &a(Some("hi"), None, None)).unwrap(),
+            json!({"text": "hi"})
+        );
+        assert_eq!(
+            answer_result(&q, &a(None, Some("y"), None)).unwrap(),
+            json!({"choice": "y"})
+        );
+        assert!(answer_result(&q, &a(None, Some("z"), None)).is_err());
+        assert!(answer_result(&q, &a(Some("hi"), Some("x"), None)).is_err());
+        assert!(answer_result(&q, &a(None, None, Some(true))).is_err());
+        assert!(answer_result(&q, &a(Some("  "), None, None)).is_err());
+        let closed = call(
+            PendingCallKind::Question,
+            json!({"question": "q", "choices": ["x"], "allow_text": false}),
+        );
+        assert!(answer_result(&closed, &a(Some("hi"), None, None)).is_err());
+    }
+
+    #[test]
+    fn answers_read_from_any_response() {
+        let q = call(
+            PendingCallKind::Question,
+            json!({"question": "q", "choices": ["quiz", "memory"], "allow_text": true}),
+        );
+        let resp = |parts: Vec<distri_types::Part>| {
+            ToolResponse::from_parts("c1".into(), "ask_user".into(), parts)
+        };
+        let a = pending_answer_of(
+            &q,
+            &resp(vec![distri_types::Part::Data(json!({"text": "memory"}))]),
+        );
+        assert_eq!(
+            a.choice.as_deref(),
+            Some("memory"),
+            "a text that is a choice is the choice"
+        );
+        let a = pending_answer_of(&q, &resp(vec![distri_types::Part::Text("chess".into())]));
+        assert_eq!(a.text.as_deref(), Some("chess"));
+        let ap = call(PendingCallKind::Approval, json!({"summary": "s"}));
+        let a = pending_answer_of(
+            &ap,
+            &resp(vec![distri_types::Part::Data(json!({"text": "Yes!"}))]),
+        );
+        assert_eq!(a.approved, Some(true));
+        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Text("No.".into())]));
+        assert_eq!(a.approved, Some(false));
+        let a = pending_answer_of(
+            &ap,
+            &resp(vec![distri_types::Part::Text(
+                "Yes, but not lesson 4".into(),
+            )]),
+        );
+        assert!(
+            answer_result(&ap, &a).is_err(),
+            "a qualified yes is not an approval"
+        );
+        let a = pending_answer_of(
+            &ap,
+            &resp(vec![distri_types::Part::Data(json!({"text": "maybe"}))]),
+        );
+        assert!(
+            answer_result(&ap, &a).is_err(),
+            "an approval needs a yes or a no"
+        );
+    }
+
+    #[test]
+    fn approval_answers() {
+        let c = call(PendingCallKind::Approval, json!({"summary": "s"}));
+        assert_eq!(
+            answer_result(&c, &a(Some("ok"), None, Some(false))).unwrap(),
+            json!({"approved": false, "text": "ok"})
+        );
+        assert!(answer_result(&c, &a(Some("ok"), None, None)).is_err());
+        let tool = call(PendingCallKind::ClientTool, json!({}));
+        assert!(matches!(
+            answer_result(&tool, &a(Some("x"), None, None)),
+            Err(AnswerError::NotAQuestion(..))
+        ));
     }
 }
