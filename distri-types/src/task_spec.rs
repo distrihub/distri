@@ -182,4 +182,30 @@ zippy_push_lessons = "Saving the lessons as drafts"
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].title.as_deref(), Some("New"));
     }
+
+    #[test]
+    fn outputs_keep_only_safe_urls_and_bounded_sizes() {
+        use crate::{Part, TaskOutput};
+        let long = "x".repeat(TaskOutput::MAX_FIELD + 1);
+        let parts = vec![Part::Data(json!({"outputs": [
+            {"kind": "a", "id": "1", "url": "javascript:alert(1)"},
+            {"kind": "a", "id": "2", "url": "HTTPS://ok/2", "title": long},
+            {"kind": "a", "id": long},
+            {"kind": "a", "id": "3", "url": "data:text/html,x"},
+        ]}))];
+        let found = TaskOutput::in_parts(&parts);
+        assert_eq!(found.len(), 3, "an id past the limit is skipped");
+        assert_eq!(found[0].url, None, "a javascript: url is dropped");
+        assert_eq!(found[1].url.as_deref(), Some("HTTPS://ok/2"));
+        assert_eq!(found[1].title.as_ref().unwrap().chars().count(), TaskOutput::MAX_FIELD);
+        assert_eq!(found[2].url, None);
+
+        let many: Vec<TaskOutput> = (0..TaskOutput::MAX_OUTPUTS + 10)
+            .map(|i| TaskOutput { kind: "k".into(), id: i.to_string(), title: None, url: None })
+            .collect();
+        let merged = TaskOutput::merge(vec![], many);
+        assert_eq!(merged.len(), TaskOutput::MAX_OUTPUTS);
+        let replaced = TaskOutput::merge(merged, vec![TaskOutput { kind: "k".into(), id: "0".into(), title: Some("t".into()), url: None }]);
+        assert_eq!(replaced[0].title.as_deref(), Some("t"), "a known output is still replaced at the cap");
+    }
 }

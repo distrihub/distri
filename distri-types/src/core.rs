@@ -706,7 +706,7 @@ pub struct TaskOutput {
 impl TaskOutput {
     /// The `outputs` a tool result names: a data part's `outputs`, or a text
     /// part's when the text is a JSON object. An entry without a `kind` and an
-    /// `id` is skipped; a numeric id is kept as text.
+    /// `id` is skipped; a numeric id is kept as text. At most [`Self::MAX_OUTPUTS`].
     pub fn in_parts(parts: &[Part]) -> Vec<TaskOutput> {
         let mut found = Vec::new();
         for part in parts {
@@ -723,33 +723,52 @@ impl TaskOutput {
                 found.extend(list.iter().filter_map(Self::from_value));
             }
         }
+        found.truncate(Self::MAX_OUTPUTS);
         found
     }
 
+    /// An entry a tool result names, when it is well formed: `kind` and `id` of at most
+    /// [`Self::MAX_FIELD`] characters, a `title` cut to that length, and a `url` only when
+    /// it is `https:` or `http:` (a tool result is not trusted: clients render the url as
+    /// a link, so a `javascript:` url is dropped).
     fn from_value(v: &Value) -> Option<TaskOutput> {
         let text = |k: &str| match v.get(k)? {
             Value::String(s) if !s.is_empty() => Some(s.clone()),
             Value::Number(n) => Some(n.to_string()),
             _ => None,
         };
+        let short = |s: String| (s.chars().count() <= Self::MAX_FIELD).then_some(s);
+        let url = text("url").filter(|u| {
+            let lower = u.trim().to_ascii_lowercase();
+            u.len() <= Self::MAX_URL && (lower.starts_with("https://") || lower.starts_with("http://"))
+        });
         Some(TaskOutput {
-            kind: text("kind")?,
-            id: text("id")?,
-            title: text("title"),
-            url: text("url"),
+            kind: short(text("kind")?)?,
+            id: short(text("id")?)?,
+            title: text("title").map(|t| t.chars().take(Self::MAX_FIELD).collect()),
+            url,
         })
     }
 
+    /// Longest `kind`, `id` and `title`.
+    pub const MAX_FIELD: usize = 200;
+    /// Longest `url`.
+    pub const MAX_URL: usize = 2048;
+    /// Most outputs one task keeps.
+    pub const MAX_OUTPUTS: usize = 100;
+
     /// `existing` with `new` added; an output already there (same kind and id)
-    /// is replaced in place.
+    /// is replaced in place. At most [`Self::MAX_OUTPUTS`] are kept: new ones past
+    /// that are dropped.
     pub fn merge(mut existing: Vec<TaskOutput>, new: Vec<TaskOutput>) -> Vec<TaskOutput> {
         for out in new {
             match existing
-                .iter_mut()
-                .find(|e| e.kind == out.kind && e.id == out.id)
+                .iter()
+                .position(|e| e.kind == out.kind && e.id == out.id)
             {
-                Some(e) => *e = out,
-                None => existing.push(out),
+                Some(i) => existing[i] = out,
+                None if existing.len() < Self::MAX_OUTPUTS => existing.push(out),
+                None => {}
             }
         }
         existing

@@ -176,10 +176,10 @@ mod tests {
             TaskListFilter { statuses: Some(vec![TaskStatus::Pending]), ..Default::default() },
         )
         .await;
-        assert_eq!(queued, sorted(&[&l1, &l2]));
+        assert_eq!(queued, sorted(&[&l1, &l2, &plain]));
 
         let all = list(&store, TaskListFilter::default()).await;
-        assert_eq!(all.len(), 3, "the carrier is left out");
+        assert_eq!(all.len(), 4, "the carrier is left out");
 
         // Newest first, cut in SQL.
         let first = tasks
