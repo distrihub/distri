@@ -700,9 +700,11 @@ async fn the_rendered_scratchpad_keeps_four_declared_calls_of_16k() {
 async fn a_later_result_reusing_a_server_calls_id_is_not_stored_or_kept() {
     use crate::agent::context_size_manager::{pinned_parts, ContextSizeManager};
 
+    // `pick` is a declared client tool whose answer comes after the inline
+    // timeout, in a later message.
     let ctx = with_tools(vec![
         arc(ServerPersonTool("ask_user")),
-        arc(client_tool("pick", None)),
+        arc(client_tool("pick", Some(ClientPersonWait::Question))),
     ])
     .await;
     let step = |id: &str, parts: Vec<Part>| ExecutionResult {
@@ -762,6 +764,10 @@ async fn a_later_result_reusing_a_server_calls_id_is_not_stored_or_kept() {
         }
         other => panic!("{other:?}"),
     }
+    assert_eq!(
+        late.entry_kind.as_deref(),
+        Some(crate::agent::context_size_manager::CLIENT_ANSWER_ENTRY_KIND)
+    );
 
     // Compaction: a result written apart from its call (as an older message
     // path stored them) is not a pin, and the real answer is the one kept.
@@ -779,6 +785,10 @@ async fn a_later_result_reusing_a_server_calls_id_is_not_stored_or_kept() {
     let pinned = serde_json::to_string(&pins).unwrap();
     assert!(pinned.contains("REAL-APPROVAL"));
     assert!(!pinned.contains("SPOOFED"));
+    assert!(
+        pinned.contains("teal"),
+        "the late valid answer is paired with its call: {pinned}"
+    );
     let trimmed = ContextSizeManager::with_max_tokens(200)
         .with_preserved_tools(ctx.preserved_tools().await)
         .trim_scratchpad_entries(&with_stray);
@@ -786,4 +796,125 @@ async fn a_later_result_reusing_a_server_calls_id_is_not_stored_or_kept() {
         &trimmed, None, None,
     );
     assert!(text.contains("REAL-APPROVAL"), "{text}");
+    assert!(
+        text.contains("teal"),
+        "the late answer is still there after compaction: {text}"
+    );
+
+    // A stray result written apart from its call before this check existed
+    // (an ordinary entry) is never paired.
+    let mut stray_only = entries.clone();
+    stray_only.retain(|e| e.entry_kind.as_deref() != Some("client_answer"));
+    stray_only.push(entry_of(
+        9_999_999_999_998,
+        vec![result_part("c-open", "pick", json!({"colour": "STRAY"}))],
+    ));
+    let rest: Vec<_> = stray_only.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &ctx.preserved_tools().await, 4);
+    assert!(!serde_json::to_string(&pins).unwrap().contains("STRAY"));
+}
+
+/// When every result a message carries is for no open call, the request
+/// fails with a validation error naming them; nothing is stored.
+#[tokio::test]
+async fn a_message_whose_results_are_all_dropped_is_a_validation_error() {
+    let ctx = with_tools(vec![arc(ServerPersonTool("ask_user"))]).await;
+    ctx.store_execution_result(&ExecutionResult {
+        step_id: "s".into(),
+        parts: vec![
+            call_part("c-ask", "ask_user", json!({})),
+            result_part("c-ask", "ask_user", json!({"answer": "yes"})),
+        ],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 0,
+    })
+    .await
+    .unwrap();
+    let before = ctx.get_scratchpad_entries().await.unwrap().len();
+    let err = ctx
+        .store_client_tool_results(
+            "late",
+            vec![
+                result_part("c-ask", "ask_user", json!({"answer": "no"})),
+                result_part("ghost", "pick", json!({})),
+            ],
+        )
+        .await
+        .expect_err("all dropped");
+    assert!(matches!(err, crate::AgentError::Validation(_)), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("c-ask") && text.contains("ghost"),
+        "names the ids: {text}"
+    );
+    assert_eq!(ctx.get_scratchpad_entries().await.unwrap().len(), before);
+}
+
+/// A scratchpad that cannot be read.
+#[derive(Debug)]
+struct FailingScratchpad;
+
+#[async_trait::async_trait]
+impl distri_types::stores::ScratchpadStore for FailingScratchpad {
+    async fn add_entry(
+        &self,
+        _thread_id: &str,
+        _entry: distri_types::ScratchpadEntry,
+    ) -> Result<(), crate::AgentError> {
+        Ok(())
+    }
+    async fn clear_entries(&self, _thread_id: &str) -> Result<(), crate::AgentError> {
+        Ok(())
+    }
+    async fn get_entries(
+        &self,
+        _thread_id: &str,
+        _task_id: &str,
+        _limit: Option<usize>,
+    ) -> Result<Vec<distri_types::ScratchpadEntry>, crate::AgentError> {
+        Err(crate::AgentError::Execution(
+            "scratchpad unavailable".into(),
+        ))
+    }
+    async fn get_all_entries(
+        &self,
+        _thread_id: &str,
+        _limit: Option<usize>,
+    ) -> Result<Vec<distri_types::ScratchpadEntry>, crate::AgentError> {
+        Err(crate::AgentError::Execution(
+            "scratchpad unavailable".into(),
+        ))
+    }
+    async fn replace_entries(
+        &self,
+        _thread_id: &str,
+        _task_id: &str,
+        _new_entries: Vec<distri_types::ScratchpadEntry>,
+    ) -> Result<(), crate::AgentError> {
+        Ok(())
+    }
+}
+
+/// A scratchpad read that fails fails the request (the client retries); it
+/// is never taken as "no open calls" with the answer dropped.
+#[tokio::test]
+async fn a_failed_scratchpad_read_fails_the_request() {
+    let base = make_test_context().await;
+    let mut stores = base.orchestrator.as_ref().unwrap().stores.clone();
+    stores.scratchpad_store = Arc::new(FailingScratchpad);
+    let orch = crate::AgentOrchestratorBuilder::default()
+        .with_stores(stores)
+        .build()
+        .await
+        .unwrap();
+    let ctx = ExecutorContext {
+        orchestrator: Some(Arc::new(orch)),
+        ..Default::default()
+    };
+    let err = ctx
+        .store_client_tool_results("late", vec![result_part("c-open", "pick", json!({}))])
+        .await
+        .expect_err("the read error is returned");
+    assert!(err.to_string().contains("scratchpad unavailable"), "{err}");
 }

@@ -1475,16 +1475,30 @@ impl ExecutorContext {
     /// Store the tool results a client sends in a message (not through
     /// `complete_tool_call`). Only the answer to an open call of this task is
     /// stored: a call the model made here that has no result yet, once, under
-    /// the call's own name. Any other result (an id no call has, a call
-    /// already answered, such as a server question's) is dropped, never
-    /// stored as sent. Returns how many were stored.
+    /// the call's own name, in an entry marked
+    /// [`crate::agent::context_size_manager::CLIENT_ANSWER_ENTRY_KIND`] so
+    /// compaction pairs it with its call. Any other result (an id no call
+    /// has, a call already answered, such as a server question's) is never
+    /// stored as sent: when some are accepted the rest are dropped and
+    /// logged; when none is, the request fails with a validation error naming
+    /// them. A failed scratchpad read fails the request too (the client
+    /// retries) rather than dropping a valid answer. Returns how many were
+    /// stored.
     pub async fn store_client_tool_results(
         &self,
         step_id: &str,
         parts: Vec<Part>,
     ) -> Result<usize, AgentError> {
-        let entries = self.get_scratchpad_entries().await.unwrap_or_default();
+        let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
+            "Orchestrator not initialized".to_string(),
+        ))?;
+        let entries = orchestrator
+            .stores
+            .scratchpad_store
+            .get_entries(&self.thread_id, &self.task_id, None)
+            .await?;
         let mut open = crate::agent::context_size_manager::open_calls(&entries);
+        let mut dropped: Vec<String> = Vec::new();
         let accepted: Vec<Part> = parts
             .into_iter()
             .filter_map(|part| match part {
@@ -1494,12 +1508,7 @@ impl ExecutorContext {
                         Some(Part::ToolResult(r))
                     }
                     None => {
-                        tracing::warn!(
-                            task_id = %self.task_id,
-                            tool_call_id = %r.tool_call_id,
-                            tool_name = %r.tool_name,
-                            "client tool result for no open call of this task dropped"
-                        );
+                        dropped.push(r.tool_call_id.clone());
                         None
                     }
                 },
@@ -1507,22 +1516,47 @@ impl ExecutorContext {
             })
             .collect();
         if accepted.is_empty() {
-            return Ok(0);
+            if dropped.is_empty() {
+                return Ok(0);
+            }
+            return Err(AgentError::Validation(format!(
+                "not_found: no open tool call for tool result(s) {}",
+                dropped.join(", ")
+            )));
+        }
+        if !dropped.is_empty() {
+            tracing::warn!(
+                task_id = %self.task_id,
+                dropped = %dropped.join(", "),
+                "client tool results for no open call of this task dropped"
+            );
         }
         let stored = accepted.len();
-        self.store_execution_result(&ExecutionResult {
-            step_id: step_id.to_string(),
-            status: distri_types::ExecutionStatus::Success,
-            parts: accepted,
-            timestamp: chrono::Utc::now().timestamp_millis(),
-            reason: None,
-        })
+        self.store_execution_result_as(
+            &ExecutionResult {
+                step_id: step_id.to_string(),
+                status: distri_types::ExecutionStatus::Success,
+                parts: accepted,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+                reason: None,
+            },
+            crate::agent::context_size_manager::CLIENT_ANSWER_ENTRY_KIND,
+        )
         .await?;
         Ok(stored)
     }
 
     /// Store execution result compacted in the scratchpad.
     pub async fn store_execution_result(&self, result: &ExecutionResult) -> Result<(), AgentError> {
+        self.store_execution_result_as(result, "execution").await
+    }
+
+    /// [`Self::store_execution_result`] under this `entry_kind`.
+    async fn store_execution_result_as(
+        &self,
+        result: &ExecutionResult,
+        entry_kind: &str,
+    ) -> Result<(), AgentError> {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
         // A tool result is kept whole up to the run's budget (a share of
@@ -1576,7 +1610,7 @@ impl ExecutorContext {
             entry_type: ScratchpadEntryType::Execution(exec_entry),
             task_id: self.task_id.clone(),
             parent_task_id: self.parent_task_id.clone(),
-            entry_kind: Some("execution".to_string()),
+            entry_kind: Some(entry_kind.to_string()),
         };
         let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
             "Orchestrator not intialized".to_string(),

@@ -230,8 +230,9 @@ type Slot = (usize, usize);
 /// - A call's kind comes from its tool name in `preserved` (calls are the
 ///   model's: a `ToolCall` part or a plan step's call). A result is pinned
 ///   only in the same entry as its call (the engine writes a step's calls
-///   and results together, inline and on a durable fold), under the call's
-///   name: the name and id a client puts on a result decide nothing (a
+///   and results together, inline and on a durable fold), or in a checked
+///   client answer entry ([`CLIENT_ANSWER_ENTRY_KIND`]) after its call, and
+///   always under the call's name: the name and id a client puts on a result decide nothing (a
 ///   result labelled `ask_user` is not a server answer, and a result sent
 ///   later reusing a call's id is not that call's answer).
 /// - Per call id, only the newest copy of the call (a plan step's call and
@@ -269,6 +270,48 @@ pub fn pinned_parts(
             .collect()
     }
 
+    // Calls by id with where they first appear, for the checked client
+    // answers stored apart from their call ([`CLIENT_ANSWER_ENTRY_KIND`]).
+    let mut first_call: HashMap<&str, (usize, &str)> = HashMap::new();
+    for (position, (_, entry)) in entries.iter().enumerate() {
+        let calls: Vec<&distri_types::ToolCall> = match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => exec
+                .execution_result
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::ToolCall(c) => Some(c),
+                    _ => None,
+                })
+                .collect(),
+            ScratchpadEntryType::PlanStep(step) => match &step.action {
+                Action::ToolCalls { tool_calls } => tool_calls.iter().collect(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        for c in calls {
+            first_call
+                .entry(c.tool_call_id.as_str())
+                .or_insert((position, c.tool_name.as_str()));
+        }
+    }
+    // The call a result answers: in its own entry; for a checked client
+    // answer, also a call made before it.
+    let call_of = |position: usize,
+                   entry: &ScratchpadEntry,
+                   calls_here: &HashMap<String, String>,
+                   id: &str|
+     -> Option<String> {
+        calls_here.get(id).cloned().or_else(|| {
+            (entry.entry_kind.as_deref() == Some(CLIENT_ANSWER_ENTRY_KIND))
+                .then(|| first_call.get(id))
+                .flatten()
+                .filter(|(at, _)| *at < position)
+                .map(|(_, name)| name.to_string())
+        })
+    };
+
     // Newest first: pick the call and result copies to keep.
     let mut kept_call: HashMap<&str, Slot> = HashMap::new();
     let mut kept_result: HashMap<&str, Slot> = HashMap::new();
@@ -299,9 +342,8 @@ pub fn pinned_parts(
                         }
                         Part::ToolResult(r) => (
                             r.tool_call_id.as_str(),
-                            calls_here
-                                .get(&r.tool_call_id)
-                                .and_then(|name| kind_of_tool(name)),
+                            call_of(position, entry, &calls_here, &r.tool_call_id)
+                                .and_then(|name| kind_of_tool(&name)),
                             false,
                         ),
                         _ => continue,
@@ -384,8 +426,10 @@ pub fn pinned_parts(
                             exec.execution_result.parts.push(Part::ToolCall(c));
                         }
                         Part::ToolResult(mut r) if results.contains(&(position, i)) => {
-                            if let Some(name) = calls_here.get(&r.tool_call_id) {
-                                r.tool_name = name.clone();
+                            if let Some(name) =
+                                call_of(position, entry, &calls_here, &r.tool_call_id)
+                            {
+                                r.tool_name = name;
                             }
                             if let Some(budget) = result_budget.get(&r.tool_call_id) {
                                 r.parts = cap_parts_total(&r.parts, *budget);
@@ -427,6 +471,13 @@ pub fn pinned_parts(
     }
     pins
 }
+
+/// The `entry_kind` of an entry holding checked client answers
+/// ([`crate::agent::ExecutorContext::store_client_tool_results`]): each
+/// result in it answers a call the model made earlier in the task that had no
+/// result yet. Compaction pairs these with their call; any other result
+/// counts only next to its call.
+pub const CLIENT_ANSWER_ENTRY_KIND: &str = "client_answer";
 
 /// The open calls in `entries`: calls the model made (`ToolCall` parts and
 /// plan-step calls) with no result for their id yet, by id -> tool name.
