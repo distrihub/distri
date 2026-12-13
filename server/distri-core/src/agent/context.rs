@@ -1719,19 +1719,10 @@ impl ExecutorContext {
                     // trimmed tail.
                     // An entry kept only in part (its person-tool calls) is
                     // summarized too, so the rest of it is not lost.
-                    let kept: std::collections::HashMap<i64, String> = result
-                        .entries
-                        .iter()
-                        .map(|e| (e.timestamp, serde_json::to_string(e).unwrap_or_default()))
-                        .collect();
-                    let dropped: Vec<distri_types::ScratchpadEntry> = entries
-                        .iter()
-                        .filter(|e| {
-                            kept.get(&e.timestamp)
-                                .is_none_or(|k| *k != serde_json::to_string(e).unwrap_or_default())
-                        })
-                        .cloned()
-                        .collect();
+                    let dropped = crate::agent::context_size_manager::dropped_entries(
+                        &entries,
+                        &result.entries,
+                    );
 
                     match crate::agent::compaction::perform_tier2_summarization(
                         &dropped,
@@ -1745,10 +1736,15 @@ impl ExecutorContext {
                             // so build_native_history_messages renders the
                             // `[Context summary — N earlier entries compacted]` line.
                             let summary_entry = distri_types::ScratchpadEntry {
-                                timestamp: dropped
-                                    .first()
-                                    .map(|e| e.timestamp)
-                                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                                // Where the dropped entries were, on a
+                                // timestamp no other entry has.
+                                timestamp: crate::agent::context_size_manager::unique_timestamp(
+                                    dropped
+                                        .first()
+                                        .map(|e| e.timestamp)
+                                        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                                    entries.iter().chain(final_entries.iter()),
+                                ),
                                 entry_type: distri_types::ScratchpadEntryType::Summary(
                                     summary.clone(),
                                 ),

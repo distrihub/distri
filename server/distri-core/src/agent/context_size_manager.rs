@@ -73,6 +73,36 @@ pub fn scratchpad_token_limit_for_agent(agent: &StandardDefinition) -> usize {
     )
 }
 
+/// The entries of `before` that compaction did not keep as they were: dropped,
+/// or kept only in part ([`preserved_part`]). Compared by content, never by
+/// timestamp: a summary or a reduced entry may share one with another entry.
+pub fn dropped_entries(
+    before: &[ScratchpadEntry],
+    kept: &[ScratchpadEntry],
+) -> Vec<ScratchpadEntry> {
+    let serialize = |e: &ScratchpadEntry| serde_json::to_string(e).unwrap_or_default();
+    let kept: HashSet<String> = kept.iter().map(serialize).collect();
+    before
+        .iter()
+        .filter(|e| !kept.contains(&serialize(e)))
+        .cloned()
+        .collect()
+}
+
+/// `preferred`, or the nearest earlier timestamp no entry of `taken` has: a
+/// new entry (a Tier 2 summary) never shares a timestamp with another.
+pub fn unique_timestamp<'a>(
+    preferred: i64,
+    taken: impl IntoIterator<Item = &'a ScratchpadEntry>,
+) -> i64 {
+    let taken: HashSet<i64> = taken.into_iter().map(|e| e.timestamp).collect();
+    let mut timestamp = preferred;
+    while taken.contains(&timestamp) {
+        timestamp -= 1;
+    }
+    timestamp
+}
+
 /// The SkillContext entries of `entries`, one per skill: the latest, in
 /// their original order. Older copies of a skill re-injected again are dead
 /// weight (7.45k tokens a cycle on staging).
@@ -1408,5 +1438,85 @@ mod tests {
         assert_eq!(skills(&reset.entries), vec![40, 41], "reset");
         let trimmed = manager_at_ratio(&entries, 4.0).trim_scratchpad_entries(&entries);
         assert_eq!(skills(&trimmed), vec![40, 41], "trim");
+    }
+
+    /// Re-review (a): Tier 2 picks what it summarizes by content, and its
+    /// summary takes a timestamp no entry has, so an entry kept only in part
+    /// is never merged with the summary on the next Tier 2. Two rounds.
+    #[test]
+    fn tier2_selection_survives_a_partly_kept_entry_twice() {
+        let fetch = Part::ToolResult(distri_types::ToolResponse::direct(
+            "c-fetch".into(),
+            "fetch".into(),
+            serde_json::json!({"page": "p".repeat(8_000)}),
+        ));
+        let mut before = vec![
+            create_test_task_entry(),
+            tool_entry(2, vec![answer("c-approval", "approval"), fetch]),
+        ];
+        before.extend((10..30).map(|i| create_large_execution_entry(i, "task_1")));
+        let total =
+            ContextSizeManager::with_max_tokens(usize::MAX / 2).estimate_scratchpad_tokens(&before);
+        let manager =
+            ContextSizeManager::with_max_tokens(total / 4).with_preserved_tools(preserved());
+
+        let summary = |ts: i64| ScratchpadEntry {
+            timestamp: ts,
+            entry_type: ScratchpadEntryType::Summary(distri_types::CompactionSummary {
+                summary_text: format!("summary at {ts}"),
+                entries_summarized: 1,
+                from_timestamp: ts,
+                to_timestamp: ts,
+                tokens_saved: 0,
+            }),
+            task_id: "task_1".to_string(),
+            parent_task_id: None,
+            entry_kind: Some("summary".to_string()),
+        };
+        let partly_kept = |kept: &[ScratchpadEntry]| -> ScratchpadEntry {
+            kept.iter()
+                .find(|e| e.timestamp == 2)
+                .cloned()
+                .expect("the approval's step is kept in part")
+        };
+
+        // Round 1: the mixed step is kept in part, so it is summarized.
+        let kept = manager.trim_scratchpad_entries(&before);
+        let reduced = partly_kept(&kept);
+        let dropped = dropped_entries(&before, &kept);
+        assert!(
+            dropped.iter().any(|e| e.timestamp == 2),
+            "the fetch is summarized"
+        );
+        // The old rule put the summary on dropped[0]'s timestamp: 2, the
+        // partly kept entry's.
+        assert_eq!(dropped[0].timestamp, 2);
+        let ts = unique_timestamp(dropped[0].timestamp, before.iter().chain(kept.iter()));
+        assert!(before.iter().chain(kept.iter()).all(|e| e.timestamp != ts));
+        let mut after = vec![summary(ts)];
+        after.extend(kept);
+
+        // Round 2: the reduced entry is kept as it is, never dropped or
+        // confused with the summary.
+        after.extend((40..45).map(|i| create_large_execution_entry(i, "task_1")));
+        let kept2 = manager.trim_scratchpad_entries(&after);
+        assert_eq!(
+            serde_json::to_string(&partly_kept(&kept2)).unwrap(),
+            serde_json::to_string(&reduced).unwrap(),
+            "kept as it was"
+        );
+        let dropped2 = dropped_entries(&after, &kept2);
+        assert!(
+            !dropped2
+                .iter()
+                .any(|e| serde_json::to_string(e).unwrap()
+                    == serde_json::to_string(&reduced).unwrap()),
+            "the partly kept entry is not dropped"
+        );
+        let ts2 = unique_timestamp(
+            dropped2.first().map(|e| e.timestamp).unwrap_or(0),
+            after.iter().chain(kept2.iter()),
+        );
+        assert!(after.iter().chain(kept2.iter()).all(|e| e.timestamp != ts2));
     }
 }
