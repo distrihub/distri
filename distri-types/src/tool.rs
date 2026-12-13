@@ -78,9 +78,10 @@ pub trait Tool: Send + Sync + std::fmt::Debug + std::any::Any {
     /// A client tool whose definition says it waits on a person
     /// ([`crate::ExternalTool::waits_on_person`]). Only a client tool
     /// declares it; wrappers (integration, MCP) never forward it. Unlike
-    /// [`Self::waits_on_person`] it does not change how the call runs: it
-    /// only keeps the call and result through compaction and exempts the
-    /// tool from the repeated-call guard.
+    /// [`Self::waits_on_person`] it does not change how the call runs or is
+    /// authorised, and it is not exempt from the repeated-call guard: it is a
+    /// client's claim, and only keeps the latest calls and results through
+    /// compaction.
     fn client_waits_on_person(&self) -> Option<crate::ClientPersonWait> {
         None
     }

@@ -35,11 +35,16 @@ pub struct ExternalTool {
     pub prompt: Option<String>,
     /// The client says this tool waits on a person (`"approval"` or
     /// `"question"`), e.g. a `confirm_plan` the user answers. The run keeps
-    /// its call and result through compaction (capped) and never refuses it
-    /// as a repeated call. It changes nothing else: the client still answers
-    /// the call, and the run parks as for any client tool. It holds for the
-    /// request that sends it, and for that request's sub-agents, which share
-    /// its client tools (the same client answers them).
+    /// its latest calls and results through compaction (a few, each capped).
+    ///
+    /// It is the client's claim, never proof that a person answered: nothing
+    /// about how the call is answered or authorised changes (whether the
+    /// answer comes from a person is still decided from the caller's token,
+    /// `ResumeHook::caller_is_person`), the client still answers the call,
+    /// the run parks as for any client tool, and the repeated-call guard
+    /// treats it like any other tool. It holds for the request that sends it,
+    /// and for that request's sub-agents, which share its client tools (the
+    /// same client answers them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on_person: Option<ClientPersonWait>,
 }

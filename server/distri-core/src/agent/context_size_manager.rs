@@ -75,8 +75,10 @@ pub fn preserved_tools(tools: &[Arc<dyn distri_types::Tool>]) -> HashMap<String,
 }
 
 /// The names of the run's person tools ([`preserved_tools`]). Compaction
-/// keeps their calls and results like the task entry, storage keeps them
-/// whole (up to a cap), and the repeated-call guard never refuses them.
+/// keeps their calls and results like the task entry (a declared client
+/// tool's latest [`CLIENT_PERSON_PINS_MAX_CALLS`]), and storage keeps them
+/// whole up to a cap. Only server person tools are exempt from the
+/// repeated-call guard ([`crate::agent::tool_repeat_guard::is_exempt`]).
 pub fn preserved_tool_names(tools: &[Arc<dyn distri_types::Tool>]) -> HashSet<String> {
     preserved_tools(tools).into_keys().collect()
 }
@@ -213,21 +215,22 @@ pub fn preserved_part(
     entry: &ScratchpadEntry,
     preserved: &HashMap<String, PersonTool>,
 ) -> Option<ScratchpadEntry> {
-    preserved_part_of(entry, preserved, &|_| true)
+    preserved_part_of(entry, preserved, &|_, _| true)
 }
 
-/// [`preserved_part`], keeping only the tools whose kind `kinds` accepts.
+/// [`preserved_part`], keeping only the calls `allow` accepts (by the tool's
+/// kind and the call's id).
 fn preserved_part_of(
     entry: &ScratchpadEntry,
     preserved: &HashMap<String, PersonTool>,
-    kinds: &dyn Fn(PersonTool) -> bool,
+    allow: &dyn Fn(PersonTool, &str) -> bool,
 ) -> Option<ScratchpadEntry> {
     use distri_types::{cap_json_chars, cap_parts_total, CompactLimits};
     if preserved.is_empty() {
         return None;
     }
-    let kind = |name: &str| preserved.get(name).copied().filter(|k| kinds(*k));
-    let keep = |name: &str| kind(name).is_some();
+    let kind = |name: &str| preserved.get(name).copied();
+    let keep = |name: &str, id: &str| kind(name).is_some_and(|k| allow(k, id));
     let declared = |name: &str| kind(name) == Some(PersonTool::DeclaredClient);
     let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
     let mut reduced = entry.clone();
@@ -236,8 +239,8 @@ fn preserved_part_of(
             let parts = &mut exec.execution_result.parts;
             let before = parts.len();
             parts.retain(|part| match part {
-                Part::ToolCall(call) => keep(&call.tool_name),
-                Part::ToolResult(result) => keep(&result.tool_name),
+                Part::ToolCall(call) => keep(&call.tool_name, &call.tool_call_id),
+                Part::ToolResult(result) => keep(&result.tool_name, &result.tool_call_id),
                 _ => false,
             });
             if parts.is_empty() {
@@ -261,7 +264,7 @@ fn preserved_part_of(
         ScratchpadEntryType::PlanStep(step) => match &mut step.action {
             Action::ToolCalls { tool_calls } => {
                 let before = tool_calls.len();
-                tool_calls.retain(|c| keep(&c.tool_name));
+                tool_calls.retain(|c| keep(&c.tool_name, &c.tool_call_id));
                 if tool_calls.is_empty() {
                     return None;
                 }
@@ -281,9 +284,57 @@ fn preserved_part_of(
     Some(reduced)
 }
 
-/// The most a scratchpad pins for declared client person tools in all, in
-/// characters; see [`ContextSizeManager::declared_pin_budget_tokens`].
-pub const CLIENT_PERSON_PINS_MAX_CHARS: usize = 64_000;
+/// How many declared client person tool calls (a call and its result) a run
+/// keeps through compaction, the newest first; older ones compact like any
+/// entry. The declaration is the client's claim and the guard does not
+/// exempt these tools, so their pins are bounded by count (and each by
+/// [`distri_types::CompactLimits::CLIENT_PERSON_MAX_CHARS`]).
+pub const CLIENT_PERSON_PINS_MAX_CALLS: usize = 4;
+
+/// The ids of the declared client person tool calls in `entries`, newest
+/// first, at most [`CLIENT_PERSON_PINS_MAX_CALLS`].
+fn latest_declared_calls(
+    entries: &[(usize, &ScratchpadEntry)],
+    preserved: &HashMap<String, PersonTool>,
+) -> HashSet<String> {
+    let declared = |name: &str| preserved.get(name) == Some(&PersonTool::DeclaredClient);
+    let mut ids: Vec<String> = Vec::new();
+    for (_, entry) in entries.iter().rev() {
+        let mut found: Vec<&str> = Vec::new();
+        match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => {
+                for part in exec.execution_result.parts.iter().rev() {
+                    match part {
+                        Part::ToolCall(c) if declared(&c.tool_name) => found.push(&c.tool_call_id),
+                        Part::ToolResult(r) if declared(&r.tool_name) => {
+                            found.push(&r.tool_call_id)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ScratchpadEntryType::PlanStep(step) => {
+                if let Action::ToolCalls { tool_calls } = &step.action {
+                    for c in tool_calls.iter().rev() {
+                        if declared(&c.tool_name) {
+                            found.push(&c.tool_call_id);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for id in found {
+            if !ids.iter().any(|i| i == id) {
+                if ids.len() == CLIENT_PERSON_PINS_MAX_CALLS {
+                    return ids.into_iter().collect();
+                }
+                ids.push(id.to_string());
+            }
+        }
+    }
+    ids.into_iter().collect()
+}
 
 /// Configuration for context size management
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,8 +405,8 @@ pub struct CompactionResult {
 pub struct ContextSizeManager {
     config: ContextSizeConfig,
     /// The run's person tools ([`preserved_tools`]) and their kind; their
-    /// calls and results survive every tier (a declared client tool's within
-    /// [`Self::declared_pin_budget_tokens`]).
+    /// calls and results survive every tier (a declared client tool's latest
+    /// [`CLIENT_PERSON_PINS_MAX_CALLS`]).
     preserved_tools: HashMap<String, PersonTool>,
 }
 impl Default for ContextSizeManager {
@@ -386,45 +437,18 @@ impl ContextSizeManager {
         self
     }
 
-    /// The most the pins of declared client person tools take in all:
-    /// [`CLIENT_PERSON_PINS_MAX_CHARS`] (about 4 chars a token), and never
-    /// more than a quarter of the scratchpad. The guard never refuses these
-    /// tools, so without it a run's own calls could fill the window.
-    pub fn declared_pin_budget_tokens(&self) -> usize {
-        (CLIENT_PERSON_PINS_MAX_CHARS / 4).min(self.config.max_tokens / 4)
-    }
-
     /// The pinned part of each of `rest` (by index): every server person
-    /// tool's part, and a declared client tool's newest-first while they fit
-    /// in [`Self::declared_pin_budget_tokens`]. An older declared part that
-    /// does not fit is not pinned; its entry is trimmed like any other.
+    /// tool's part, and the parts of the latest
+    /// [`CLIENT_PERSON_PINS_MAX_CALLS`] declared client tool calls. An older
+    /// declared call is not pinned; its entry is trimmed like any other.
     fn pins(&self, rest: &[(usize, &ScratchpadEntry)]) -> BTreeMap<usize, ScratchpadEntry> {
-        let budget = self.declared_pin_budget_tokens();
-        let mut used = 0usize;
-        let mut full = false;
-        let mut pins = BTreeMap::new();
-        for (index, entry) in rest.iter().rev() {
-            let mut declared_fits = false;
-            if !full {
-                if let Some(part) = preserved_part_of(entry, &self.preserved_tools, &|k| {
-                    k == PersonTool::DeclaredClient
-                }) {
-                    let tokens = self.estimate_entry_tokens(&part);
-                    if used + tokens <= budget {
-                        used += tokens;
-                        declared_fits = true;
-                    } else {
-                        full = true;
-                    }
-                }
-            }
-            if let Some(part) = preserved_part_of(entry, &self.preserved_tools, &|k| {
-                k == PersonTool::Server || declared_fits
-            }) {
-                pins.insert(*index, part);
-            }
-        }
-        pins
+        let latest = latest_declared_calls(rest, &self.preserved_tools);
+        let allow = |kind: PersonTool, id: &str| kind == PersonTool::Server || latest.contains(id);
+        rest.iter()
+            .filter_map(|(index, entry)| {
+                preserved_part_of(entry, &self.preserved_tools, &allow).map(|p| (*index, p))
+            })
+            .collect()
     }
 
     /// Trim scratchpad entries to fit within token limits.
@@ -1646,7 +1670,7 @@ mod tests {
         assert!(after.iter().chain(kept2.iter()).all(|e| e.timestamp != ts2));
     }
 
-    // ── T5678: declared client person tools are pinned within a cap ──
+    // ── T5678: declared client person tools: at most four pinned, each capped ──
 
     fn declared() -> HashMap<String, PersonTool> {
         [
@@ -1665,68 +1689,110 @@ mod tests {
         ))
     }
 
-    /// 40 declared calls of ~12k chars each (~3k tokens): the pins of the
-    /// declared tool stay within the budget, the newest kept first; every
-    /// server person tool's pin is still kept.
-    #[test]
-    fn declared_client_pins_stay_within_their_budget_newest_first() {
+    fn declared_ids(entries: &[ScratchpadEntry]) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for e in entries {
+            if let ScratchpadEntryType::Execution(x) = &e.entry_type {
+                for p in &x.execution_result.parts {
+                    let id = match p {
+                        Part::ToolCall(c) if c.tool_name == "confirm_plan" => &c.tool_call_id,
+                        Part::ToolResult(r) if r.tool_name == "confirm_plan" => &r.tool_call_id,
+                        _ => continue,
+                    };
+                    if !ids.contains(id) {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// `n` declared calls (each a call entry and a result entry), a server
+    /// person tool answer after each, then filler that pushes them all out.
+    fn declared_calls_then_filler(n: usize) -> Vec<ScratchpadEntry> {
         let mut entries = vec![create_test_task_entry()];
-        for i in 0..40i64 {
+        let mut ts = 10i64;
+        for i in 0..n {
+            let id = format!("c-{i}");
+            entries.push(tool_entry(ts, vec![call(&id, "confirm_plan")]));
             entries.push(tool_entry(
-                10 + i * 2,
-                vec![
-                    call(&format!("c-{i}"), "confirm_plan"),
-                    big_answer(&format!("c-{i}"), "confirm_plan", 12_000),
-                ],
+                ts + 1,
+                vec![big_answer(&id, "confirm_plan", 2_000)],
             ));
             entries.push(tool_entry(
-                11 + i * 2,
+                ts + 2,
                 vec![answer(&format!("a-{i}"), "ask_user")],
             ));
+            ts += 3;
         }
-        // A 128k scratchpad: the budget is min(16k, 32k) tokens.
-        let manager = ContextSizeManager::with_max_tokens(128_000).with_preserved_tools(declared());
-        let budget = manager.declared_pin_budget_tokens();
-        assert_eq!(budget, CLIENT_PERSON_PINS_MAX_CHARS / 4);
+        for i in 0..30 {
+            entries.push(create_large_execution_entry(ts + i, "task_1"));
+        }
+        entries
+    }
 
-        let rest: Vec<(usize, &ScratchpadEntry)> = entries.iter().enumerate().skip(1).collect();
-        let pins = manager.pins(&rest);
-        let is_declared = |e: &ScratchpadEntry| match &e.entry_type {
-            ScratchpadEntryType::Execution(x) => x
-                .execution_result
-                .parts
+    /// A run keeps at most CLIENT_PERSON_PINS_MAX_CALLS declared calls (call
+    /// and result) through compaction, newest first: a 5th evicts the
+    /// oldest. Every server person tool's pin is kept.
+    #[test]
+    fn a_fifth_declared_call_evicts_the_oldest_pin() {
+        assert_eq!(CLIENT_PERSON_PINS_MAX_CALLS, 4);
+        let manager = ContextSizeManager::with_max_tokens(3_000).with_preserved_tools(declared());
+        let server_answers = |entries: &[ScratchpadEntry]| {
+            entries
                 .iter()
-                .any(|p| matches!(p, Part::ToolResult(r) if r.tool_name == "confirm_plan")),
-            _ => false,
+                .filter(|e| match &e.entry_type {
+                    ScratchpadEntryType::Execution(x) => x
+                        .execution_result
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Part::ToolResult(r) if r.tool_name == "ask_user")),
+                    _ => false,
+                })
+                .count()
         };
-        let declared_pins: Vec<(&usize, &ScratchpadEntry)> =
-            pins.iter().filter(|(_, e)| is_declared(e)).collect();
-        let pinned_tokens: usize = declared_pins
-            .iter()
-            .map(|(_, e)| manager.estimate_entry_tokens(e))
-            .sum();
-        assert!(pinned_tokens <= budget, "{pinned_tokens} > {budget}");
-        assert!(!declared_pins.is_empty() && declared_pins.len() < 40);
-        let newest_declared = entries.len() - 2;
-        assert!(
-            pins.get(&newest_declared).is_some_and(is_declared),
-            "the newest declared call is pinned"
-        );
-        assert!(!pins.get(&1).is_some_and(is_declared), "the oldest is not");
-        // Every server person tool is still pinned.
-        assert_eq!(pins.len() - declared_pins.len(), 40);
+        // Both a call and its result are kept for each pinned id.
+        let calls_and_results = |entries: &[ScratchpadEntry], id: &str| {
+            let mut call = false;
+            let mut result = false;
+            for e in entries {
+                if let ScratchpadEntryType::Execution(x) = &e.entry_type {
+                    for p in &x.execution_result.parts {
+                        match p {
+                            Part::ToolCall(c) if c.tool_call_id == id => call = true,
+                            Part::ToolResult(r) if r.tool_call_id == id => result = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            call && result
+        };
 
-        // Emergency reset keeps the same bound, and a smaller scratchpad
-        // (a quarter of it) lowers it.
-        let reset = manager.emergency_reset(&entries);
-        let reset_declared: usize = reset[..reset.len() - 2]
-            .iter()
-            .filter(|e| is_declared(e))
-            .map(|e| manager.estimate_entry_tokens(e))
-            .sum();
-        assert!(reset_declared <= budget, "{reset_declared} > {budget}");
-        let small = ContextSizeManager::with_max_tokens(20_000).with_preserved_tools(declared());
-        assert_eq!(small.declared_pin_budget_tokens(), 5_000);
+        let four = manager.trim_scratchpad_entries(&declared_calls_then_filler(4));
+        assert_eq!(declared_ids(&four), vec!["c-0", "c-1", "c-2", "c-3"]);
+        assert!((0..4).all(|i| calls_and_results(&four, &format!("c-{i}"))));
+        assert_eq!(server_answers(&four), 4);
+
+        let five_entries = declared_calls_then_filler(5);
+        let five = manager.trim_scratchpad_entries(&five_entries);
+        assert_eq!(
+            declared_ids(&five),
+            vec!["c-1", "c-2", "c-3", "c-4"],
+            "the 5th evicts the oldest"
+        );
+        assert!((1..5).all(|i| calls_and_results(&five, &format!("c-{i}"))));
+        assert_eq!(server_answers(&five), 5, "server pins are not counted");
+
+        // Emergency reset keeps the same four.
+        let reset = manager.emergency_reset(&five_entries);
+        assert_eq!(declared_ids(&reset), vec!["c-1", "c-2", "c-3", "c-4"]);
+        assert_eq!(server_answers(&reset), 5);
+
+        // Ten declared calls: still four.
+        let ten = manager.trim_scratchpad_entries(&declared_calls_then_filler(10));
+        assert_eq!(declared_ids(&ten), vec!["c-6", "c-7", "c-8", "c-9"]);
     }
 
     /// The pin is capped again: a declared tool's entry stored before it was

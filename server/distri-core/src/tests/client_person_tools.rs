@@ -1,9 +1,10 @@
 //! T5678: a client tool may declare in its definition that it waits on a
 //! person (`"waits_on_person": "approval" | "question"`), e.g. Zippy's
-//! `confirm_plan`. A declared client tool is a person tool: compaction keeps
-//! its call and result (capped at 16k characters) and the repeated-call guard
-//! never refuses it. An undeclared client tool of the same name, and any MCP
-//! or integration tool, gets nothing; the first tool of a name decides.
+//! `confirm_plan`. A declared client tool is a person tool for compaction:
+//! its latest four calls and results are kept (each capped at 16k
+//! characters). It is the client's claim, so the repeated-call guard still
+//! applies. An undeclared client tool of the same name, and any MCP or
+//! integration tool, gets nothing; the first tool of a name decides.
 
 use std::sync::Arc;
 
@@ -108,27 +109,24 @@ fn the_first_tool_of_a_name_decides() {
     assert!(preserved_tools(&tools).is_empty());
 }
 
+/// The declaration is a client's claim: only the server's own person tools
+/// are exempt from the repeated-call guard, never a declared client tool.
 #[test]
-fn a_declared_client_tool_is_exempt_from_the_repeat_guard() {
+fn only_server_person_tools_are_exempt_from_the_repeat_guard() {
     let declared = arc(client_tool(
         "confirm_plan",
         Some(ClientPersonWait::Approval),
     ));
     let undeclared = arc(client_tool("confirm_plan", None));
-    assert!(is_exempt(Some(&declared)));
+    let server = arc(ServerPersonTool("approval"));
+    assert!(!is_exempt(Some(&declared)));
     assert!(!is_exempt(Some(&undeclared)));
+    assert!(is_exempt(Some(&server)));
 
     let input = json!({"plan": "week 3"});
     let mut guard = ToolRepeatGuard::default();
-    for _ in 0..6 {
-        assert_eq!(
-            guard.observe("confirm_plan", &input, is_exempt(Some(&declared))),
-            RepeatVerdict::Run
-        );
-    }
-    let mut guard = ToolRepeatGuard::default();
     let verdicts: Vec<_> = (0..4)
-        .map(|_| guard.observe("confirm_plan", &input, is_exempt(Some(&undeclared))))
+        .map(|_| guard.observe("confirm_plan", &input, is_exempt(Some(&declared))))
         .collect();
     assert_eq!(
         verdicts,
