@@ -129,13 +129,15 @@ async fn context_with_events() -> (
         .await
         .unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(512);
-    let mut ctx = ExecutorContext::default();
-    ctx.agent_id = "reader".to_string();
-    ctx.thread_id = thread_id;
-    ctx.task_id = task_id;
-    ctx.run_id = uuid::Uuid::new_v4().to_string();
-    ctx.orchestrator = Some(orchestrator);
-    ctx.event_tx = Some(Arc::new(tx));
+    let ctx = ExecutorContext {
+        agent_id: "reader".to_string(),
+        thread_id,
+        task_id,
+        run_id: uuid::Uuid::new_v4().to_string(),
+        orchestrator: Some(orchestrator),
+        event_tx: Some(Arc::new(tx)),
+        ..Default::default()
+    };
     (Arc::new(ctx), rx)
 }
 
