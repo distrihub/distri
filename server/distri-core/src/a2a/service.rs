@@ -253,7 +253,10 @@ impl A2AService {
                     None => self.initialize_task_inner(input, false).await,
                 };
                 match session {
-                    Ok(session) => Either::Left(Self::run_streaming_session(session)),
+                    Ok(session) => Either::Left(self.run_streaming_session_with_idle(
+                        session,
+                        crate::a2a::A2A_STREAM_MAX_IDLE,
+                    )),
                     Err(e) => stream_err(agent_error_to_jsonrpc(e)),
                 }
             }
@@ -305,7 +308,10 @@ impl A2AService {
                     .prepare_resubscribe_with(input.req.params, req_id.clone(), active)
                     .await
                 {
-                    Ok(session) => Either::Left(Self::run_resubscribe_session(session)),
+                    Ok(session) => Either::Left(self.run_resubscribe_session_with_idle(
+                        session,
+                        crate::a2a::A2A_STREAM_MAX_IDLE,
+                    )),
                     Err(e) => stream_err(agent_error_to_jsonrpc(e)),
                 }
             }
@@ -1057,6 +1063,52 @@ impl A2AService {
         self.initialize_task(input).await
     }
 
+    /// [`Self::run_streaming_session`] with its idle limit: it ends after `idle`
+    /// with no frame, with a last `stream_closed` frame, unless the run waits
+    /// on this stream's client (see [`waiting_on_client`]). `message/stream`
+    /// is served this way, with [`crate::a2a::A2A_STREAM_MAX_IDLE`].
+    pub fn run_streaming_session_with_idle(
+        &self,
+        session: StreamingSession,
+        idle: std::time::Duration,
+    ) -> BoxedSseStream {
+        let closing = stream_closed_frame(
+            session.req_id.clone(),
+            session.extensions.is_legacy(),
+            session.task_id.clone(),
+            session.thread_id.clone(),
+        );
+        let probe = client_wait_probe(self.orchestrator.clone(), session.task_id.clone());
+        Box::pin(crate::a2a::end_when_idle_unless_waiting(
+            Self::run_streaming_session(session),
+            idle,
+            probe,
+            closing,
+        ))
+    }
+
+    /// [`Self::run_resubscribe_session`] with the same idle limit as
+    /// [`Self::run_streaming_session_with_idle`].
+    pub fn run_resubscribe_session_with_idle(
+        &self,
+        session: ResubscribeSession,
+        idle: std::time::Duration,
+    ) -> BoxedSseStream {
+        let closing = stream_closed_frame(
+            session.req_id.clone(),
+            session.extensions.is_legacy(),
+            session.task_id.clone(),
+            session.context_id.clone(),
+        );
+        let probe = client_wait_probe(self.orchestrator.clone(), session.task_id.clone());
+        Box::pin(crate::a2a::end_when_idle_unless_waiting(
+            Self::run_resubscribe_session(session),
+            idle,
+            probe,
+            closing,
+        ))
+    }
+
     pub fn run_streaming_session(session: StreamingSession) -> BoxedSseStream {
         let StreamingSession {
             req_id,
@@ -1638,6 +1690,85 @@ impl A2AService {
         tracing::debug!("Executor context in A2AService: {:?}", context);
 
         Ok(context)
+    }
+}
+
+/// Whether an idle stream of `task_id` stays open: the run waits on its
+/// client (a durable pending `ClientTool` call before its deadline, or a
+/// non-durable step's external tool call, G2). Questions and approvals are
+/// answered elsewhere (`/pending-calls/{id}/answer`), so they do not hold a
+/// stream. Access was checked when the stream opened; this only decides
+/// whether it stays open, and tells the client nothing else.
+pub async fn waiting_on_client(
+    orchestrator: &AgentOrchestrator,
+    task_id: &str,
+) -> crate::a2a::IdleCheck {
+    use crate::a2a::{IdleCheck, IdleEnd};
+    if let Some(durable) = &orchestrator.durable {
+        if let Ok(calls) = durable.pending_calls.list_pending(task_id).await {
+            let now = chrono::Utc::now();
+            let client: Vec<_> = calls
+                .iter()
+                .filter(|c| {
+                    c.kind == distri_types::PendingCallKind::ClientTool
+                        && c.status == distri_types::PendingStatus::Pending
+                })
+                .collect();
+            if client.iter().any(|c| c.deadline.map_or(true, |d| d > now)) {
+                return IdleCheck::Hold;
+            }
+            if !client.is_empty() {
+                return IdleCheck::Close(IdleEnd::Deadline);
+            }
+        }
+    }
+    let store = &orchestrator.stores.external_tool_calls_store;
+    if let Ok(ids) = store.list_pending_tool_calls().await {
+        for id in ids {
+            if let Ok(Some(t)) = store.pending_task_id(&id).await {
+                if t == task_id {
+                    return IdleCheck::Hold;
+                }
+            }
+        }
+    }
+    IdleCheck::Close(IdleEnd::Idle)
+}
+
+fn client_wait_probe(orchestrator: Arc<AgentOrchestrator>, task_id: String) -> crate::a2a::IdleProbe {
+    Arc::new(move || {
+        let orchestrator = orchestrator.clone();
+        let task_id = task_id.clone();
+        Box::pin(async move { waiting_on_client(&orchestrator, &task_id).await })
+    })
+}
+
+/// The last frame of a stream that ended at its idle limit: a status update
+/// (`metadata.type: "stream_closed"`, `reason: "idle" | "deadline"`, not
+/// final) saying the stream ended, not the run. The client follows the run
+/// again through `tasks/resubscribe`.
+fn stream_closed_frame(
+    req_id: Option<serde_json::Value>,
+    legacy: bool,
+    task_id: String,
+    context_id: String,
+) -> impl FnOnce(crate::a2a::IdleEnd) -> Option<Result<SseMessage, std::convert::Infallible>> {
+    move |reason| {
+        let mut update = crate::a2a::mapper::create_task_status_update(
+            task_id,
+            context_id,
+            distri_a2a::TaskState::Working,
+            None,
+        );
+        let mut meta = distri_a2a::Metadata::new();
+        meta.insert("type".into(), serde_json::json!("stream_closed"));
+        meta.insert("reason".into(), serde_json::json!(reason.as_str()));
+        meta.insert("final".into(), serde_json::Value::Bool(false));
+        update.metadata = Some(meta);
+        Some(Ok(SseMessage::success_frame(
+            req_id,
+            encode(&StreamResponse::StatusUpdate(update), legacy),
+        )))
     }
 }
 

@@ -13,20 +13,22 @@ use thiserror::Error;
 pub mod mapper;
 pub mod messages;
 
-/// How long an A2A event stream (`message/stream`, a task's events) stays
-/// open with no data event (keep-alives do not count; every data event resets
-/// it). Access is checked when a stream opens, and with keep-alives a parked
-/// run's stream (an approval with no deadline) would otherwise never end; it
-/// ends cleanly after this much silence, and the client resumes through the
-/// task's event stream (and is checked again). An idle limit, not a lifetime:
-/// an active run is never cut, since distrijs resubscribes at most 3 times
+/// How long an A2A event stream (`message/stream`, `tasks/resubscribe`, a
+/// task's events) stays open with no data event (keep-alives do not count;
+/// every data event resets it). Access is checked when a stream opens; a
+/// stream whose run waits on nobody it serves ends cleanly after this much
+/// silence, with a last `stream_closed` frame, and the client resumes through
+/// the task's event stream (and is checked again). A run parked on this
+/// stream's own client (an open client tool call, before its deadline) keeps
+/// it open: the answer comes from that client and its events must reach it
+/// ([`end_when_idle_unless_waiting`]). An idle limit, not a lifetime: an
+/// active run is never cut, since distrijs resubscribes at most 3 times
 /// (durable servers) or not at all (non-durable).
 pub const A2A_STREAM_MAX_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// `stream`, ended cleanly once `idle` passes with no item from it; every
-/// item resets the timer. distri-server wraps every A2A SSE body in it (with
-/// [`A2A_STREAM_MAX_IDLE`]), and adds keep-alives outside, so they never
-/// reset it.
+/// item resets the timer. A2A streams use [`end_when_idle_unless_waiting`],
+/// which keeps a stream whose run waits on its client.
 pub fn end_when_idle<S>(
     stream: S,
     idle: std::time::Duration,
@@ -40,6 +42,77 @@ where
             tokio::time::timeout(idle, futures_util::StreamExt::next(&mut stream)).await
         {
             yield item;
+        }
+    }
+}
+
+/// What an A2A stream that went idle does next (see [`end_when_idle_unless_waiting`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleCheck {
+    /// The run waits on this stream's client (an open client tool call before
+    /// its deadline): stay open, and check again after another idle period.
+    Hold,
+    /// End the stream, with a last `stream_closed` frame naming why.
+    Close(IdleEnd),
+}
+
+/// Why an idle A2A stream ended; the `reason` of its `stream_closed` frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEnd {
+    /// Nothing for [`A2A_STREAM_MAX_IDLE`] and the run waits on no client call.
+    Idle,
+    /// The client tool calls the run waited on are past their deadline.
+    Deadline,
+}
+
+impl IdleEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            IdleEnd::Idle => "idle",
+            IdleEnd::Deadline => "deadline",
+        }
+    }
+}
+
+/// Asked each time a stream reaches its idle limit.
+pub type IdleProbe =
+    std::sync::Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, IdleCheck> + Send + Sync>;
+
+/// [`end_when_idle`], except that a stream whose run waits on its own client
+/// stays open: at each idle limit `probe` is asked, and on [`IdleCheck::Hold`]
+/// the stream waits another `idle`. A run parked on a client tool (a
+/// `confirm_plan` on a phone) is answered on this stream's client, and its
+/// events after the answer must reach it; closing it would leave the resumed
+/// run with nobody listening. On [`IdleCheck::Close`] the stream ends with
+/// `closing(reason)`, if it gives a frame, so the client knows the end is
+/// not the run's.
+pub fn end_when_idle_unless_waiting<S, C>(
+    stream: S,
+    idle: std::time::Duration,
+    probe: IdleProbe,
+    closing: C,
+) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream,
+    C: FnOnce(IdleEnd) -> Option<S::Item>,
+{
+    async_stream::stream! {
+        futures_util::pin_mut!(stream);
+        let mut closing = Some(closing);
+        loop {
+            match tokio::time::timeout(idle, futures_util::StreamExt::next(&mut stream)).await {
+                Ok(Some(item)) => yield item,
+                Ok(None) => break,
+                Err(_) => match probe().await {
+                    IdleCheck::Hold => continue,
+                    IdleCheck::Close(reason) => {
+                        if let Some(frame) = closing.take().and_then(|c| c(reason)) {
+                            yield frame;
+                        }
+                        break;
+                    }
+                },
+            }
         }
     }
 }

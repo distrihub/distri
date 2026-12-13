@@ -854,6 +854,145 @@ async fn s2b_idle_ended_stream_then_late_answer_and_resubscribe() {
     );
 }
 
+/// Open `message/stream` for `text` as the service serves it (its idle limit
+/// `idle`), collecting its frames; `{"stream": "closed"}` marks its end.
+async fn held_stream(
+    h: &Harness,
+    text: &str,
+    idle: Duration,
+) -> (String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let req = request(
+        "message/stream",
+        &h.thread_id,
+        None,
+        json!([{ "kind": "text", "text": text }]),
+    );
+    let session = h
+        .service
+        .prepare_streaming_session(service_request(h, req))
+        .await
+        .expect("session");
+    let task_id = session.task_id.clone();
+    let frames = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let sink = frames.clone();
+    let stream = h.service.run_streaming_session_with_idle(session, idle);
+    tokio::spawn(async move {
+        futures_util::pin_mut!(stream);
+        while let Some(Ok(frame)) = stream.next().await {
+            let v: serde_json::Value = serde_json::from_str(&frame.data).unwrap_or_default();
+            sink.lock().unwrap().push(v);
+        }
+        sink.lock().unwrap().push(json!({ "stream": "closed" }));
+    });
+    (task_id, frames)
+}
+
+fn stream_closed(frames: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    frames
+        .iter()
+        .find(|f| f["result"]["metadata"]["type"] == "stream_closed")
+}
+
+/// Staging, task b48aad62: a phone's stream ended at the idle limit while its
+/// run was parked on `confirm_plan`; the late answer resumed the run with
+/// nobody listening. A run parked on a client tool keeps its stream open past
+/// the idle limit (here six limits; on the server, six minutes against five),
+/// and the answer's events arrive on that same stream, to the end.
+#[tokio::test]
+async fn s2c_a_stream_parked_on_its_client_stays_open_and_gets_the_answer() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({"q": "colour"})),
+            final_answer("teal"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let idle = Duration::from_millis(300);
+    let (task_id, frames) = held_stream(&h, "pick a colour", idle).await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+
+    tokio::time::sleep(idle * 6).await;
+    {
+        let seen = frames.lock().unwrap().clone();
+        assert!(
+            !seen.iter().any(|f| f["stream"] == "closed"),
+            "a stream parked on its client stays open: {seen:?}"
+        );
+        assert!(stream_closed(&seen).is_none(), "{seen:?}");
+    }
+
+    let out = h
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "teal"))
+        .await
+        .unwrap();
+    assert_eq!(out, CompleteToolOutcome::Completed);
+    wait_for("the same stream to end with the run", || async {
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["stream"] == "closed")
+    })
+    .await;
+    let seen = frames.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|f| f["result"]["kind"] == "message" && f.to_string().contains("teal")),
+        "the answer's events reached the parked stream: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|f| matches!(
+            f["result"]["metadata"]["type"].as_str(),
+            Some("run_finished")
+        )),
+        "{seen:?}"
+    );
+    assert!(stream_closed(&seen).is_none(), "the run ended it, not the limit");
+}
+
+/// A run parked on a person (an `ask_user` question, answered elsewhere) does
+/// not hold the stream: it ends at the idle limit with a last
+/// `stream_closed` frame (`reason: idle`, not final), and the run stays
+/// parked.
+#[tokio::test]
+async fn s2d_an_idle_stream_not_waiting_on_its_client_ends_with_stream_closed() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call(
+                "call_ask",
+                "ask_user",
+                json!({"question": "Which game for page 3?", "choices": ["quiz", "memory"]}),
+            ),
+            final_answer("memory it is"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let idle = Duration::from_millis(300);
+    let (task_id, frames) = held_stream(&h, "make a lesson", idle).await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    wait_for("the stream to end at the idle limit", || async {
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["stream"] == "closed")
+    })
+    .await;
+    let seen = frames.lock().unwrap().clone();
+    let closed = stream_closed(&seen).unwrap_or_else(|| panic!("a stream_closed frame: {seen:?}"));
+    assert_eq!(closed["result"]["metadata"]["reason"], "idle");
+    assert_eq!(closed["result"]["metadata"]["final"], json!(false));
+    assert_eq!(
+        seen[seen.len() - 2]["result"]["metadata"]["type"], "stream_closed",
+        "it is the last frame: {seen:?}"
+    );
+    assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
+}
+
 /// T5678: an invalid `waits_on_person` on a client tool definition is
 /// refused on the real request path with `Invalid metadata`.
 #[tokio::test]
