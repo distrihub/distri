@@ -224,6 +224,12 @@ pub struct ExecutorContext {
     /// `default_model_settings` instead.
     pub scratchpad_token_limit: Arc<RwLock<Option<usize>>>,
 
+    /// The token budget of one stored tool result for this run's model, set
+    /// by the agent loop
+    /// ([`crate::agent::context_size_manager::tool_result_token_budget_for_agent`]).
+    /// `None` outside the loop; sized from `default_model_settings` instead.
+    pub tool_result_token_budget: Arc<RwLock<Option<usize>>>,
+
     /// The run's last tool call and how many times in a row it was made
     /// (across steps), for the repeated-call guard
     /// ([`crate::agent::tool_repeat_guard`]). A new task starts its own.
@@ -321,6 +327,7 @@ impl Default for ExecutorContext {
             span_name: None,
             summary_executor: Arc::new(RwLock::new(None)),
             scratchpad_token_limit: Arc::new(RwLock::new(None)),
+            tool_result_token_budget: Arc::new(RwLock::new(None)),
             tool_repeat_guard: Default::default(),
             load_skills: Vec::new(),
             durable: None,
@@ -1383,6 +1390,7 @@ impl ExecutorContext {
             span_name: self.span_name.clone(),
             summary_executor: self.summary_executor.clone(),
             scratchpad_token_limit: self.scratchpad_token_limit.clone(),
+            tool_result_token_budget: self.tool_result_token_budget.clone(),
             tool_repeat_guard: self.tool_repeat_guard.clone(),
             // A forked child already had its skills handled at dispatch time;
             // don't re-trigger metadata preload in the inner context.
@@ -1449,7 +1457,22 @@ impl ExecutorContext {
     pub async fn store_execution_result(&self, result: &ExecutionResult) -> Result<(), AgentError> {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
-        let compacted = result.compact_for_storage();
+        // A tool result is kept whole up to the run's budget (a share of
+        // the model's window); an approval's or a question's never is cut.
+        let limits =
+            distri_types::CompactLimits::from_tokens(self.get_tool_result_token_budget().await);
+        let waits_on_person: HashSet<String> = self
+            .get_tools()
+            .await
+            .iter()
+            .filter(|t| t.waits_on_person())
+            .map(|t| t.get_name())
+            .collect();
+        let keep_whole = |name: &str| {
+            crate::agent::context_size_manager::PRESERVED_TOOL_NAMES.contains(&name)
+                || waits_on_person.contains(name)
+        };
+        let compacted = result.compact_for_storage_within(limits, &keep_whole);
         let exec_entry = ExecutionHistoryEntry {
             thread_id: self.thread_id.clone(),
             task_id: self.task_id.clone(),
@@ -1555,6 +1578,22 @@ impl ExecutorContext {
         crate::agent::context_size_manager::scratchpad_token_limit_for_model(
             self.default_model_settings.as_ref(),
         )
+    }
+
+    /// The token budget of one stored tool result: the one the agent loop
+    /// recorded, else the default model's, else the fallback window's.
+    pub async fn get_tool_result_token_budget(&self) -> usize {
+        if let Some(budget) = *self.tool_result_token_budget.read().await {
+            return budget;
+        }
+        crate::agent::context_size_manager::tool_result_token_budget_for_model(
+            self.default_model_settings.as_ref(),
+        )
+    }
+
+    /// Record the token budget of one stored tool result for this run's model.
+    pub async fn set_tool_result_token_budget(&self, budget: usize) {
+        *self.tool_result_token_budget.write().await = Some(budget);
     }
 
     /// Record the scratchpad's token limit for this run's model.

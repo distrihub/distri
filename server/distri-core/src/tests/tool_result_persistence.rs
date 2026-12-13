@@ -139,3 +139,81 @@ fn persist_threshold_is_at_least_50k() {
         PERSIST_THRESHOLD_BYTES
     );
 }
+
+// ── T5638 (a): the stored result follows the model's window ──
+
+/// A 4.3k-char course plan is stored whole: the budget is a quarter of the
+/// window (5,000 tokens on the 20k fallback), not 4,000 chars. An
+/// `ask_user` answer is never cut, even past a tiny budget.
+#[tokio::test]
+async fn stored_tool_results_follow_the_window_budget() {
+    use crate::agent::context_size_manager::{
+        tool_result_token_budget, tool_result_token_budget_for_model,
+    };
+    use distri_types::{ModelSettings, ScratchpadEntryType};
+
+    // The budget is 25% of the model's window.
+    let big = ModelSettings::new("gpt-4.1");
+    assert_eq!(
+        tool_result_token_budget_for_model(Some(&big)),
+        big.effective_context_size() as usize / 4
+    );
+    assert_eq!(tool_result_token_budget_for_model(None), 5_000);
+    assert_eq!(tool_result_token_budget(200_000), 50_000);
+
+    let ctx = make_test_context().await;
+    assert_eq!(ctx.get_tool_result_token_budget().await, 5_000);
+    let plan = serde_json::json!({
+        "ok": true,
+        "queued_lessons": (0..8).map(|i| serde_json::json!({"id": i, "notes": "n".repeat(500)})).collect::<Vec<_>>()
+    });
+    assert!(serde_json::to_string(&plan).unwrap().len() > 4_000);
+    let store = |name: &str, data: serde_json::Value, ts: i64| ExecutionResult {
+        step_id: format!("s{ts}"),
+        parts: vec![Part::ToolResult(ToolResponse::direct(
+            format!("c{ts}"),
+            name.into(),
+            data,
+        ))],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: ts,
+    };
+    ctx.store_execution_result(&store("read_course_plan", plan.clone(), 1))
+        .await
+        .unwrap();
+
+    ctx.set_tool_result_token_budget(50).await;
+    let answer = serde_json::json!({"answer": "a".repeat(5_000)});
+    ctx.store_execution_result(&store("ask_user", answer.clone(), 2))
+        .await
+        .unwrap();
+
+    let entries = ctx.get_scratchpad_entries().await.unwrap();
+    let data = |name: &str| {
+        entries
+            .iter()
+            .find_map(|e| match &e.entry_type {
+                ScratchpadEntryType::Execution(x) => {
+                    x.execution_result.parts.iter().find_map(|p| match p {
+                        Part::ToolResult(r) if r.tool_name == name => {
+                            Some(serde_json::to_value(&r.parts).unwrap())
+                        }
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .expect(name)
+    };
+    let plan_text = data("read_course_plan").to_string();
+    assert!(
+        !plan_text.contains("\"truncated\":true"),
+        "the plan is whole: {plan_text:.300}"
+    );
+    assert!(plan_text.contains(&"n".repeat(500)));
+    assert!(
+        data("ask_user").to_string().contains(&"a".repeat(5_000)),
+        "the answer is whole"
+    );
+}

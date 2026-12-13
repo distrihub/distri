@@ -195,6 +195,23 @@ impl AgentLoop {
             .update_status(crate::types::TaskStatus::Running)
             .await;
 
+        // Size the scratchpad and a stored tool result from this agent's
+        // model window, before anything is stored or compacted.
+        context
+            .set_scratchpad_token_limit(
+                crate::agent::context_size_manager::scratchpad_token_limit_for_agent(
+                    &self.agent_def,
+                ),
+            )
+            .await;
+        context
+            .set_tool_result_token_budget(
+                crate::agent::context_size_manager::tool_result_token_budget_for_agent(
+                    &self.agent_def,
+                ),
+            )
+            .await;
+
         let durable = context.durable.clone();
         let mut end_turn_after_fold = false;
         match durable.as_ref().map(|d| d.kind) {
@@ -233,16 +250,6 @@ impl AgentLoop {
         if let Some(executor) = self.planner.build_summary_executor(context.clone()).await {
             *context.summary_executor.write().await = Some(executor);
         }
-
-        // Size the scratchpad from this agent's model window, before the
-        // first compaction measures against it.
-        context
-            .set_scratchpad_token_limit(
-                crate::agent::context_size_manager::scratchpad_token_limit_for_agent(
-                    &self.agent_def,
-                ),
-            )
-            .await;
 
         // Auto-compact before planning if context is getting large.
         // evaluate_compaction() handles persistence + skill re-injection.

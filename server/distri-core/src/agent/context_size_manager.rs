@@ -75,6 +75,31 @@ fn latest_skill_contexts(entries: &[ScratchpadEntry]) -> Vec<ScratchpadEntry> {
         .collect()
 }
 
+/// One tool result may take up to 1/this of the model's context window in the
+/// scratchpad (25%) before it is cut to a preview.
+pub const TOOL_RESULT_WINDOW_DIVISOR: usize = 4;
+
+/// The token budget of one stored tool result for a model with
+/// `context_window` tokens.
+pub fn tool_result_token_budget(context_window: u32) -> usize {
+    context_window as usize / TOOL_RESULT_WINDOW_DIVISOR
+}
+
+/// [`tool_result_token_budget`] for a run on `model` (its effective window),
+/// or for the [`DEFAULT_CONTEXT_SIZE`] window with no model.
+pub fn tool_result_token_budget_for_model(model: Option<&ModelSettings>) -> usize {
+    tool_result_token_budget(
+        model
+            .map(|ms| ms.effective_context_size())
+            .unwrap_or(DEFAULT_CONTEXT_SIZE),
+    )
+}
+
+/// [`tool_result_token_budget`] for a run of `agent` (its effective window).
+pub fn tool_result_token_budget_for_agent(agent: &StandardDefinition) -> usize {
+    tool_result_token_budget(agent.get_effective_context_size())
+}
+
 /// Whether `entry` holds a call to, or the result of, one of
 /// [`PRESERVED_TOOL_NAMES`].
 pub fn is_preserved_tool_entry(entry: &ScratchpadEntry) -> bool {

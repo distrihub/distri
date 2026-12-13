@@ -24,6 +24,39 @@ pub struct ExecutionResult {
     pub timestamp: i64,
 }
 
+/// Size limits for compacting an [`ExecutionResult`]'s text and JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactLimits {
+    /// A text part longer than this is cut, with a note of what was cut.
+    pub max_text_chars: usize,
+    /// A JSON value longer than this (serialized) is replaced by a preview.
+    pub max_json_chars: usize,
+    /// How much of an over-limit JSON value the preview keeps.
+    pub json_preview_chars: usize,
+}
+
+impl CompactLimits {
+    /// The fixed limits of the prompt-history slice: 2,000-char text, JSON
+    /// over 4,000 chars replaced by a 500-char preview.
+    pub const HISTORY: Self = Self {
+        max_text_chars: 2_000,
+        max_json_chars: 4_000,
+        json_preview_chars: 500,
+    };
+
+    /// Limits for a budget of `tokens` (about 4 chars a token): a text or
+    /// JSON part up to the budget is kept whole; past it, a preview of the
+    /// budget's size.
+    pub fn from_tokens(tokens: usize) -> Self {
+        let chars = tokens.saturating_mul(4);
+        Self {
+            max_text_chars: chars,
+            max_json_chars: chars,
+            json_preview_chars: chars,
+        }
+    }
+}
+
 impl ExecutionResult {
     pub fn is_success(&self) -> bool {
         self.status == ExecutionStatus::Success || self.status == ExecutionStatus::InputRequired
@@ -140,8 +173,21 @@ impl ExecutionResult {
     }
 
     pub fn compact_for_history_with(&self, strip_inline_files: bool) -> Self {
-        const MAX_TEXT_CHARS: usize = 2_000;
-        const MAX_JSON_CHARS: usize = 4_000;
+        self.compact_with(strip_inline_files, CompactLimits::HISTORY, &|_| false)
+    }
+
+    /// Compact with explicit size `limits`. A tool call or result whose tool
+    /// name `keep_whole` accepts is never truncated (an approval, a
+    /// question's answer); inline files follow `strip_inline_files` as usual.
+    pub fn compact_with(
+        &self,
+        strip_inline_files: bool,
+        limits: CompactLimits,
+        keep_whole: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        let max_text_chars = limits.max_text_chars;
+        let max_json_chars = limits.max_json_chars;
+        let preview_chars = limits.json_preview_chars;
 
         fn truncate(value: &str, max: usize) -> String {
             if value.chars().count() <= max {
@@ -156,11 +202,11 @@ impl ExecutionResult {
             )
         }
 
-        fn compact_json(value: &serde_json::Value, max: usize) -> serde_json::Value {
+        let compact_json = |value: &serde_json::Value, max: usize| -> serde_json::Value {
             match serde_json::to_string(value) {
                 Ok(serialized) if serialized.chars().count() > max => json!({
                     "summary": "JSON payload omitted from history due to size",
-                    "preview": truncate(&serialized, std::cmp::min(500, max)),
+                    "preview": truncate(&serialized, std::cmp::min(preview_chars, max)),
                     "truncated": true,
                     "original_chars": serialized.chars().count()
                 }),
@@ -169,20 +215,24 @@ impl ExecutionResult {
                     json!({ "summary": "JSON payload omitted from history (serialization failed)" })
                 }
             }
-        }
+        };
 
         let compacted_parts = self
             .parts
             .iter()
             .map(|part| match part {
-                Part::Text(text) => Part::Text(truncate(text, MAX_TEXT_CHARS)),
-                Part::Data(data) => Part::Data(compact_json(data, MAX_JSON_CHARS)),
+                Part::Text(text) => Part::Text(truncate(text, max_text_chars)),
+                Part::Data(data) => Part::Data(compact_json(data, max_json_chars)),
+                Part::ToolCall(tool_call) if keep_whole(&tool_call.tool_name) => {
+                    Part::ToolCall(tool_call.clone())
+                }
                 Part::ToolCall(tool_call) => {
                     let mut compacted_call = tool_call.clone();
-                    compacted_call.input = compact_json(&tool_call.input, MAX_JSON_CHARS);
+                    compacted_call.input = compact_json(&tool_call.input, max_json_chars);
                     Part::ToolCall(compacted_call)
                 }
                 Part::ToolResult(tool_result) => {
+                    let whole = keep_whole(&tool_result.tool_name);
                     // Do NOT `filter_for_save()` here. This history is the agent's
                     // OWN working memory — it's re-read in the SAME turn (via
                     // `get_execution_history`) so the agent can act on a tool's
@@ -204,8 +254,10 @@ impl ExecutionResult {
                         .parts
                         .iter()
                         .map(|tool_part| match tool_part {
-                            Part::Text(text) => Part::Text(truncate(text, MAX_TEXT_CHARS)),
-                            Part::Data(data) => Part::Data(compact_json(data, MAX_JSON_CHARS)),
+                            Part::Text(text) if whole => Part::Text(text.clone()),
+                            Part::Data(data) if whole => Part::Data(data.clone()),
+                            Part::Text(text) => Part::Text(truncate(text, max_text_chars)),
+                            Part::Data(data) => Part::Data(compact_json(data, max_json_chars)),
                             Part::Image(image) if strip_inline_files => Part::Text(
                                 "[Image omitted from history; use artifact/reference if needed]"
                                     .to_string(),
@@ -239,7 +291,7 @@ impl ExecutionResult {
             step_id: self.step_id.clone(),
             parts: compacted_parts,
             status: self.status.clone(),
-            reason: self.reason.as_ref().map(|r| truncate(r, MAX_TEXT_CHARS)),
+            reason: self.reason.as_ref().map(|r| truncate(r, max_text_chars)),
             timestamp: self.timestamp,
         }
     }
@@ -262,6 +314,19 @@ impl ExecutionResult {
     /// scratchpad entries) is what strips images from the rolling context.
     pub fn compact_for_storage(&self) -> Self {
         self.compact_for_history_with(false).with_empty_guard()
+    }
+
+    /// Compact for storage within a run's own `limits` (sized from its
+    /// model's window), never truncating the calls and results of the tools
+    /// `keep_whole` accepts. Keeps inline images and files, as
+    /// [`Self::compact_for_storage`] does.
+    pub fn compact_for_storage_within(
+        &self,
+        limits: CompactLimits,
+        keep_whole: &dyn Fn(&str) -> bool,
+    ) -> Self {
+        self.compact_with(false, limits, keep_whole)
+            .with_empty_guard()
     }
 }
 
