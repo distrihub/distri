@@ -3130,15 +3130,21 @@ mod tests {
             "the run's event first: {first:?}"
         );
 
+        // Then keep-alives, one per interval: from the first to the sixth
+        // takes five intervals (four, allowing for timer jitter).
+        match next_frame(&mut body, Duration::from_secs(2)).await {
+            Some(Ok(bytes)) => assert_eq!(bytes, ": keep-alive\n\n", "frame 0"),
+            other => panic!("frame 0: {other:?}"),
+        }
         let started = Instant::now();
-        for i in 0..6 {
+        for i in 1..6 {
             match next_frame(&mut body, Duration::from_secs(2)).await {
                 Some(Ok(bytes)) => assert_eq!(bytes, ": keep-alive\n\n", "frame {i}"),
                 other => panic!("frame {i}: {other:?}"),
             }
         }
         assert!(
-            started.elapsed() >= every * 5,
+            started.elapsed() >= every * 4,
             "frames come one per interval, not all at once ({:?})",
             started.elapsed()
         );
