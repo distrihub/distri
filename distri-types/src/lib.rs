@@ -29,6 +29,7 @@ mod orchestrator;
 pub mod tenant_context;
 pub use agent::*;
 pub mod prompt;
+pub mod redact;
 pub use orchestrator::*;
 
 mod hooks;

@@ -30,7 +30,7 @@ type ConfiguredClient =
 /// Per-connection OAuth2 provider. Holds the inline `OAuthProviderConfig`
 /// (URLs, scopes_supported, PKCE flag, etc.) plus the client creds
 /// (platform-resolved from env vars or BYOK) and a redirect URI.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OAuth2Provider {
     pub config: OAuthProviderConfig,
     pub client_id: String,
@@ -42,6 +42,19 @@ pub struct OAuth2Provider {
     /// workspace also depends on a different `reqwest` version directly,
     /// so we have to go through `oauth2::reqwest` here.
     http_client: oauth2_reqwest::Client,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for OAuth2Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use distri_types::redact::Redacted;
+        f.debug_struct("OAuth2Provider")
+            .field("config", &self.config)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &Redacted)
+            .field("redirect_uri", &self.redirect_uri)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OAuth2Provider {
@@ -459,11 +472,23 @@ pub fn generate_pkce_pair_oauth2() -> (PkceCodeVerifier, PkceCodeChallenge) {
 // that ask for a m2m provider get a structured error instead of a
 // missing-method runtime crash. Add a real impl when a caller needs it.
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientCredentialsProvider {
     pub name: String,
     pub client_id: String,
     pub client_secret: String,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for ClientCredentialsProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use distri_types::redact::Redacted;
+        f.debug_struct("ClientCredentialsProvider")
+            .field("name", &self.name)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &Redacted)
+            .finish()
+    }
 }
 
 impl ClientCredentialsProvider {

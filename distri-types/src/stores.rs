@@ -1006,7 +1006,7 @@ pub trait PromptTemplateStore: Send + Sync {
 
 // ========== Secret Store ==========
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
 pub struct SecretRecord {
     pub id: String,
     pub key: String,
@@ -1015,11 +1015,36 @@ pub struct SecretRecord {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for SecretRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::Redacted;
+        f.debug_struct("SecretRecord")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .field("value", &Redacted)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
 #[schema(example = json!({"key": "OPENAI_API_KEY", "value": "sk-..."}))]
 pub struct NewSecret {
     pub key: String,
     pub value: String,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for NewSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::Redacted;
+        f.debug_struct("NewSecret")
+            .field("key", &self.key)
+            .field("value", &Redacted)
+            .finish()
+    }
 }
 
 #[async_trait]
@@ -1117,10 +1142,19 @@ pub struct TestProviderRequest {
 
 /// A provider's resolved probe target — the OpenAI-compatible base URL and
 /// API key from stored config. Internal (store → route), not a wire type.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedProviderEndpoint {
     pub base_url: String,
     pub api_key: String,
+}
+
+impl std::fmt::Debug for ResolvedProviderEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedProviderEndpoint")
+            .field("base_url", &self.base_url)
+            .field("api_key", &crate::redact::Redacted)
+            .finish()
+    }
 }
 
 /// Result of a `POST /v1/providers/test` probe.

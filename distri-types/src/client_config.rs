@@ -19,7 +19,7 @@ const CONFIG_DIR_NAME: &str = ".distri";
 const CONFIG_FILE_NAME: &str = "config";
 
 /// Configuration for the Distri client.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct DistriConfig {
     /// Base URL of the Distri server
     pub base_url: String,
@@ -51,6 +51,25 @@ pub struct DistriConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub headers: Option<std::collections::HashMap<String, String>>,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for DistriConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::RedactedOpt;
+        f.debug_struct("DistriConfig")
+            .field("base_url", &self.base_url)
+            .field("api_key", &RedactedOpt::of(&self.api_key))
+            .field("workspace_id", &self.workspace_id)
+            .field("timeout_secs", &self.timeout_secs)
+            .field("retry_attempts", &self.retry_attempts)
+            .field("traceparent", &self.traceparent)
+            .field(
+                "headers",
+                &self.headers.as_ref().map(crate::redact::HeaderNames),
+            )
+            .finish()
+    }
 }
 
 fn default_timeout() -> u64 {

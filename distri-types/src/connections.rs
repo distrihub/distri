@@ -368,7 +368,7 @@ impl ConnectionAuth {
 
 /// Typed OAuth/refresh token bundle stored in Redis under
 /// `connection:token:{connection_id}`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct ConnectionToken {
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +379,20 @@ pub struct ConnectionToken {
     pub token_type: String,
     #[serde(default)]
     pub scopes: Vec<String>,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for ConnectionToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::{Redacted, RedactedOpt};
+        f.debug_struct("ConnectionToken")
+            .field("access_token", &Redacted)
+            .field("refresh_token", &RedactedOpt::of(&self.refresh_token))
+            .field("expires_at", &self.expires_at)
+            .field("token_type", &self.token_type)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 fn default_token_type() -> String {
