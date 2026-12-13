@@ -34,14 +34,9 @@ impl ArtifactWrapper {
         format!("threads/{}/tasks/{}", short_thread, short_task)
     }
 
-    /// Convert ID to short hex (8 chars like git commits)
+    /// The folder name of an id: [`distri_types::filesystem::artifact_folder_id`] (sha256, 16 hex).
     fn short_hex(id: &str) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-
-        let mut hasher = DefaultHasher::new();
-        id.hash(&mut hasher);
-        format!("{:08x}", hasher.finish())
+        distri_types::filesystem::artifact_folder_id(id)
     }
 
     /// Extract thread and task hashes from an artifact_id path.
@@ -414,5 +409,28 @@ impl ArtifactWrapper {
 
         // Return as artifact if conversion failed, not an image, or not supported yet
         Part::Artifact(metadata.clone())
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::ArtifactWrapper;
+
+    /// The wrapper names folders exactly as `ArtifactNamespace` does (pinned sha256 ids), so a
+    /// host that lists `threads/{h}/tasks/{h}` finds what the engine wrote.
+    #[test]
+    fn task_namespace_matches_artifact_namespace() {
+        assert_eq!(
+            ArtifactWrapper::task_namespace("thread-1", "task-1"),
+            "threads/4b0a5fefc328e6b9/tasks/7afaa346b4bf92bf"
+        );
+        let ns = distri_types::filesystem::ArtifactNamespace::new(
+            "thread-1".into(),
+            Some("task-1".into()),
+        );
+        assert_eq!(
+            ns.task_path().unwrap(),
+            ArtifactWrapper::task_namespace("thread-1", "task-1")
+        );
     }
 }
