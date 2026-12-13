@@ -1,7 +1,77 @@
 use crate::agent::token_estimator::{EstimationMethod, TokenEstimator};
 use distri_types::events::CompactionTier;
-use distri_types::{ScratchpadEntry, ScratchpadEntryType};
+use distri_types::{
+    Action, ModelSettings, Part, ScratchpadEntry, ScratchpadEntryType, StandardDefinition,
+    DEFAULT_CONTEXT_SIZE,
+};
 use serde::{Deserialize, Serialize};
+
+/// Tools whose call and result carry the user's own word (an approval, an
+/// answer, a confirmed plan). Compaction keeps them like the task entry, so a
+/// run that compacts never forgets what the user said and asks again.
+pub const PRESERVED_TOOL_NAMES: &[&str] = &["confirm_plan", "ask_user", "approval"];
+
+/// Tokens of the model's window kept for the system prompt, tool schemas and
+/// skills, outside the scratchpad.
+pub const SCRATCHPAD_PROMPT_RESERVE_TOKENS: usize = 16_000;
+
+/// Tokens of the model's window kept for the reply when the model's settings
+/// do not name `max_tokens`.
+pub const SCRATCHPAD_OUTPUT_RESERVE_TOKENS: usize = 8_192;
+
+/// The scratchpad's token limit for a model with `context_window` tokens: the
+/// window less the prompt reserve and the reply (`max_output_tokens`, or
+/// [`SCRATCHPAD_OUTPUT_RESERVE_TOKENS`]). The reserve never takes more than
+/// half the window, so a small window still leaves the scratchpad half of it.
+pub fn scratchpad_token_limit(context_window: u32, max_output_tokens: Option<u32>) -> usize {
+    let window = context_window as usize;
+    let output = max_output_tokens
+        .filter(|&t| t > 0)
+        .map(|t| t as usize)
+        .unwrap_or(SCRATCHPAD_OUTPUT_RESERVE_TOKENS);
+    let reserve = (SCRATCHPAD_PROMPT_RESERVE_TOKENS + output).min(window / 2);
+    window - reserve
+}
+
+/// The scratchpad limit for a run on `model`: its window from
+/// [`ModelSettings::effective_context_size`] (override, then the model
+/// catalog, then [`DEFAULT_CONTEXT_SIZE`]). With no model at all, the limit
+/// of a [`DEFAULT_CONTEXT_SIZE`] window.
+pub fn scratchpad_token_limit_for_model(model: Option<&ModelSettings>) -> usize {
+    match model {
+        Some(ms) => scratchpad_token_limit(ms.effective_context_size(), ms.inner.max_tokens),
+        None => scratchpad_token_limit(DEFAULT_CONTEXT_SIZE, None),
+    }
+}
+
+/// The scratchpad limit for a run of `agent`: the agent's effective window
+/// ([`StandardDefinition::get_effective_context_size`]) and its model's reply size.
+pub fn scratchpad_token_limit_for_agent(agent: &StandardDefinition) -> usize {
+    scratchpad_token_limit(
+        agent.get_effective_context_size(),
+        agent.model_settings().and_then(|ms| ms.inner.max_tokens),
+    )
+}
+
+/// Whether `entry` holds a call to, or the result of, one of
+/// [`PRESERVED_TOOL_NAMES`].
+pub fn is_preserved_tool_entry(entry: &ScratchpadEntry) -> bool {
+    let preserved = |name: &str| PRESERVED_TOOL_NAMES.contains(&name);
+    match &entry.entry_type {
+        ScratchpadEntryType::Execution(exec) => {
+            exec.execution_result.parts.iter().any(|part| match part {
+                Part::ToolCall(call) => preserved(&call.tool_name),
+                Part::ToolResult(result) => preserved(&result.tool_name),
+                _ => false,
+            })
+        }
+        ScratchpadEntryType::PlanStep(step) => match &step.action {
+            Action::ToolCalls { tool_calls } => tool_calls.iter().any(|c| preserved(&c.tool_name)),
+            Action::Code { .. } => false,
+        },
+        _ => false,
+    }
+}
 
 /// Configuration for context size management
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +103,9 @@ pub struct ContextSizeConfig {
 impl Default for ContextSizeConfig {
     fn default() -> Self {
         Self {
-            max_tokens: 8000, // Conservative limit for most models
+            // The limit for a model of unknown window; a run sizes it from
+            // its own model (`scratchpad_token_limit_for_agent`).
+            max_tokens: scratchpad_token_limit(DEFAULT_CONTEXT_SIZE, None),
             estimation_method: EstimationMethod::Max,
             min_entries: 3, // User task + at least 2 entries for context
             preserve_user_task: true,
@@ -90,8 +162,9 @@ impl ContextSizeManager {
         }
     }
 
-    /// Trim scratchpad entries to fit within token limits
-    /// Always preserves user task at the top if present
+    /// Trim scratchpad entries to fit within token limits.
+    /// Always keeps the user task at the top if present, every skill context
+    /// entry, and every call and result of a [`PRESERVED_TOOL_NAMES`] tool.
     pub fn trim_scratchpad_entries(&self, entries: &[ScratchpadEntry]) -> Vec<ScratchpadEntry> {
         if entries.is_empty() {
             return Vec::new();
@@ -100,9 +173,11 @@ impl ContextSizeManager {
         // Find the user task entry (should be first, but let's be safe)
         let mut user_task_entry = None;
         let mut skill_context_entries = Vec::new();
-        let mut other_entries = Vec::new();
+        // Everything else, with its place in `entries` so the kept ones go
+        // back in their original order.
+        let mut other_entries: Vec<(usize, &ScratchpadEntry)> = Vec::new();
 
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
             match &entry.entry_type {
                 ScratchpadEntryType::Task(_) if self.config.preserve_user_task => {
                     if user_task_entry.is_none() {
@@ -113,7 +188,7 @@ impl ContextSizeManager {
                     skill_context_entries.push(entry.clone());
                 }
                 _ => {
-                    other_entries.push(entry.clone());
+                    other_entries.push((index, entry));
                 }
             }
         }
@@ -128,42 +203,46 @@ impl ContextSizeManager {
 
         // If we have very few entries, just return them all
         if other_entries.len() <= self.config.min_entries {
-            result.extend(other_entries);
+            result.extend(other_entries.into_iter().map(|(_, e)| e.clone()));
             return result;
         }
 
+        // Approval and question tools are always kept, like the task.
+        let (mut kept, droppable): (Vec<_>, Vec<_>) = other_entries
+            .into_iter()
+            .partition(|(_, e)| is_preserved_tool_entry(e));
+
         // Calculate current token count
-        let mut current_tokens = self.estimate_scratchpad_tokens(&result);
+        let mut current_tokens = self.estimate_scratchpad_tokens(&result)
+            + kept
+                .iter()
+                .map(|(_, e)| self.estimate_entry_tokens(e))
+                .sum::<usize>();
+
+        // Always include at least min_entries (minus user task if present)
+        let min_threshold = if user_task_entry.is_some() {
+            self.config.min_entries.saturating_sub(1)
+        } else {
+            self.config.min_entries
+        };
 
         // Add entries from most recent backwards until we hit the token limit
-        // Reverse to get most recent first, then we'll reverse again at the end
-        other_entries.reverse();
-
-        let mut included_entries = Vec::new();
-        for entry in other_entries {
-            let entry_tokens = self.estimate_entry_tokens(&entry);
-
-            // Always include at least min_entries (minus user task if present)
-            let min_threshold = if user_task_entry.is_some() {
-                self.config.min_entries.saturating_sub(1)
-            } else {
-                self.config.min_entries
-            };
-
-            if current_tokens + entry_tokens <= self.config.max_tokens
-                || included_entries.len() < min_threshold
-            {
-                included_entries.push(entry);
+        let mut included = 0;
+        for (index, entry) in droppable.into_iter().rev() {
+            let entry_tokens = self.estimate_entry_tokens(entry);
+            if current_tokens + entry_tokens <= self.config.max_tokens || included < min_threshold {
+                kept.push((index, entry));
                 current_tokens += entry_tokens;
+                included += 1;
             } else {
                 // We've hit our token limit and have minimum entries
                 break;
             }
         }
 
-        // Reverse back to chronological order and add to result
-        included_entries.reverse();
-        result.extend(included_entries);
+        // Back to chronological order
+        kept.sort_by_key(|(index, _)| *index);
+        result.extend(kept.into_iter().map(|(_, e)| e.clone()));
 
         result
     }
@@ -410,7 +489,8 @@ impl ContextSizeManager {
         }
     }
 
-    /// Emergency reset: keep only user task + skill context + last 2 non-task, non-skill entries
+    /// Emergency reset: keep only user task + skill context + the calls and
+    /// results of [`PRESERVED_TOOL_NAMES`] tools + the last 2 other entries
     fn emergency_reset(&self, entries: &[ScratchpadEntry]) -> Vec<ScratchpadEntry> {
         let mut result = Vec::new();
 
@@ -431,19 +511,29 @@ impl ContextSizeManager {
             }
         }
 
-        // Keep last 2 non-task, non-skill entries
-        let non_preserved: Vec<_> = entries
+        // Of the rest, keep approval/question tool entries and the last 2
+        // others, in their original order.
+        let rest: Vec<(usize, &ScratchpadEntry)> = entries
             .iter()
-            .filter(|e| {
+            .enumerate()
+            .filter(|(_, e)| {
                 !matches!(
                     e.entry_type,
                     ScratchpadEntryType::Task(_) | ScratchpadEntryType::SkillContext(_)
                 )
             })
             .collect();
-        let keep_count = std::cmp::min(2, non_preserved.len());
-        for entry in non_preserved.iter().rev().take(keep_count).rev() {
-            result.push((*entry).clone());
+        let last_two: Vec<usize> = rest
+            .iter()
+            .filter(|(_, e)| !is_preserved_tool_entry(e))
+            .rev()
+            .take(2)
+            .map(|(i, _)| *i)
+            .collect();
+        for (index, entry) in rest {
+            if is_preserved_tool_entry(entry) || last_two.contains(&index) {
+                result.push(entry.clone());
+            }
         }
 
         result
@@ -834,5 +924,206 @@ mod tests {
         assert!(result.tokens_after <= result.tokens_before);
         assert!(result.entries_affected > 0);
         assert!(result.usage_ratio > 0.0);
+    }
+
+    // ── T5638: approvals survive compaction; the limit follows the model ──
+
+    fn tool_entry(timestamp: i64, parts: Vec<Part>) -> ScratchpadEntry {
+        ScratchpadEntry {
+            timestamp,
+            entry_type: ScratchpadEntryType::Execution(ExecutionHistoryEntry {
+                task_id: "task_1".to_string(),
+                thread_id: "thread_1".to_string(),
+                run_id: "run_1".to_string(),
+                execution_result: ExecutionResult {
+                    step_id: format!("step_{timestamp}"),
+                    parts,
+                    status: ExecutionStatus::Success,
+                    reason: None,
+                    timestamp,
+                },
+                stored_at: timestamp,
+            }),
+            task_id: "task_1".to_string(),
+            parent_task_id: None,
+            entry_kind: Some("execution".to_string()),
+        }
+    }
+
+    fn call(id: &str, name: &str) -> Part {
+        Part::ToolCall(distri_types::ToolCall {
+            tool_call_id: id.to_string(),
+            tool_name: name.to_string(),
+            input: serde_json::json!({"question": "may I send it?"}),
+        })
+    }
+
+    fn answer(id: &str, name: &str) -> Part {
+        Part::ToolResult(distri_types::ToolResponse::direct(
+            id.to_string(),
+            name.to_string(),
+            serde_json::json!({"approved": true, "answer": "yes, send it"}),
+        ))
+    }
+
+    /// A task, the calls and results of every preserved tool early on (the
+    /// approval as a plan step, its result as an execution), then 40 large
+    /// entries that push the scratchpad far past any limit.
+    fn scratchpad_with_approvals() -> Vec<ScratchpadEntry> {
+        let mut entries = vec![
+            create_test_task_entry(),
+            tool_entry(2, vec![call("c-ask", "ask_user")]),
+            tool_entry(3, vec![answer("c-ask", "ask_user")]),
+            ScratchpadEntry {
+                timestamp: 4,
+                entry_type: ScratchpadEntryType::PlanStep(distri_types::PlanStep {
+                    id: "p-approval".to_string(),
+                    thought: None,
+                    action: Action::ToolCalls {
+                        tool_calls: vec![distri_types::ToolCall {
+                            tool_call_id: "c-approval".to_string(),
+                            tool_name: "approval".to_string(),
+                            input: serde_json::json!({}),
+                        }],
+                    },
+                }),
+                task_id: "task_1".to_string(),
+                parent_task_id: None,
+                entry_kind: Some("plan_step".to_string()),
+            },
+            tool_entry(5, vec![answer("c-approval", "approval")]),
+            tool_entry(
+                6,
+                vec![
+                    call("c-plan", "confirm_plan"),
+                    answer("c-plan", "confirm_plan"),
+                ],
+            ),
+        ];
+        entries.extend((10..50).map(|i| create_large_execution_entry(i, "task_1")));
+        entries
+    }
+
+    const PRESERVED_TIMESTAMPS: [i64; 5] = [2, 3, 4, 5, 6];
+
+    fn assert_approvals_kept(label: &str, kept: &[ScratchpadEntry]) {
+        let stamps: Vec<i64> = kept.iter().map(|e| e.timestamp).collect();
+        for ts in PRESERVED_TIMESTAMPS {
+            assert!(
+                stamps.contains(&ts),
+                "{label}: the preserved tool entry at {ts} was dropped (kept {stamps:?})"
+            );
+        }
+        assert!(
+            matches!(kept[0].entry_type, ScratchpadEntryType::Task(_)),
+            "{label}: the task stays first"
+        );
+        // Calls before their results, in their original order.
+        let order: Vec<i64> = stamps
+            .iter()
+            .copied()
+            .filter(|t| PRESERVED_TIMESTAMPS.contains(t))
+            .collect();
+        assert_eq!(order, PRESERVED_TIMESTAMPS.to_vec(), "{label}: order");
+    }
+
+    fn manager_at_ratio(entries: &[ScratchpadEntry], ratio: f64) -> ContextSizeManager {
+        let total =
+            ContextSizeManager::with_max_tokens(usize::MAX / 2).estimate_scratchpad_tokens(entries);
+        ContextSizeManager::with_max_tokens((total as f64 / ratio) as usize)
+    }
+
+    #[test]
+    fn preserved_tool_names_are_one_list() {
+        assert_eq!(
+            PRESERVED_TOOL_NAMES,
+            &["confirm_plan", "ask_user", "approval"]
+        );
+        let entries = scratchpad_with_approvals();
+        for e in &entries {
+            assert_eq!(
+                is_preserved_tool_entry(e),
+                PRESERVED_TIMESTAMPS.contains(&e.timestamp),
+                "entry {}",
+                e.timestamp
+            );
+        }
+    }
+
+    #[test]
+    fn approval_survives_every_compaction_tier() {
+        let entries = scratchpad_with_approvals();
+        for (ratio, tier) in [
+            (0.7, CompactionTier::Trim),
+            (0.85, CompactionTier::Summarize),
+            (2.0, CompactionTier::Reset),
+        ] {
+            let result = manager_at_ratio(&entries, ratio).evaluate_and_compact(&entries);
+            assert_eq!(result.tier, Some(tier.clone()), "ratio {ratio}");
+            assert_approvals_kept(&format!("{tier:?}"), &result.entries);
+        }
+    }
+
+    #[test]
+    fn emergency_reset_keeps_approvals_and_last_two_others() {
+        let entries = scratchpad_with_approvals();
+        let result = manager_at_ratio(&entries, 2.0).evaluate_and_compact(&entries);
+        assert_eq!(result.tier, Some(CompactionTier::Reset));
+        let stamps: Vec<i64> = result.entries.iter().map(|e| e.timestamp).collect();
+        assert_eq!(stamps, vec![1, 2, 3, 4, 5, 6, 48, 49]);
+    }
+
+    #[test]
+    fn trim_drops_old_entries_but_keeps_approvals() {
+        let entries = scratchpad_with_approvals();
+        // Room for a fraction of the large entries only.
+        let manager = manager_at_ratio(&entries, 4.0);
+        let trimmed = manager.trim_scratchpad_entries(&entries);
+        assert!(
+            trimmed.len() < entries.len() / 2,
+            "trim dropped most of the large entries ({} of {})",
+            trimmed.len(),
+            entries.len()
+        );
+        assert_approvals_kept("trim", &trimmed);
+        // What is kept besides them is the most recent tail.
+        assert_eq!(trimmed.last().unwrap().timestamp, 49);
+    }
+
+    #[test]
+    fn scratchpad_limit_comes_from_the_model_window() {
+        // A large-window model in the built-in catalog.
+        let big = ModelSettings::new("gpt-4.1");
+        let window = big.effective_context_size();
+        assert!(window >= 128_000, "gpt-4.1's catalog window ({window})");
+        let limit = scratchpad_token_limit_for_model(Some(&big));
+        assert_eq!(
+            limit,
+            window as usize - SCRATCHPAD_PROMPT_RESERVE_TOKENS - SCRATCHPAD_OUTPUT_RESERVE_TOKENS
+        );
+        assert!(limit > 10 * 8000, "far more than the old 8000 ({limit})");
+
+        // The model's own reply size is reserved when it names one.
+        let mut capped = ModelSettings::new("gpt-4.1");
+        capped.inner.max_tokens = Some(32_000);
+        assert_eq!(
+            scratchpad_token_limit_for_model(Some(&capped)),
+            window as usize - SCRATCHPAD_PROMPT_RESERVE_TOKENS - 32_000
+        );
+
+        // An agent sizes it from its effective window.
+        let agent = StandardDefinition {
+            model_settings: Some(big.clone()),
+            ..Default::default()
+        };
+        assert_eq!(scratchpad_token_limit_for_agent(&agent), limit);
+
+        // An unknown model, or none, gets the fallback window's limit.
+        let fallback = scratchpad_token_limit(DEFAULT_CONTEXT_SIZE, None);
+        assert_eq!(fallback, DEFAULT_CONTEXT_SIZE as usize / 2);
+        let unknown = ModelSettings::new("model-nobody-registered");
+        assert_eq!(scratchpad_token_limit_for_model(Some(&unknown)), fallback);
+        assert_eq!(scratchpad_token_limit_for_model(None), fallback);
+        assert_eq!(ContextSizeConfig::default().max_tokens, fallback);
     }
 }

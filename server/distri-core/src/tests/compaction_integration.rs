@@ -553,7 +553,7 @@ async fn e3_memory_and_rules_survive_every_compaction_tier() {
     ctx.store_task(&message.parts).await;
 
     let planner = UnifiedPlanner::new(def.clone(), def.strategy.clone().unwrap_or_default());
-    let window = 8000usize; // the scratchpad limit `run_compaction` uses
+    let window = ctx.get_scratchpad_token_limit().await; // the limit `run_compaction` uses
     let manager = ContextSizeManager::with_max_tokens(window);
     let check_prompt = |label: String| {
         let planner = &planner;
@@ -641,4 +641,94 @@ async fn e3_memory_and_rules_survive_every_compaction_tier() {
             .as_deref()
             .unwrap_or_default()
             .starts_with("compaction:")));
+}
+
+/// T5638: the user's approval (an `ask_user` call and its answer, an
+/// `approval` result) survives every compaction tier `evaluate_compaction`
+/// runs and persists, so the agent never asks again.
+#[tokio::test]
+async fn approval_survives_every_persisted_compaction_tier() {
+    use distri_types::events::CompactionTier;
+
+    let ctx = make_test_context().await;
+    *ctx.summary_executor.write().await = Some(Arc::new(AlwaysSummary));
+    let limit = 4000usize;
+    ctx.set_scratchpad_token_limit(limit).await;
+    assert_eq!(ctx.get_scratchpad_token_limit().await, limit);
+
+    ctx.store_task(&vec![Part::Text("send the parents' letter".into())])
+        .await;
+    let ask = ExecutionResult {
+        step_id: "ask".into(),
+        parts: vec![
+            Part::ToolCall(distri_types::ToolCall {
+                tool_call_id: "c-ask".into(),
+                tool_name: "ask_user".into(),
+                input: serde_json::json!({"question": "send it?"}),
+            }),
+            Part::ToolResult(distri_types::ToolResponse::direct(
+                "c-ask".into(),
+                "ask_user".into(),
+                serde_json::json!({"answer": "TEACHER-APPROVED"}),
+            )),
+        ],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 2,
+    };
+    ctx.store_execution_result(&ask).await.unwrap();
+    let approval = ExecutionResult {
+        step_id: "approval".into(),
+        parts: vec![Part::ToolResult(distri_types::ToolResponse::direct(
+            "c-approval".into(),
+            "approval".into(),
+            serde_json::json!({"approved": true}),
+        ))],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 3,
+    };
+    ctx.store_execution_result(&approval).await.unwrap();
+
+    let has = |entries: &[ScratchpadEntry], tool: &str| {
+        entries.iter().any(|e| match &e.entry_type {
+            ScratchpadEntryType::Execution(x) => x
+                .execution_result
+                .parts
+                .iter()
+                .any(|p| matches!(p, Part::ToolResult(r) if r.tool_name == tool)),
+            _ => false,
+        })
+    };
+
+    let mut seen: Vec<CompactionTier> = Vec::new();
+    let mut ts = 1_000i64;
+    for turn in 0..40usize {
+        // Turn 30 pastes a tool output bigger than the whole limit.
+        let tokens = if turn == 30 { limit * 2 } else { 180 };
+        ts += 10;
+        store_execution(&ctx, ts, &turn_text(turn, tokens)).await;
+        if let Some(result) = ctx.evaluate_compaction().await.unwrap() {
+            let tier = result.tier.clone().expect("a tier");
+            let entries = ctx.get_scratchpad_entries().await.unwrap();
+            assert!(
+                has(&entries, "ask_user"),
+                "turn {turn} {tier:?}: ask_user lost"
+            );
+            assert!(
+                has(&entries, "approval"),
+                "turn {turn} {tier:?}: approval lost"
+            );
+            assert!(
+                crate::agent::strategy::planning::scratchpad::format_scratchpad_with_task_filter(
+                    &entries, None, None
+                )
+                .contains("TEACHER-APPROVED"),
+                "turn {turn} {tier:?}: the answer is in the prompt"
+            );
+            seen.push(tier);
+        }
+    }
+    assert!(seen.contains(&CompactionTier::Summarize), "{seen:?}");
+    assert!(seen.contains(&CompactionTier::Reset), "{seen:?}");
 }

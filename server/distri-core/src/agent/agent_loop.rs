@@ -230,6 +230,16 @@ impl AgentLoop {
             *context.summary_executor.write().await = Some(executor);
         }
 
+        // Size the scratchpad from this agent's model window, before the
+        // first compaction measures against it.
+        context
+            .set_scratchpad_token_limit(
+                crate::agent::context_size_manager::scratchpad_token_limit_for_agent(
+                    &self.agent_def,
+                ),
+            )
+            .await;
+
         // Auto-compact before planning if context is getting large.
         // evaluate_compaction() handles persistence + skill re-injection.
         if let Err(e) = context.evaluate_compaction().await {

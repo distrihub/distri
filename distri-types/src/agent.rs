@@ -2258,10 +2258,12 @@ fn default_model_provider() -> ModelProvider {
     ModelProvider::OpenAI {}
 }
 
-/// Last-resort context window when neither an explicit override nor a
-/// catalog entry for the model exists.
+/// Last-resort context window (tokens) when neither an explicit override nor
+/// a catalog entry for the model exists.
+pub const DEFAULT_CONTEXT_SIZE: u32 = 20000;
+
 fn default_context_size() -> u32 {
-    20000
+    DEFAULT_CONTEXT_SIZE
 }
 
 /// `context_size` was a plain `u32` with a serde default of 20000 for years,

@@ -217,6 +217,13 @@ pub struct ExecutorContext {
     /// back to mechanical trim for Summarize-tier hits.
     pub summary_executor: Arc<RwLock<Option<Arc<dyn crate::llm::LLMExecutorTrait>>>>,
 
+    /// The scratchpad's token limit for this run's model, set by the agent
+    /// loop from the agent's effective context window
+    /// ([`crate::agent::context_size_manager::scratchpad_token_limit_for_agent`]).
+    /// `None` on contexts built outside the loop; they size it from
+    /// `default_model_settings` instead.
+    pub scratchpad_token_limit: Arc<RwLock<Option<usize>>>,
+
     /// Skill ids to eagerly load at task start (from
     /// `ExecutorContextMetadata.load_skills`). Inline skills are injected
     /// up-front by `preload_skills` so the run skips the `load_skill`
@@ -308,6 +315,7 @@ impl Default for ExecutorContext {
             trace_context: None,
             span_name: None,
             summary_executor: Arc::new(RwLock::new(None)),
+            scratchpad_token_limit: Arc::new(RwLock::new(None)),
             load_skills: Vec::new(),
             durable: None,
         }
@@ -1368,6 +1376,7 @@ impl ExecutorContext {
             trace_context: self.trace_context.clone(),
             span_name: self.span_name.clone(),
             summary_executor: self.summary_executor.clone(),
+            scratchpad_token_limit: self.scratchpad_token_limit.clone(),
             // A forked child already had its skills handled at dispatch time;
             // don't re-trigger metadata preload in the inner context.
             load_skills: Vec::new(),
@@ -1515,7 +1524,7 @@ impl ExecutorContext {
             .unwrap_or_default();
 
         // Use ContextSizeManager to trim entries based on token count
-        let max_tokens = self.get_scratchpad_token_limit();
+        let max_tokens = self.get_scratchpad_token_limit().await;
         let context_manager =
             crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens);
         let trimmed_entries = context_manager.trim_scratchpad_entries(&entries);
@@ -1529,11 +1538,21 @@ impl ExecutorContext {
         );
     }
 
-    /// Get appropriate token limit for scratchpad based on model capabilities
-    fn get_scratchpad_token_limit(&self) -> usize {
-        // TODO Make this configurable based on model type
-        // For now, use conservative defaults that work for most models
-        8000
+    /// The scratchpad's token limit, from this run's model window: the one the
+    /// agent loop recorded, else the default model's, else the fallback for an
+    /// unknown window. Trimming and compaction both measure against it.
+    pub async fn get_scratchpad_token_limit(&self) -> usize {
+        if let Some(limit) = *self.scratchpad_token_limit.read().await {
+            return limit;
+        }
+        crate::agent::context_size_manager::scratchpad_token_limit_for_model(
+            self.default_model_settings.as_ref(),
+        )
+    }
+
+    /// Record the scratchpad's token limit for this run's model.
+    pub async fn set_scratchpad_token_limit(&self, limit: usize) {
+        *self.scratchpad_token_limit.write().await = Some(limit);
     }
 
     /// Get/set current message/step ID - temporary no-ops for compatibility
@@ -1598,7 +1617,7 @@ impl ExecutorContext {
             return Ok(None);
         }
 
-        let max_tokens = self.get_scratchpad_token_limit();
+        let max_tokens = self.get_scratchpad_token_limit().await;
         let manager =
             crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens);
         let mut result = manager.evaluate_and_compact(&entries);
@@ -1658,11 +1677,10 @@ impl ExecutorContext {
                         .cloned()
                         .collect();
 
-                    let cfg = crate::agent::context_size_manager::ContextSizeConfig::default();
                     match crate::agent::compaction::perform_tier2_summarization(
                         &dropped,
                         executor.as_ref(),
-                        &cfg,
+                        manager.config(),
                     )
                     .await
                     {
