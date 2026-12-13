@@ -35,6 +35,10 @@ pub enum CompleteToolError {
     /// 409: canceled or interrupted.
     #[error("pending call {0} is closed")]
     Closed(String),
+    /// 403: a question or an approval answered by a credential with no person
+    /// behind it ([`super::ResumeHook::caller_is_person`]).
+    #[error("pending call {0} is answered by a person: this credential is not one")]
+    NotAPerson(String),
     /// 400: the answer does not fit the question or approval it answers.
     #[error("{0}")]
     Invalid(String),
@@ -54,6 +58,7 @@ impl CompleteToolError {
             CompleteToolError::Closed(_) => "closed",
             CompleteToolError::NotFound(_) => "not_found",
             CompleteToolError::Invalid(_) => "invalid",
+            CompleteToolError::NotAPerson(_) => "not_a_person",
             CompleteToolError::Other(_) => "error",
         }
     }
@@ -63,6 +68,7 @@ impl CompleteToolError {
             CompleteToolError::Conflict(_)
             | CompleteToolError::Expired(_)
             | CompleteToolError::Closed(_) => 409,
+            CompleteToolError::NotAPerson(_) => 403,
             _ => 400,
         }
     }
@@ -104,6 +110,7 @@ impl AnswerError {
             AnswerError::NotAQuestion(..) | AnswerError::Invalid(_) => 400,
             AnswerError::Complete(CompleteToolError::NotFound(_)) => 404,
             AnswerError::Complete(CompleteToolError::Invalid(_)) => 400,
+            AnswerError::Complete(CompleteToolError::NotAPerson(_)) => 403,
             AnswerError::Complete(e) => e.http_status(),
         }
     }
@@ -300,11 +307,15 @@ impl AgentOrchestrator {
                 }
                 // A question or an approval takes only an answer that fits it,
                 // whichever way it arrives (`/answer`, `complete-tool`, A2A).
-                let tool_response = if matches!(
+                let asks_a_person = matches!(
                     call.kind,
                     distri_types::PendingCallKind::Question
                         | distri_types::PendingCallKind::Approval
-                ) {
+                );
+                if asks_a_person && !durable.resume_hook.caller_is_person().await {
+                    return Err(CompleteToolError::NotAPerson(tool_call_id.to_string()));
+                }
+                let tool_response = if asks_a_person {
                     let answer = pending_answer_of(&call, &tool_response);
                     let value = answer_result(&call, &answer)
                         .map_err(|e| CompleteToolError::Invalid(e.to_string()))?;
@@ -382,6 +393,17 @@ impl AgentOrchestrator {
             .ok_or_else(|| AnswerError::NotFound(id.to_string()))?;
         if !self.caller_can_read_task(&call.task_id).await {
             return Err(AnswerError::NotFound(id.to_string()));
+        }
+        // A credential with no person behind it is told so before its answer
+        // is read (complete_tool_call checks again).
+        let asks_a_person = matches!(
+            call.kind,
+            distri_types::PendingCallKind::Question | distri_types::PendingCallKind::Approval
+        );
+        if asks_a_person && !durable.resume_hook.caller_is_person().await {
+            return Err(AnswerError::Complete(CompleteToolError::NotAPerson(
+                id.to_string(),
+            )));
         }
         let result = answer_result(&call, answer)?;
         let tool_name = call.tool_name.clone().unwrap_or_default();
@@ -525,8 +547,14 @@ mod answer_tests {
             PendingCallKind::Question,
             json!({"question": "q", "choices": ["x", "y"], "allow_text": true}),
         );
-        assert_eq!(answer_result(&q, &a(Some("hi"), None, None)).unwrap(), json!({"text": "hi"}));
-        assert_eq!(answer_result(&q, &a(None, Some("y"), None)).unwrap(), json!({"choice": "y"}));
+        assert_eq!(
+            answer_result(&q, &a(Some("hi"), None, None)).unwrap(),
+            json!({"text": "hi"})
+        );
+        assert_eq!(
+            answer_result(&q, &a(None, Some("y"), None)).unwrap(),
+            json!({"choice": "y"})
+        );
         assert!(answer_result(&q, &a(None, Some("z"), None)).is_err());
         assert!(answer_result(&q, &a(Some("hi"), Some("x"), None)).is_err());
         assert!(answer_result(&q, &a(None, None, Some(true))).is_err());
@@ -544,23 +572,46 @@ mod answer_tests {
             PendingCallKind::Question,
             json!({"question": "q", "choices": ["quiz", "memory"], "allow_text": true}),
         );
-        let resp = |parts: Vec<distri_types::Part>| ToolResponse::from_parts("c1".into(), "ask_user".into(), parts);
-        let a = pending_answer_of(&q, &resp(vec![distri_types::Part::Data(json!({"text": "memory"}))]));
-        assert_eq!(a.choice.as_deref(), Some("memory"), "a text that is a choice is the choice");
+        let resp = |parts: Vec<distri_types::Part>| {
+            ToolResponse::from_parts("c1".into(), "ask_user".into(), parts)
+        };
+        let a = pending_answer_of(
+            &q,
+            &resp(vec![distri_types::Part::Data(json!({"text": "memory"}))]),
+        );
+        assert_eq!(
+            a.choice.as_deref(),
+            Some("memory"),
+            "a text that is a choice is the choice"
+        );
         let a = pending_answer_of(&q, &resp(vec![distri_types::Part::Text("chess".into())]));
         assert_eq!(a.text.as_deref(), Some("chess"));
         let ap = call(PendingCallKind::Approval, json!({"summary": "s"}));
-        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "Yes!"}))]));
+        let a = pending_answer_of(
+            &ap,
+            &resp(vec![distri_types::Part::Data(json!({"text": "Yes!"}))]),
+        );
         assert_eq!(a.approved, Some(true));
         let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Text("No.".into())]));
         assert_eq!(a.approved, Some(false));
         let a = pending_answer_of(
             &ap,
-            &resp(vec![distri_types::Part::Text("Yes, but not lesson 4".into())]),
+            &resp(vec![distri_types::Part::Text(
+                "Yes, but not lesson 4".into(),
+            )]),
         );
-        assert!(answer_result(&ap, &a).is_err(), "a qualified yes is not an approval");
-        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "maybe"}))]));
-        assert!(answer_result(&ap, &a).is_err(), "an approval needs a yes or a no");
+        assert!(
+            answer_result(&ap, &a).is_err(),
+            "a qualified yes is not an approval"
+        );
+        let a = pending_answer_of(
+            &ap,
+            &resp(vec![distri_types::Part::Data(json!({"text": "maybe"}))]),
+        );
+        assert!(
+            answer_result(&ap, &a).is_err(),
+            "an approval needs a yes or a no"
+        );
     }
 
     #[test]

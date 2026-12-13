@@ -258,6 +258,17 @@ struct Opts {
     store_config: Option<StoreConfig>,
     store: Option<distri_stores::InMemoryDurableStore>,
     late_orch: Option<Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>>,
+    /// The host says the caller is not a person (a run's own token).
+    not_a_person: bool,
+}
+
+/// A host hook that refuses every caller as a person.
+struct NotAPersonHook;
+#[async_trait::async_trait]
+impl crate::durable::ResumeHook for NotAPersonHook {
+    async fn caller_is_person(&self) -> bool {
+        false
+    }
 }
 
 impl Default for Opts {
@@ -268,6 +279,7 @@ impl Default for Opts {
             store_config: None,
             store: None,
             late_orch: None,
+            not_a_person: false,
         }
     }
 }
@@ -296,7 +308,11 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
             Arc::new(store.clone()),
             Arc::new(store.clone()),
             Arc::new(distri_stores::InProcessWakeNotifier::new()),
-            Arc::new(NoopResumeHook),
+            if opts.not_a_person {
+                Arc::new(NotAPersonHook) as Arc<dyn crate::durable::ResumeHook>
+            } else {
+                Arc::new(NoopResumeHook)
+            },
         ));
     }
     let orch = Arc::new(builder.build().await.unwrap());
@@ -1406,6 +1422,85 @@ async fn s42_empty_question_is_an_error_not_a_park() {
         .unwrap()
         .is_empty());
     assert!(tool_result_text(&h.llm.seen(2), "call_ask").contains("non-empty"));
+}
+
+/// A2: a credential with no person behind it (the host's hook says so) cannot
+/// answer a question or an approval: 403 `not_a_person`. A client tool's call
+/// is not affected.
+#[tokio::test]
+async fn s44_only_a_person_answers() {
+    let h = harness(
+        ScriptedLlm::new(vec![call(
+            "call_ok",
+            "approval",
+            json!({"summary": "Publish 4 lessons"}),
+        )]),
+        Opts {
+            not_a_person: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "publish").await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    let yes = ToolResponse::from_parts(
+        "call_ok".into(),
+        "approval".into(),
+        vec![Part::Data(json!({ "approved": true }))],
+    );
+    let err = h
+        .orch
+        .clone()
+        .complete_tool_call("call_ok", yes)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, CompleteToolError::NotAPerson(_)), "{err:?}");
+    assert_eq!((err.http_status(), err.status()), (403, "not_a_person"));
+    let err = h
+        .orch
+        .clone()
+        .answer_pending_call(
+            "call_ok",
+            &crate::durable::PendingAnswer {
+                approved: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!((err.http_status(), err.status()), (403, "not_a_person"));
+    let still = h
+        .orch
+        .list_task_pending_calls(&task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.len(), 1, "the approval is still open");
+    assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
+}
+
+/// A client tool's call is answered as before under the same host.
+#[tokio::test]
+async fn s45_client_tools_keep_their_rule() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({"q": "colour"})),
+            final_answer("teal"),
+        ]),
+        Opts {
+            not_a_person: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "pick a colour").await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    h.orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "teal"))
+        .await
+        .unwrap();
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
 }
 
 /// A2: without durable runs `ask_user` is refused with a clear error.

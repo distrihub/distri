@@ -77,6 +77,15 @@ pub trait ResumeHook: Send + Sync {
         true
     }
 
+    /// Whether the request's caller is a person who may answer a question or
+    /// an approval (`ask_user`, `approval`): a host refuses credentials with no
+    /// person behind them (a run's own token, an execute-only key), so an agent
+    /// cannot grant its own approval. Client-tool calls are not affected.
+    /// Default: everyone.
+    async fn caller_is_person(&self) -> bool {
+        true
+    }
+
     /// The run finished (not parked, not failed or canceled) at the end of
     /// a segment. `state.segments > 1` means it parked at least once, so the
     /// request stream that started it may be gone: a host delivers the final
