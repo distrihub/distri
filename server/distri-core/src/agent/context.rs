@@ -1465,7 +1465,7 @@ impl ExecutorContext {
             .get_tools()
             .await
             .iter()
-            .filter(|t| t.waits_on_person())
+            .filter(|t| t.waits_on_person().is_some())
             .map(|t| t.get_name())
             .collect();
         let keep_whole = |name: &str| {

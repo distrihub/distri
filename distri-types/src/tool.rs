@@ -68,11 +68,11 @@ pub trait Tool: Send + Sync + std::fmt::Debug + std::any::Any {
         false // Default to false for built-in tools
     }
 
-    /// Whether a call to this tool waits on a person (an approval, a
-    /// question). The engine's repeated-call guard never refuses such a tool:
-    /// asking again is its job.
-    fn waits_on_person(&self) -> bool {
-        false
+    /// A server tool that waits on a person (`ask_user`, `approval`): under
+    /// durable runs the call becomes a pending call of this kind and the step
+    /// parks until it is answered. `None` for every other tool.
+    fn waits_on_person(&self) -> Option<crate::PendingCallKind> {
+        None
     }
 
     /// Check if this tool is an MCP tool

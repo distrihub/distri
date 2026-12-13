@@ -37,8 +37,9 @@ impl Tool for Counting {
     fn get_description(&self) -> String {
         "counts its runs".into()
     }
-    fn waits_on_person(&self) -> bool {
+    fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
         self.waits_on_person
+            .then_some(distri_types::PendingCallKind::Approval)
     }
     async fn execute(
         &self,

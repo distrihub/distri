@@ -212,7 +212,7 @@ impl Tool for DynExecutorTool {
         self.inner.is_external()
     }
 
-    fn waits_on_person(&self) -> bool {
+    fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
         self.inner.waits_on_person()
     }
 

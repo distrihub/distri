@@ -151,7 +151,7 @@ impl Tool for IntegrationTool {
         self.tool.is_external()
     }
 
-    fn waits_on_person(&self) -> bool {
+    fn waits_on_person(&self) -> Option<crate::PendingCallKind> {
         self.tool.waits_on_person()
     }
 

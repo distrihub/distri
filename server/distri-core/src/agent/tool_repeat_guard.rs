@@ -29,7 +29,7 @@ pub fn repeated_call_error(tool_name: &str) -> String {
 
 /// Whether a tool is exempt from the guard: it waits on a person.
 pub fn is_exempt(tool_name: &str, tool: Option<&Arc<dyn Tool>>) -> bool {
-    PRESERVED_TOOL_NAMES.contains(&tool_name) || tool.is_some_and(|t| t.waits_on_person())
+    PRESERVED_TOOL_NAMES.contains(&tool_name) || tool.is_some_and(|t| t.waits_on_person().is_some())
 }
 
 /// What to do with one tool call.
