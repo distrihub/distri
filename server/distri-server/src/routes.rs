@@ -938,16 +938,19 @@ async fn a2a_handler(
         .await;
     match result {
         futures_util::future::Either::Left(stream) => {
-            let mut sse = Sse::from_stream(stream.map(|r| match r {
-                Ok(m) => {
-                    let mut data = sse::Data::new(m.data);
-                    if m.event.is_some() {
-                        data.set_event(m.event.unwrap());
+            let mut sse = sse_with_keep_alive(
+                stream.map(|r| match r {
+                    Ok(m) => {
+                        let mut data = sse::Data::new(m.data);
+                        if m.event.is_some() {
+                            data.set_event(m.event.unwrap());
+                        }
+                        Ok(sse::Event::Data(data))
                     }
-                    Ok(sse::Event::Data(data))
-                }
-                Err(e) => Err(e),
-            }))
+                    Err(e) => Err(e),
+                }),
+                A2A_SSE_KEEP_ALIVE,
+            )
             .customize();
             if let Some(v) = &echo_header {
                 sse = sse.insert_header((distri_a2a::EXTENSIONS_HEADER, v.clone()));
@@ -962,6 +965,22 @@ async fn a2a_handler(
             actix_web::Either::Right(builder.json(response))
         }
     }
+}
+
+/// How often an idle A2A event stream (`message/stream`, a task's events)
+/// sends an SSE comment line. A run parked on a question or an approval sends
+/// nothing for minutes, and a proxy cuts a silent stream (Cloudflare after
+/// 100 s); a comment keeps it open without an event the client must handle.
+pub const A2A_SSE_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `stream` as an SSE body that sends a `: keep-alive` comment after every
+/// `every` of silence.
+fn sse_with_keep_alive<S, E>(stream: S, every: std::time::Duration) -> Sse<S>
+where
+    S: futures_util::Stream<Item = Result<sse::Event, E>> + 'static,
+    E: Into<Box<dyn std::error::Error>>,
+{
+    Sse::from_stream(stream).with_keep_alive(every)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1868,7 +1887,7 @@ async fn task_events_handler(
                         serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
                     Ok(sse::Event::Data(sse::Data::new(payload)))
                 });
-            let mut sse = Sse::from_stream(stream).customize();
+            let mut sse = sse_with_keep_alive(stream, A2A_SSE_KEEP_ALIVE).customize();
             if !echo.is_empty() {
                 sse = sse.insert_header((distri_a2a::EXTENSIONS_HEADER, echo.join(", ")));
             }
@@ -3027,5 +3046,79 @@ mod tests {
             body["error"]["data"],
             json!({ "agent": "helper", "version": 1 })
         );
+    }
+
+    /// The source of one handler: from `async fn <name>(` to the next
+    /// top-level item.
+    fn handler_source(name: &str) -> &'static str {
+        let src = include_str!("routes.rs");
+        let start = src
+            .find(&format!("\nasync fn {name}("))
+            .unwrap_or_else(|| panic!("{name} in routes.rs"));
+        let rest = &src[start + 1..];
+        let end = rest.find("\n}\n").expect("the handler's closing brace");
+        &rest[..end]
+    }
+
+    /// T5638: a run parked on a question sends nothing; the stream keeps
+    /// sending comment frames every interval and never ends on its own.
+    #[actix_web::test]
+    async fn parked_stream_stays_open_with_keep_alives() {
+        use actix_web::body::MessageBody;
+        use std::time::{Duration, Instant};
+
+        let every = Duration::from_millis(20);
+        let parked =
+            futures_util::stream::pending::<Result<sse::Event, std::convert::Infallible>>();
+        let mut body = Box::pin(sse_with_keep_alive(parked, every));
+
+        let started = Instant::now();
+        let mut frames = 0;
+        while frames < 6 {
+            let frame = tokio::time::timeout(
+                Duration::from_secs(2),
+                futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)),
+            )
+            .await
+            .expect("a frame within the timeout");
+            match frame {
+                Some(Ok(bytes)) => {
+                    assert_eq!(bytes, ": keep-alive\n\n", "a comment frame");
+                    frames += 1;
+                }
+                Some(Err(e)) => panic!("stream error: {e}"),
+                None => panic!("the parked stream ended after {frames} frames"),
+            }
+        }
+        assert!(
+            started.elapsed() >= every * 5,
+            "frames come one per interval, not all at once ({:?})",
+            started.elapsed()
+        );
+        // Still open: the next poll is another frame, not the end.
+        let more = tokio::time::timeout(
+            Duration::from_secs(2),
+            futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)),
+        )
+        .await
+        .expect("still sending");
+        assert!(matches!(more, Some(Ok(_))), "the stream has not ended");
+    }
+
+    /// T5638: `message/stream` and a task's event stream keep alive every 15 s.
+    #[test]
+    fn a2a_streams_keep_alive_every_15_seconds() {
+        assert_eq!(A2A_SSE_KEEP_ALIVE, std::time::Duration::from_secs(15));
+        for handler in ["a2a_handler", "task_events_handler"] {
+            let src = handler_source(handler);
+            assert!(
+                src.contains("sse_with_keep_alive(") && src.contains("A2A_SSE_KEEP_ALIVE"),
+                "{handler} wraps its SSE stream with the A2A keep-alive"
+            );
+            assert!(
+                !src.contains("Sse::from_stream("),
+                "{handler} builds no SSE stream without the keep-alive"
+            );
+        }
     }
 }
