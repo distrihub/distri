@@ -1860,9 +1860,6 @@ impl ExecutorContext {
         Ok(())
     }
 
-    /// Re-inject tracked skill content as SkillContext scratchpad entries.
-    /// Called after compaction to ensure skill content survives.
-    /// Returns the list of skill IDs that were re-injected.
     /// Inject a skill body (an `Inline` skill's rendered body, a reinjection
     /// candidate, or a forked skill's gist) into THIS task's scratchpad as a
     /// `SkillContext` entry. The single place that entry shape is built — keeps
@@ -1897,6 +1894,11 @@ impl ExecutorContext {
         Ok(())
     }
 
+    /// Re-inject tracked skill content as SkillContext scratchpad entries.
+    /// Called after compaction to ensure skill content survives. A skill that
+    /// already has a SkillContext entry in the scratchpad (compaction keeps
+    /// them) is not injected again: each skill is in the scratchpad once.
+    /// Returns the list of skill IDs that were re-injected.
     pub async fn reinject_skills(&self) -> Result<Vec<String>, AgentError> {
         let tracker = self.skill_tracker.read().await;
         let candidates = tracker.get_reinjection_candidates();
@@ -1905,10 +1907,20 @@ impl ExecutorContext {
             return Ok(vec![]);
         }
 
+        let present: HashSet<String> = self
+            .get_scratchpad_entries()
+            .await?
+            .into_iter()
+            .filter_map(|e| match e.entry_type {
+                ScratchpadEntryType::SkillContext(skill) => Some(skill.skill_id),
+                _ => None,
+            })
+            .collect();
+
         let mut reinjected_ids = vec![];
         let now = chrono::Utc::now().timestamp_millis();
 
-        for candidate in &candidates {
+        for candidate in candidates.iter().filter(|c| !present.contains(&c.skill_id)) {
             self.inject_skill_context(&candidate.skill_id, &candidate.content, now)
                 .await?;
             reinjected_ids.push(candidate.skill_id.clone());

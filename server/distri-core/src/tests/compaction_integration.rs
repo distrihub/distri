@@ -732,3 +732,50 @@ async fn approval_survives_every_persisted_compaction_tier() {
     assert!(seen.contains(&CompactionTier::Summarize), "{seen:?}");
     assert!(seen.contains(&CompactionTier::Reset), "{seen:?}");
 }
+
+/// T5638 (b): each compaction used to append fresh copies of every tracked
+/// skill while the reset kept the old ones, so the scratchpad grew by the
+/// skills' size every cycle (7.45k tokens on staging). Each skill is now in
+/// the scratchpad once, however many compactions run.
+#[tokio::test]
+async fn skills_are_injected_once_across_compactions() {
+    let ctx = make_test_context().await;
+    let limit = 3000usize;
+    ctx.set_scratchpad_token_limit(limit).await;
+    let skill = "# Course plan skill\n".to_string() + &"how to plan a lesson. ".repeat(120);
+    track_skill(&ctx, "course_plan", &skill).await;
+    ctx.store_task(&vec![Part::Text("plan week 3".into())])
+        .await;
+    assert_eq!(ctx.reinject_skills().await.unwrap(), vec!["course_plan"]);
+    assert!(
+        ctx.reinject_skills().await.unwrap().is_empty(),
+        "a skill already in the scratchpad is not injected again"
+    );
+
+    let copies = |entries: &[ScratchpadEntry]| {
+        entries
+            .iter()
+            .filter(|e| matches!(&e.entry_type, ScratchpadEntryType::SkillContext(s) if s.skill_id == "course_plan"))
+            .count()
+    };
+    let manager = ContextSizeManager::with_max_tokens(limit);
+    let mut compactions = 0;
+    let mut after_sizes = vec![];
+    let mut ts = 1_000i64;
+    for turn in 0..30usize {
+        ts += 10;
+        store_execution(&ctx, ts, &turn_text(turn, 400)).await;
+        if ctx.evaluate_compaction().await.unwrap().is_some() {
+            compactions += 1;
+            let entries = ctx.get_scratchpad_entries().await.unwrap();
+            assert_eq!(copies(&entries), 1, "turn {turn}: one copy of the skill");
+            after_sizes.push(manager.estimate_scratchpad_tokens(&entries));
+        }
+    }
+    assert!(compactions >= 3, "compacted {compactions} times");
+    let first = after_sizes[0];
+    assert!(
+        after_sizes.iter().all(|&s| s <= first + 1000),
+        "the scratchpad does not grow by a skill each cycle: {after_sizes:?}"
+    );
+}

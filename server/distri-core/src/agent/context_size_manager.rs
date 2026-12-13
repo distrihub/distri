@@ -53,6 +53,28 @@ pub fn scratchpad_token_limit_for_agent(agent: &StandardDefinition) -> usize {
     )
 }
 
+/// The SkillContext entries of `entries`, one per skill: the latest, in
+/// their original order. Older copies of a skill re-injected again are dead
+/// weight (7.45k tokens a cycle on staging).
+fn latest_skill_contexts(entries: &[ScratchpadEntry]) -> Vec<ScratchpadEntry> {
+    let skill_id = |e: &ScratchpadEntry| match &e.entry_type {
+        ScratchpadEntryType::SkillContext(skill) => Some(skill.skill_id.clone()),
+        _ => None,
+    };
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| {
+            skill_id(e).is_some_and(|id| {
+                !entries[i + 1..]
+                    .iter()
+                    .any(|later| skill_id(later).as_deref() == Some(id.as_str()))
+            })
+        })
+        .map(|(_, e)| e.clone())
+        .collect()
+}
+
 /// Whether `entry` holds a call to, or the result of, one of
 /// [`PRESERVED_TOOL_NAMES`].
 pub fn is_preserved_tool_entry(entry: &ScratchpadEntry) -> bool {
@@ -172,7 +194,8 @@ impl ContextSizeManager {
 
         // Find the user task entry (should be first, but let's be safe)
         let mut user_task_entry = None;
-        let mut skill_context_entries = Vec::new();
+        // One entry per skill, the latest.
+        let skill_context_entries = latest_skill_contexts(entries);
         // Everything else, with its place in `entries` so the kept ones go
         // back in their original order.
         let mut other_entries: Vec<(usize, &ScratchpadEntry)> = Vec::new();
@@ -184,9 +207,7 @@ impl ContextSizeManager {
                         user_task_entry = Some(entry.clone());
                     }
                 }
-                ScratchpadEntryType::SkillContext(_) => {
-                    skill_context_entries.push(entry.clone());
-                }
+                ScratchpadEntryType::SkillContext(_) => {}
                 _ => {
                     other_entries.push((index, entry));
                 }
@@ -504,12 +525,8 @@ impl ContextSizeManager {
             }
         }
 
-        // Preserve skill context entries
-        for entry in entries {
-            if matches!(entry.entry_type, ScratchpadEntryType::SkillContext(_)) {
-                result.push(entry.clone());
-            }
-        }
+        // Preserve skill context entries, one per skill
+        result.extend(latest_skill_contexts(entries));
 
         // Of the rest, keep approval/question tool entries and the last 2
         // others, in their original order.
@@ -1125,5 +1142,43 @@ mod tests {
         assert_eq!(scratchpad_token_limit_for_model(Some(&unknown)), fallback);
         assert_eq!(scratchpad_token_limit_for_model(None), fallback);
         assert_eq!(ContextSizeConfig::default().max_tokens, fallback);
+    }
+
+    fn skill_entry(timestamp: i64, skill_id: &str) -> ScratchpadEntry {
+        ScratchpadEntry {
+            timestamp,
+            entry_type: ScratchpadEntryType::SkillContext(distri_types::SkillContextEntry {
+                skill_id: skill_id.to_string(),
+                content: format!("{skill_id} body {timestamp}"),
+                reinjected_at: timestamp,
+            }),
+            task_id: "task_1".to_string(),
+            parent_task_id: None,
+            entry_kind: Some("skill_context".to_string()),
+        }
+    }
+
+    /// T5638 (b): compaction keeps one copy of each skill, the latest.
+    #[test]
+    fn compaction_keeps_one_copy_of_each_skill() {
+        let mut entries = vec![create_test_task_entry()];
+        entries.push(skill_entry(2, "teacher"));
+        entries.push(skill_entry(3, "course"));
+        entries.extend((10..30).map(|i| create_large_execution_entry(i, "task_1")));
+        entries.push(skill_entry(40, "teacher"));
+        entries.push(skill_entry(41, "course"));
+        entries.extend((50..55).map(|i| create_large_execution_entry(i, "task_1")));
+
+        let skills = |kept: &[ScratchpadEntry]| -> Vec<i64> {
+            kept.iter()
+                .filter(|e| matches!(e.entry_type, ScratchpadEntryType::SkillContext(_)))
+                .map(|e| e.timestamp)
+                .collect()
+        };
+        let reset = manager_at_ratio(&entries, 2.0).evaluate_and_compact(&entries);
+        assert_eq!(reset.tier, Some(CompactionTier::Reset));
+        assert_eq!(skills(&reset.entries), vec![40, 41], "reset");
+        let trimmed = manager_at_ratio(&entries, 4.0).trim_scratchpad_entries(&entries);
+        assert_eq!(skills(&trimmed), vec![40, 41], "trim");
     }
 }
