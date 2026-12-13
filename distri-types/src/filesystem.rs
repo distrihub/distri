@@ -3,8 +3,6 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 
 /// Context information for file storage operations
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +146,16 @@ impl Artifact {
     }
 }
 
+/// The folder name of a thread or task id in the session filesystem (`threads/{this}/tasks/{this}`):
+/// the first 16 hex characters of the id's sha256. Stable across builds and Rust releases, so
+/// files kept in online storage stay reachable after an upgrade; 64 bits, so a folder cannot be
+/// forged by picking another id that hashes to it.
+pub fn artifact_folder_id(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.as_bytes());
+    digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Artifact namespace for organizing artifacts by thread and task
 /// Handles path creation logic consistently across the codebase
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
@@ -164,11 +172,8 @@ impl ArtifactNamespace {
         Self { thread_id, task_id }
     }
 
-    /// Convert ID to short hex (8 chars like git commits)
     fn short_hex(id: &str) -> String {
-        let mut hasher = DefaultHasher::new();
-        id.hash(&mut hasher);
-        format!("{:08x}", hasher.finish())
+        artifact_folder_id(id)
     }
 
     /// Get the thread-level namespace path: `threads/{short_thread}`
@@ -607,4 +612,22 @@ pub trait TenantScope: Send + Sync + std::fmt::Debug {
     /// Whether the current caller may read or write the session values of `session_id` (a
     /// thread id, or a task id for a task's todos).
     async fn allows_session(&self, session_id: &str) -> Result<bool>;
+}
+
+#[cfg(test)]
+mod artifact_folder_tests {
+    use super::*;
+
+    /// Folder names are pinned: a change here strands every file kept in online storage.
+    #[test]
+    fn folder_names_are_the_first_16_hex_of_sha256() {
+        assert_eq!(artifact_folder_id("thread-1"), "4b0a5fefc328e6b9");
+        assert_eq!(artifact_folder_id("task-1"), "7afaa346b4bf92bf");
+        let ns = ArtifactNamespace::new("thread-1".into(), Some("task-1".into()));
+        assert_eq!(ns.thread_path(), "threads/4b0a5fefc328e6b9");
+        assert_eq!(
+            ns.task_path().as_deref(),
+            Some("threads/4b0a5fefc328e6b9/tasks/7afaa346b4bf92bf")
+        );
+    }
 }
