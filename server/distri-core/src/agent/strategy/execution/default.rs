@@ -64,10 +64,10 @@ impl AgentExecutor {
                     .handle_tool_responses(&refused, context.clone(), step_id, step)
                     .await;
             }
-            let mut results = self
+            let ran = self
                 .run_tool_calls(&guarded.to_run, context.clone(), step_id)
                 .await?;
-            results.extend(refused);
+            let results = in_call_order(tool_calls, ran.into_iter().chain(refused));
             return self
                 .handle_tool_responses(&results, context.clone(), step_id, step)
                 .await;
@@ -532,6 +532,33 @@ mod should_continue_tests {
         let parts = vec![tool_result(json!({ "ok": true, "id": "lesson_1" }))];
         assert!(!parts_request_turn_end(&parts));
     }
+}
+
+/// `results` ordered as the `calls` they answer (a refused call's error
+/// stays where the call was); any result matching no call keeps its place
+/// at the end.
+fn in_call_order(
+    calls: &[crate::types::ToolCall],
+    results: impl IntoIterator<Item = ToolResultWithSkip>,
+) -> Vec<ToolResultWithSkip> {
+    fn call_id(r: &ToolResultWithSkip) -> &str {
+        match r {
+            ToolResultWithSkip::ToolResult(t) => &t.tool_call_id,
+            ToolResultWithSkip::Skip { tool_call_id, .. } => tool_call_id,
+        }
+    }
+    let mut pool: Vec<Option<ToolResultWithSkip>> = results.into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(pool.len());
+    for call in calls {
+        if let Some(slot) = pool
+            .iter_mut()
+            .find(|r| r.as_ref().is_some_and(|r| call_id(r) == call.tool_call_id))
+        {
+            ordered.extend(slot.take());
+        }
+    }
+    ordered.extend(pool.into_iter().flatten());
+    ordered
 }
 
 /// The calls of one step, split by the repeated-call guard.
@@ -1167,4 +1194,43 @@ async fn execute_executor_context_tool(
 pub struct ToolResultResponse {
     pub tool_responses: Vec<ToolResponse>,
     pub input_required: bool,
+}
+
+#[cfg(test)]
+mod call_order_tests {
+    use super::*;
+
+    fn call(id: &str) -> crate::types::ToolCall {
+        crate::types::ToolCall {
+            tool_call_id: id.into(),
+            tool_name: "t".into(),
+            input: serde_json::json!({}),
+        }
+    }
+
+    fn result(id: &str) -> ToolResultWithSkip {
+        ToolResultWithSkip::ToolResult(ToolResponse::from_parts(id.into(), "t".into(), vec![]))
+    }
+
+    /// Review 6: refused results keep their call's place, not the end.
+    #[test]
+    fn refused_results_stay_in_call_order() {
+        let calls = [call("a"), call("b"), call("c"), call("d")];
+        let ran = vec![
+            result("d"),
+            ToolResultWithSkip::Skip {
+                tool_call_id: "b".into(),
+                reason: "external".into(),
+            },
+        ];
+        let refused = vec![result("a"), result("c")];
+        let ids: Vec<String> = in_call_order(&calls, ran.into_iter().chain(refused))
+            .iter()
+            .map(|r| match r {
+                ToolResultWithSkip::ToolResult(t) => t.tool_call_id.clone(),
+                ToolResultWithSkip::Skip { tool_call_id, .. } => tool_call_id.clone(),
+            })
+            .collect();
+        assert_eq!(ids, vec!["a", "b", "c", "d"]);
+    }
 }
