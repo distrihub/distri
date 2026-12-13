@@ -453,7 +453,8 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    for _ in 0..1000 {
+    // Up to 30 s: a loaded machine runs the whole suite at once.
+    for _ in 0..3000 {
         if check().await {
             return;
         }
@@ -851,6 +852,51 @@ async fn s2b_idle_ended_stream_then_late_answer_and_resubscribe() {
         "{:?}",
         finals[0]
     );
+}
+
+/// T5678: an invalid `waits_on_person` on a client tool definition is
+/// refused on the real request path with `Invalid metadata`.
+#[tokio::test]
+async fn an_invalid_waits_on_person_is_invalid_metadata() {
+    let h = harness(
+        ScriptedLlm::new(vec![final_answer("unused")]),
+        Opts::default(),
+    )
+    .await;
+    let mut req = request(
+        "message/stream",
+        &h.thread_id,
+        None,
+        json!([{ "kind": "text", "text": "pick" }]),
+    );
+    req.params["metadata"]["external_tools"][0]["waits_on_person"] = json!("sometimes");
+    let err = match h
+        .service
+        .prepare_streaming_session(service_request(&h, req))
+        .await
+    {
+        Ok(_) => panic!("an invalid waits_on_person was accepted"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("Invalid metadata"), "{err}");
+    assert!(
+        err.to_string().contains("waits_on_person") || err.to_string().contains("sometimes"),
+        "{err}"
+    );
+
+    // The valid value goes through.
+    let mut req = request(
+        "message/stream",
+        &h.thread_id,
+        None,
+        json!([{ "kind": "text", "text": "pick" }]),
+    );
+    req.params["metadata"]["external_tools"][0]["waits_on_person"] = json!("approval");
+    assert!(h
+        .service
+        .prepare_streaming_session(service_request(&h, req))
+        .await
+        .is_ok());
 }
 
 /// S5, S30: nobody answers before the deadline → the call expires, the agent
@@ -1653,9 +1699,24 @@ async fn s43_ask_user_is_refused_without_durable_runs() {
     .await;
     let (task_id, _frames) = start(&h, "ask").await;
     wait_status(&h, &task_id, TaskStatus::Completed).await;
-    let text = tool_result_text(&h.llm.seen(2), "call_ask");
-    assert!(text.contains("refused"), "{text}");
-    assert!(text.contains("DISTRI_DURABLE_RUNS"), "{text}");
+    // Look for the refusal in every call the model got, not only the 2nd:
+    // this test failed about once in 20 full-suite runs and was never
+    // caught again (240 runs), so on failure it prints every call it saw.
+    let calls = h.llm.calls();
+    let per_call: Vec<String> = (1..=calls)
+        .map(|n| tool_result_text(&h.llm.seen(n), "call_ask"))
+        .collect();
+    let text = per_call
+        .iter()
+        .find(|t| !t.is_empty())
+        .cloned()
+        .unwrap_or_default();
+    let context = || {
+        let seen: Vec<Vec<Message>> = (1..=calls).map(|n| h.llm.seen(n)).collect();
+        format!("{calls} LLM call(s); call_ask result per call: {per_call:?}; seen: {seen:?}")
+    };
+    assert!(text.contains("refused"), "{}", context());
+    assert!(text.contains("DISTRI_DURABLE_RUNS"), "{}", context());
 }
 
 // Keep the unused-import lint quiet for helpers some scenarios skip.

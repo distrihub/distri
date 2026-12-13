@@ -5,30 +5,82 @@ use distri_types::{
     DEFAULT_CONTEXT_SIZE,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-/// Whether `tool` is a server tool that waits on a person
-/// ([`distri_types::Tool::waits_on_person`]): its call and result carry the
-/// user's own word (an approval, an answer). Decided from the resolved tool,
-/// never from its name: a client, external or MCP tool that takes the name
-/// `approval` or `ask_user` is not one.
-pub fn is_person_tool(tool: &dyn distri_types::Tool) -> bool {
-    !tool.is_external() && !tool.is_mcp() && tool.waits_on_person().is_some()
+/// A tool whose call and result carry the user's own word (an approval, an
+/// answer). Decided from the resolved tool, never from its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonTool {
+    /// A server tool that waits on a person
+    /// ([`distri_types::Tool::waits_on_person`]: `ask_user`, `approval`).
+    Server,
+    /// A client tool whose definition says it waits on a person
+    /// ([`distri_types::ExternalTool::waits_on_person`], e.g. `confirm_plan`).
+    DeclaredClient,
 }
 
-/// The names of the run's person tools ([`is_person_tool`]), resolved as a
-/// call resolves them: the first tool of a name decides. Compaction keeps
-/// their calls and results like the task entry, storage keeps them whole (up
-/// to a cap), and the repeated-call guard never refuses them.
-pub fn preserved_tool_names(tools: &[Arc<dyn distri_types::Tool>]) -> HashSet<String> {
+impl PersonTool {
+    /// The storage limits of this tool's calls and results, for a run whose
+    /// tool results get `budget`: a server person tool the larger of the
+    /// budget and [`distri_types::CompactLimits::PRESERVED_MIN_CHARS`]; a
+    /// declared client tool [`distri_types::CompactLimits::CLIENT_PERSON_MAX_CHARS`]
+    /// whatever the budget, so what the client returns never pins more.
+    pub fn storage_limits(
+        self,
+        budget: distri_types::CompactLimits,
+    ) -> distri_types::CompactLimits {
+        use distri_types::CompactLimits;
+        match self {
+            PersonTool::Server => budget.at_least(CompactLimits::PRESERVED_MIN_CHARS),
+            PersonTool::DeclaredClient => {
+                CompactLimits::total(CompactLimits::CLIENT_PERSON_MAX_CHARS)
+            }
+        }
+    }
+}
+
+/// Whether `tool` is a person tool, and which: a server tool (not external,
+/// not MCP) whose `waits_on_person` is set, or a client tool whose definition
+/// declares it (`client_waits_on_person`). MCP and integration tools are never
+/// one; a client tool that only takes the name `approval` or `ask_user` is not
+/// one.
+pub fn person_tool(tool: &dyn distri_types::Tool) -> Option<PersonTool> {
+    if tool.is_mcp() {
+        return None;
+    }
+    if tool.is_external() {
+        tool.client_waits_on_person()
+            .map(|_| PersonTool::DeclaredClient)
+    } else {
+        tool.waits_on_person().map(|_| PersonTool::Server)
+    }
+}
+
+/// Whether `tool` is a person tool ([`person_tool`]).
+pub fn is_person_tool(tool: &dyn distri_types::Tool) -> bool {
+    person_tool(tool).is_some()
+}
+
+/// The run's person tools ([`person_tool`]) by name, resolved as a call
+/// resolves them: the first tool of a name decides, so a server tool keeps
+/// its name over a client tool's declaration.
+pub fn preserved_tools(tools: &[Arc<dyn distri_types::Tool>]) -> HashMap<String, PersonTool> {
     let mut seen = HashSet::new();
     tools
         .iter()
         .filter(|t| seen.insert(t.get_name()))
-        .filter(|t| is_person_tool(t.as_ref()))
-        .map(|t| t.get_name())
+        .filter_map(|t| person_tool(t.as_ref()).map(|kind| (t.get_name(), kind)))
         .collect()
+}
+
+/// The names of the run's person tools ([`preserved_tools`]). Compaction
+/// keeps their calls and results like the task entry (a declared client
+/// tool's latest [`CLIENT_PERSON_PINS_MAX_CALLS`]), and storage keeps them
+/// whole up to a cap. Only server person tools are exempt from the
+/// repeated-call guard ([`crate::agent::tool_repeat_guard::is_exempt`]).
+pub fn preserved_tool_names(tools: &[Arc<dyn distri_types::Tool>]) -> HashSet<String> {
+    preserved_tools(tools).into_keys().collect()
 }
 
 /// Tokens of the model's window kept for the system prompt, tool schemas and
@@ -150,51 +202,315 @@ pub fn tool_result_token_budget_for_agent(agent: &StandardDefinition) -> usize {
     tool_result_token_budget(agent.get_effective_context_size())
 }
 
-/// The part of `entry` that compaction must keep: its calls to and results
-/// of the `preserved` tools, and nothing else from the entry (an approval in
-/// the same step as a large fetch must not pin the fetch). `None` when the
-/// entry has none; the entry itself when everything in it is preserved.
+/// The part of `entry` that compaction must keep ([`pinned_parts`] of the
+/// entry alone): its calls to and results of the `preserved` tools, and
+/// nothing else from the entry (an approval in the same step as a large
+/// fetch must not pin the fetch). `None` when the entry has none.
 pub fn preserved_part(
     entry: &ScratchpadEntry,
-    preserved: &HashSet<String>,
+    preserved: &HashMap<String, PersonTool>,
 ) -> Option<ScratchpadEntry> {
+    pinned_parts(&[(0, entry)], preserved, usize::MAX).remove(&0)
+}
+
+/// How many declared client person tool calls (a call and its result) a run
+/// keeps through compaction, the newest first; older ones compact like any
+/// entry. The declaration is the client's claim and the guard does not
+/// exempt these tools, so their pins are bounded by count (and each by
+/// [`distri_types::CompactLimits::CLIENT_PERSON_MAX_CHARS`]).
+pub const CLIENT_PERSON_PINS_MAX_CALLS: usize = 4;
+
+/// Where one call's part sits: the entry, and the part (or plan-step call)
+/// in it.
+type Slot = (usize, usize);
+
+/// The parts of `entries` (by entry index) that compaction must keep, each
+/// entry reduced to them:
+///
+/// - A call's kind comes from its tool name in `preserved` (calls are the
+///   model's: a `ToolCall` part or a plan step's call). A result is pinned
+///   only in the same entry as its call (the engine writes a step's calls
+///   and results together, inline and on a durable fold), or in a checked
+///   client answer entry ([`CLIENT_ANSWER_ENTRY_KIND`]) after its call, and
+///   always under the call's name: the name and id a client puts on a result decide nothing (a
+///   result labelled `ask_user` is not a server answer, and a result sent
+///   later reusing a call's id is not that call's answer).
+/// - Per call id, only the newest copy of the call (a plan step's call and
+///   the step's `ToolCall` part are the same input) and the newest result
+///   are kept: a reused id takes one slot and one copy.
+/// - Every server person tool call is kept; of the declared client tool
+///   calls, the newest `max_declared`.
+/// - A declared call's input and result share one budget of
+///   [`distri_types::CompactLimits::CLIENT_PERSON_MAX_CHARS`]: the input
+///   first, the rest to the result (inline files replaced). Applied here, at
+///   pin time, so an entry stored before the tool was declared never pins
+///   more.
+pub fn pinned_parts(
+    entries: &[(usize, &ScratchpadEntry)],
+    preserved: &HashMap<String, PersonTool>,
+    max_declared: usize,
+) -> BTreeMap<usize, ScratchpadEntry> {
+    use distri_types::{cap_json_chars, cap_parts_total, CompactLimits};
     if preserved.is_empty() {
-        return None;
+        return BTreeMap::new();
     }
-    let keep = |name: &str| preserved.contains(name);
-    let mut reduced = entry.clone();
-    match &mut reduced.entry_type {
-        ScratchpadEntryType::Execution(exec) => {
-            let parts = &mut exec.execution_result.parts;
-            let before = parts.len();
-            parts.retain(|part| match part {
-                Part::ToolCall(call) => keep(&call.tool_name),
-                Part::ToolResult(result) => keep(&result.tool_name),
-                _ => false,
-            });
-            if parts.is_empty() {
-                return None;
-            }
-            if parts.len() < before {
-                exec.execution_result.reason = None;
+    let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
+
+    let kind_of_tool = |name: &str| preserved.get(name).copied();
+    // The calls the model made in one execution entry: id -> tool name. The
+    // engine writes a step's calls and their results in one entry (inline
+    // and on a durable fold), so a result counts only next to its call.
+    fn entry_calls(parts: &[Part]) -> HashMap<String, String> {
+        parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::ToolCall(c) => Some((c.tool_call_id.clone(), c.tool_name.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Calls by id with where they first appear, for the checked client
+    // answers stored apart from their call ([`CLIENT_ANSWER_ENTRY_KIND`]).
+    let mut first_call: HashMap<&str, (usize, &str)> = HashMap::new();
+    for (position, (_, entry)) in entries.iter().enumerate() {
+        let calls: Vec<&distri_types::ToolCall> = match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => exec
+                .execution_result
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::ToolCall(c) => Some(c),
+                    _ => None,
+                })
+                .collect(),
+            ScratchpadEntryType::PlanStep(step) => match &step.action {
+                Action::ToolCalls { tool_calls } => tool_calls.iter().collect(),
+                _ => vec![],
+            },
+            _ => vec![],
+        };
+        for c in calls {
+            first_call
+                .entry(c.tool_call_id.as_str())
+                .or_insert((position, c.tool_name.as_str()));
+        }
+    }
+    // The call a result answers: in its own entry; for a checked client
+    // answer, also a call made before it.
+    let call_of = |position: usize,
+                   entry: &ScratchpadEntry,
+                   calls_here: &HashMap<String, String>,
+                   id: &str|
+     -> Option<String> {
+        calls_here.get(id).cloned().or_else(|| {
+            (entry.entry_kind.as_deref() == Some(CLIENT_ANSWER_ENTRY_KIND))
+                .then(|| first_call.get(id))
+                .flatten()
+                .filter(|(at, _)| *at < position)
+                .map(|(_, name)| name.to_string())
+        })
+    };
+
+    // Newest first: pick the call and result copies to keep.
+    let mut kept_call: HashMap<&str, Slot> = HashMap::new();
+    let mut kept_result: HashMap<&str, Slot> = HashMap::new();
+    let admit = |id: &str, kind: PersonTool, declared: &mut Vec<String>| -> bool {
+        match kind {
+            PersonTool::Server => true,
+            PersonTool::DeclaredClient => {
+                if declared.iter().any(|d| d == id) {
+                    true
+                } else if declared.len() < max_declared {
+                    declared.push(id.to_string());
+                    true
+                } else {
+                    false
+                }
             }
         }
-        ScratchpadEntryType::PlanStep(step) => match &mut step.action {
-            Action::ToolCalls { tool_calls } => {
-                let before = tool_calls.len();
-                tool_calls.retain(|c| keep(&c.tool_name));
-                if tool_calls.is_empty() {
-                    return None;
-                }
-                if tool_calls.len() < before {
-                    step.thought = None;
+    };
+    let mut declared_ids: Vec<String> = Vec::new();
+    for (position, (_, entry)) in entries.iter().enumerate().rev() {
+        match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => {
+                let calls_here = entry_calls(&exec.execution_result.parts);
+                for (i, part) in exec.execution_result.parts.iter().enumerate().rev() {
+                    let (id, kind, is_call) = match part {
+                        Part::ToolCall(c) => {
+                            (c.tool_call_id.as_str(), kind_of_tool(&c.tool_name), true)
+                        }
+                        Part::ToolResult(r) => (
+                            r.tool_call_id.as_str(),
+                            call_of(position, entry, &calls_here, &r.tool_call_id)
+                                .and_then(|name| kind_of_tool(&name)),
+                            false,
+                        ),
+                        _ => continue,
+                    };
+                    let Some(kind) = kind else { continue };
+                    let slots = if is_call {
+                        &mut kept_call
+                    } else {
+                        &mut kept_result
+                    };
+                    if !slots.contains_key(id) && admit(id, kind, &mut declared_ids) {
+                        slots.insert(id, (position, i));
+                    }
                 }
             }
-            Action::Code { .. } => return None,
-        },
-        _ => return None,
+            ScratchpadEntryType::PlanStep(step) => {
+                if let Action::ToolCalls { tool_calls } = &step.action {
+                    for (i, c) in tool_calls.iter().enumerate().rev() {
+                        let id = c.tool_call_id.as_str();
+                        let Some(kind) = kind_of_tool(&c.tool_name) else {
+                            continue;
+                        };
+                        if !kept_call.contains_key(id) && admit(id, kind, &mut declared_ids) {
+                            kept_call.insert(id, (position, i));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
-    Some(reduced)
+
+    // A declared call's budget: what its kept input leaves for its result.
+    let mut result_budget: HashMap<String, usize> = HashMap::new();
+    let input_of = |slot: Slot| -> Option<&serde_json::Value> {
+        let (_, entry) = entries[slot.0];
+        match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => match exec.execution_result.parts.get(slot.1) {
+                Some(Part::ToolCall(c)) => Some(&c.input),
+                _ => None,
+            },
+            ScratchpadEntryType::PlanStep(step) => match &step.action {
+                Action::ToolCalls { tool_calls } => tool_calls.get(slot.1).map(|c| &c.input),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    for id in &declared_ids {
+        let used = kept_call
+            .get(id.as_str())
+            .and_then(|slot| input_of(*slot))
+            .map(|input| {
+                serde_json::to_string(&cap_json_chars(input, cap))
+                    .map(|s| s.chars().count())
+                    .unwrap_or(cap)
+            })
+            .unwrap_or(0);
+        result_budget.insert(id.clone(), cap.saturating_sub(used));
+    }
+    let is_declared = |id: &str| result_budget.contains_key(id);
+
+    // Reduce each entry to its kept parts.
+    let calls: HashSet<Slot> = kept_call.values().copied().collect();
+    let results: HashSet<Slot> = kept_result.values().copied().collect();
+    let mut pins = BTreeMap::new();
+    for (position, (index, entry)) in entries.iter().enumerate() {
+        let mut reduced = (*entry).clone();
+        let keep = match &mut reduced.entry_type {
+            ScratchpadEntryType::Execution(exec) => {
+                let before = exec.execution_result.parts.len();
+                let parts = std::mem::take(&mut exec.execution_result.parts);
+                let calls_here = entry_calls(&parts);
+                for (i, part) in parts.into_iter().enumerate() {
+                    match part {
+                        Part::ToolCall(mut c) if calls.contains(&(position, i)) => {
+                            if is_declared(&c.tool_call_id) {
+                                c.input = cap_json_chars(&c.input, cap);
+                            }
+                            exec.execution_result.parts.push(Part::ToolCall(c));
+                        }
+                        Part::ToolResult(mut r) if results.contains(&(position, i)) => {
+                            if let Some(name) =
+                                call_of(position, entry, &calls_here, &r.tool_call_id)
+                            {
+                                r.tool_name = name;
+                            }
+                            if let Some(budget) = result_budget.get(&r.tool_call_id) {
+                                r.parts = cap_parts_total(&r.parts, *budget);
+                            }
+                            exec.execution_result.parts.push(Part::ToolResult(r));
+                        }
+                        _ => {}
+                    }
+                }
+                if exec.execution_result.parts.len() < before {
+                    exec.execution_result.reason = None;
+                }
+                !exec.execution_result.parts.is_empty()
+            }
+            ScratchpadEntryType::PlanStep(step) => match &mut step.action {
+                Action::ToolCalls { tool_calls } => {
+                    let before = tool_calls.len();
+                    let all = std::mem::take(tool_calls);
+                    for (i, mut c) in all.into_iter().enumerate() {
+                        if calls.contains(&(position, i)) {
+                            if is_declared(&c.tool_call_id) {
+                                c.input = cap_json_chars(&c.input, cap);
+                            }
+                            tool_calls.push(c);
+                        }
+                    }
+                    if tool_calls.len() < before {
+                        step.thought = None;
+                    }
+                    !tool_calls.is_empty()
+                }
+                Action::Code { .. } => false,
+            },
+            _ => false,
+        };
+        if keep {
+            pins.insert(*index, reduced);
+        }
+    }
+    pins
+}
+
+/// The `entry_kind` of an entry holding checked client answers
+/// ([`crate::agent::ExecutorContext::store_client_tool_results`]): each
+/// result in it answers a call the model made earlier in the task that had no
+/// result yet. Compaction pairs these with their call; any other result
+/// counts only next to its call.
+pub const CLIENT_ANSWER_ENTRY_KIND: &str = "client_answer";
+
+/// The open calls in `entries`: calls the model made (`ToolCall` parts and
+/// plan-step calls) with no result for their id yet, by id -> tool name.
+pub fn open_calls(entries: &[ScratchpadEntry]) -> HashMap<String, String> {
+    let mut calls: HashMap<String, String> = HashMap::new();
+    let mut answered: HashSet<String> = HashSet::new();
+    for entry in entries {
+        match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => {
+                for part in &exec.execution_result.parts {
+                    match part {
+                        Part::ToolCall(c) => {
+                            calls.insert(c.tool_call_id.clone(), c.tool_name.clone());
+                        }
+                        Part::ToolResult(r) => {
+                            answered.insert(r.tool_call_id.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ScratchpadEntryType::PlanStep(step) => {
+                if let Action::ToolCalls { tool_calls } = &step.action {
+                    for c in tool_calls {
+                        calls.insert(c.tool_call_id.clone(), c.tool_name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    calls.retain(|id, _| !answered.contains(id));
+    calls
 }
 
 /// Configuration for context size management
@@ -265,9 +581,10 @@ pub struct CompactionResult {
 #[derive(Debug)]
 pub struct ContextSizeManager {
     config: ContextSizeConfig,
-    /// The run's person tools ([`preserved_tool_names`]); their calls and
-    /// results survive every tier.
-    preserved_tools: HashSet<String>,
+    /// The run's person tools ([`preserved_tools`]) and their kind; their
+    /// calls and results survive every tier (a declared client tool's latest
+    /// [`CLIENT_PERSON_PINS_MAX_CALLS`]).
+    preserved_tools: HashMap<String, PersonTool>,
 }
 impl Default for ContextSizeManager {
     fn default() -> Self {
@@ -279,7 +596,7 @@ impl ContextSizeManager {
     pub fn new(config: ContextSizeConfig) -> Self {
         Self {
             config,
-            preserved_tools: HashSet::new(),
+            preserved_tools: HashMap::new(),
         }
     }
 
@@ -291,10 +608,18 @@ impl ContextSizeManager {
     }
 
     /// Keep the calls and results of these tools (the run's
-    /// [`preserved_tool_names`]) through every tier.
-    pub fn with_preserved_tools(mut self, preserved_tools: HashSet<String>) -> Self {
+    /// [`preserved_tools`]) through every tier.
+    pub fn with_preserved_tools(mut self, preserved_tools: HashMap<String, PersonTool>) -> Self {
         self.preserved_tools = preserved_tools;
         self
+    }
+
+    /// The pinned part of each of `rest` (by index): [`pinned_parts`], with
+    /// the latest [`CLIENT_PERSON_PINS_MAX_CALLS`] declared client tool
+    /// calls. An older declared call is not pinned; its entry is trimmed like
+    /// any other.
+    fn pins(&self, rest: &[(usize, &ScratchpadEntry)]) -> BTreeMap<usize, ScratchpadEntry> {
+        pinned_parts(rest, &self.preserved_tools, CLIENT_PERSON_PINS_MAX_CALLS)
     }
 
     /// Trim scratchpad entries to fit within token limits.
@@ -344,12 +669,7 @@ impl ContextSizeManager {
         // The preserved part of every entry (a person tool's call or result)
         // is always kept, like the task; the rest of the entry only as room
         // allows.
-        let mut kept: BTreeMap<usize, ScratchpadEntry> = other_entries
-            .iter()
-            .filter_map(|(index, e)| {
-                preserved_part(e, &self.preserved_tools).map(|part| (*index, part))
-            })
-            .collect();
+        let mut kept: BTreeMap<usize, ScratchpadEntry> = self.pins(&other_entries);
 
         // Calculate current token count
         let mut current_tokens = self.estimate_scratchpad_tokens(&result)
@@ -663,11 +983,12 @@ impl ContextSizeManager {
             })
             .collect();
         let last_two: Vec<usize> = rest.iter().rev().take(2).map(|(i, _)| *i).collect();
+        let pins = self.pins(&rest);
         for (index, entry) in rest {
             if last_two.contains(&index) {
                 result.push(entry.clone());
-            } else if let Some(part) = preserved_part(entry, &self.preserved_tools) {
-                result.push(part);
+            } else if let Some(part) = pins.get(&index) {
+                result.push(part.clone());
             }
         }
 
@@ -1105,30 +1426,22 @@ mod tests {
     /// approval as a plan step, its result as an execution), then 40 large
     /// entries that push the scratchpad far past any limit.
     fn scratchpad_with_approvals() -> Vec<ScratchpadEntry> {
+        // A step's calls and results are written in one entry.
         let mut entries = vec![
             create_test_task_entry(),
-            tool_entry(2, vec![call("c-ask", "ask_user")]),
-            tool_entry(3, vec![answer("c-ask", "ask_user")]),
-            ScratchpadEntry {
-                timestamp: 4,
-                entry_type: ScratchpadEntryType::PlanStep(distri_types::PlanStep {
-                    id: "p-approval".to_string(),
-                    thought: None,
-                    action: Action::ToolCalls {
-                        tool_calls: vec![distri_types::ToolCall {
-                            tool_call_id: "c-approval".to_string(),
-                            tool_name: "approval".to_string(),
-                            input: serde_json::json!({}),
-                        }],
-                    },
-                }),
-                task_id: "task_1".to_string(),
-                parent_task_id: None,
-                entry_kind: Some("plan_step".to_string()),
-            },
-            tool_entry(5, vec![answer("c-approval", "approval")]),
             tool_entry(
-                6,
+                2,
+                vec![call("c-ask", "ask_user"), answer("c-ask", "ask_user")],
+            ),
+            tool_entry(
+                3,
+                vec![
+                    call("c-approval", "approval"),
+                    answer("c-approval", "approval"),
+                ],
+            ),
+            tool_entry(
+                4,
                 vec![
                     call("c-plan", "confirm_plan"),
                     answer("c-plan", "confirm_plan"),
@@ -1139,7 +1452,7 @@ mod tests {
         entries
     }
 
-    const PRESERVED_TIMESTAMPS: [i64; 5] = [2, 3, 4, 5, 6];
+    const PRESERVED_TIMESTAMPS: [i64; 3] = [2, 3, 4];
 
     fn assert_approvals_kept(label: &str, kept: &[ScratchpadEntry]) {
         let stamps: Vec<i64> = kept.iter().map(|e| e.timestamp).collect();
@@ -1163,10 +1476,10 @@ mod tests {
     }
 
     /// The run's resolved person tools, as `preserved_tool_names` gives them.
-    fn preserved() -> HashSet<String> {
+    fn preserved() -> HashMap<String, PersonTool> {
         ["confirm_plan", "ask_user", "approval"]
             .into_iter()
-            .map(String::from)
+            .map(|n| (n.to_string(), PersonTool::Server))
             .collect()
     }
 
@@ -1345,7 +1658,7 @@ mod tests {
         let result = manager_at_ratio(&entries, 2.0).evaluate_and_compact(&entries);
         assert_eq!(result.tier, Some(CompactionTier::Reset));
         let stamps: Vec<i64> = result.entries.iter().map(|e| e.timestamp).collect();
-        assert_eq!(stamps, vec![1, 2, 3, 4, 5, 6, 48, 49]);
+        assert_eq!(stamps, vec![1, 2, 3, 4, 48, 49]);
     }
 
     #[test]
@@ -1452,7 +1765,14 @@ mod tests {
         ));
         let mut before = vec![
             create_test_task_entry(),
-            tool_entry(2, vec![answer("c-approval", "approval"), fetch]),
+            tool_entry(
+                2,
+                vec![
+                    call("c-approval", "approval"),
+                    answer("c-approval", "approval"),
+                    fetch,
+                ],
+            ),
         ];
         before.extend((10..30).map(|i| create_large_execution_entry(i, "task_1")));
         let total =
@@ -1518,5 +1838,205 @@ mod tests {
             after.iter().chain(kept2.iter()),
         );
         assert!(after.iter().chain(kept2.iter()).all(|e| e.timestamp != ts2));
+    }
+
+    // ── T5678: declared client person tools: at most four pinned, each capped ──
+
+    fn declared() -> HashMap<String, PersonTool> {
+        [
+            ("confirm_plan".to_string(), PersonTool::DeclaredClient),
+            ("ask_user".to_string(), PersonTool::Server),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    fn big_answer(id: &str, name: &str, chars: usize) -> Part {
+        Part::ToolResult(distri_types::ToolResponse::direct(
+            id.to_string(),
+            name.to_string(),
+            serde_json::json!({"approved": true, "plan": "p".repeat(chars)}),
+        ))
+    }
+
+    fn declared_ids(entries: &[ScratchpadEntry]) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for e in entries {
+            if let ScratchpadEntryType::Execution(x) = &e.entry_type {
+                for p in &x.execution_result.parts {
+                    let id = match p {
+                        Part::ToolCall(c) if c.tool_name == "confirm_plan" => &c.tool_call_id,
+                        Part::ToolResult(r) if r.tool_name == "confirm_plan" => &r.tool_call_id,
+                        _ => continue,
+                    };
+                    if !ids.contains(id) {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    /// `n` declared calls (each a call entry and a result entry), a server
+    /// person tool answer after each, then filler that pushes them all out.
+    fn declared_calls_then_filler(n: usize) -> Vec<ScratchpadEntry> {
+        let mut entries = vec![create_test_task_entry()];
+        let mut ts = 10i64;
+        for i in 0..n {
+            let id = format!("c-{i}");
+            entries.push(tool_entry(
+                ts,
+                vec![
+                    call(&id, "confirm_plan"),
+                    big_answer(&id, "confirm_plan", 2_000),
+                ],
+            ));
+            entries.push(tool_entry(
+                ts + 2,
+                vec![
+                    call(&format!("a-{i}"), "ask_user"),
+                    answer(&format!("a-{i}"), "ask_user"),
+                ],
+            ));
+            ts += 3;
+        }
+        for i in 0..30 {
+            entries.push(create_large_execution_entry(ts + i, "task_1"));
+        }
+        entries
+    }
+
+    /// A run keeps at most CLIENT_PERSON_PINS_MAX_CALLS declared calls (call
+    /// and result) through compaction, newest first: a 5th evicts the
+    /// oldest. Every server person tool's pin is kept.
+    #[test]
+    fn a_fifth_declared_call_evicts_the_oldest_pin() {
+        assert_eq!(CLIENT_PERSON_PINS_MAX_CALLS, 4);
+        let manager = ContextSizeManager::with_max_tokens(3_000).with_preserved_tools(declared());
+        let server_answers = |entries: &[ScratchpadEntry]| {
+            entries
+                .iter()
+                .filter(|e| match &e.entry_type {
+                    ScratchpadEntryType::Execution(x) => x
+                        .execution_result
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Part::ToolResult(r) if r.tool_name == "ask_user")),
+                    _ => false,
+                })
+                .count()
+        };
+        // Both a call and its result are kept for each pinned id.
+        let calls_and_results = |entries: &[ScratchpadEntry], id: &str| {
+            let mut call = false;
+            let mut result = false;
+            for e in entries {
+                if let ScratchpadEntryType::Execution(x) = &e.entry_type {
+                    for p in &x.execution_result.parts {
+                        match p {
+                            Part::ToolCall(c) if c.tool_call_id == id => call = true,
+                            Part::ToolResult(r) if r.tool_call_id == id => result = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            call && result
+        };
+
+        let four = manager.trim_scratchpad_entries(&declared_calls_then_filler(4));
+        assert_eq!(declared_ids(&four), vec!["c-0", "c-1", "c-2", "c-3"]);
+        assert!((0..4).all(|i| calls_and_results(&four, &format!("c-{i}"))));
+        assert_eq!(server_answers(&four), 4);
+
+        let five_entries = declared_calls_then_filler(5);
+        let five = manager.trim_scratchpad_entries(&five_entries);
+        assert_eq!(
+            declared_ids(&five),
+            vec!["c-1", "c-2", "c-3", "c-4"],
+            "the 5th evicts the oldest"
+        );
+        assert!((1..5).all(|i| calls_and_results(&five, &format!("c-{i}"))));
+        assert_eq!(server_answers(&five), 5, "server pins are not counted");
+
+        // Emergency reset keeps the same four.
+        let reset = manager.emergency_reset(&five_entries);
+        assert_eq!(declared_ids(&reset), vec!["c-1", "c-2", "c-3", "c-4"]);
+        assert_eq!(server_answers(&reset), 5);
+
+        // Ten declared calls: still four.
+        let ten = manager.trim_scratchpad_entries(&declared_calls_then_filler(10));
+        assert_eq!(declared_ids(&ten), vec!["c-6", "c-7", "c-8", "c-9"]);
+    }
+
+    /// The pin is capped again: a declared tool's entry stored before it was
+    /// declared (under a larger budget), with many parts and an inline image,
+    /// pins at most CLIENT_PERSON_MAX_CHARS of each call and result; a plan
+    /// step's call input too.
+    #[test]
+    fn a_declared_pin_is_capped_at_pin_time() {
+        use distri_types::{CompactLimits, FileType};
+        let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
+        let mut parts: Vec<Part> = (0..50).map(|_| Part::Text("t".repeat(16_000))).collect();
+        parts.push(Part::Image(FileType::Bytes {
+            bytes: "A".repeat(2_000_000),
+            mime_type: "image/png".into(),
+            name: None,
+        }));
+        let entry = tool_entry(
+            2,
+            vec![
+                Part::ToolCall(distri_types::ToolCall {
+                    tool_call_id: "c".into(),
+                    tool_name: "confirm_plan".into(),
+                    input: serde_json::json!({"plan": "q".repeat(100_000)}),
+                }),
+                Part::ToolResult(distri_types::ToolResponse {
+                    tool_call_id: "c".into(),
+                    tool_name: "confirm_plan".into(),
+                    parts,
+                    parts_metadata: None,
+                }),
+            ],
+        );
+        let pinned = preserved_part(&entry, &declared()).unwrap();
+        let ScratchpadEntryType::Execution(x) = &pinned.entry_type else {
+            panic!()
+        };
+        for part in &x.execution_result.parts {
+            let size = match part {
+                Part::ToolCall(c) => serde_json::to_string(&c.input).unwrap().len(),
+                Part::ToolResult(r) => serde_json::to_string(&r.parts).unwrap().len(),
+                other => panic!("{other:?}"),
+            };
+            assert!(size <= cap + 500, "{size}");
+        }
+
+        let step = ScratchpadEntry {
+            timestamp: 3,
+            entry_type: ScratchpadEntryType::PlanStep(distri_types::PlanStep {
+                id: "p".into(),
+                thought: None,
+                action: Action::ToolCalls {
+                    tool_calls: vec![distri_types::ToolCall {
+                        tool_call_id: "c2".into(),
+                        tool_name: "confirm_plan".into(),
+                        input: serde_json::json!({"plan": "q".repeat(100_000)}),
+                    }],
+                },
+            }),
+            task_id: "task_1".into(),
+            parent_task_id: None,
+            entry_kind: Some("plan_step".into()),
+        };
+        let pinned = preserved_part(&step, &declared()).unwrap();
+        let ScratchpadEntryType::PlanStep(p) = &pinned.entry_type else {
+            panic!()
+        };
+        let Action::ToolCalls { tool_calls } = &p.action else {
+            panic!()
+        };
+        assert!(serde_json::to_string(&tool_calls[0].input).unwrap().len() <= cap + 500);
     }
 }

@@ -1427,6 +1427,7 @@ impl A2AService {
                 parameters: serde_json::json!({ "type": "object" }),
                 is_final: false,
                 prompt: None,
+                waits_on_person: None,
             }) as Arc<dyn crate::tools::Tool>);
         }
     }

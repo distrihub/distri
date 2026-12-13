@@ -287,6 +287,7 @@ async fn waiting_on_an_external_tool_marks_the_task_input_required() {
         parameters: json!({"type": "object"}),
         is_final: false,
         prompt: None,
+        waits_on_person: None,
     });
     let call: ToolCall = fixture::ask_call();
     let ext_store = orch.stores.external_tool_calls_store.clone();

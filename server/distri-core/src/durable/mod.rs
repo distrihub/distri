@@ -389,6 +389,7 @@ pub async fn run_inputs_from_context(
                     parameters: def.parameters,
                     is_final: t.is_final(),
                     prompt: def.prompt,
+                    waits_on_person: t.client_waits_on_person(),
                 }
             })
             .collect(),

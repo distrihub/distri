@@ -922,13 +922,11 @@ pub async fn execute_tool_calls_with_timeout(
                 if let Err(e) =
                     crate::tools::ask::validate_input(&tool_call.tool_name, &tool_call.input)
                 {
-                    return ToolResultWithSkip::ToolResult(
-                        crate::types::ToolResponse::from_parts(
-                            tool_call.tool_call_id.clone(),
-                            tool_call.tool_name.clone(),
-                            vec![Part::Text(e)],
-                        ),
-                    );
+                    return ToolResultWithSkip::ToolResult(crate::types::ToolResponse::from_parts(
+                        tool_call.tool_call_id.clone(),
+                        tool_call.tool_name.clone(),
+                        vec![Part::Text(e)],
+                    ));
                 }
                 // Parked on the person's answer, like an external call.
                 context
@@ -1145,8 +1143,12 @@ async fn handle_external_tool_inline(
     let result = tokio::time::timeout(timeout, rx).await;
 
     match result {
-        Ok(Ok(tool_response)) => {
-            // Got a response from the client
+        Ok(Ok(mut tool_response)) => {
+            // Got a response from the client. It answers this call: its id
+            // and name are the call's, whatever the client put on it (they
+            // decide what compaction keeps).
+            tool_response.tool_call_id = tool_call.tool_call_id.clone();
+            tool_response.tool_name = tool_call.tool_name.clone();
             tracing::info!(
                 target: "ext_tool.resolve",
                 task_id = %context.task_id,

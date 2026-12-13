@@ -8,7 +8,7 @@
 //! Server tools that wait on a person (`waits_on_person` is set, as for
 //! `ask_user` and `approval`) are exempt: asking again is their job.
 
-use crate::agent::context_size_manager::is_person_tool;
+use crate::agent::context_size_manager::{person_tool, PersonTool};
 use crate::tools::Tool;
 use serde_json::Value;
 use std::sync::Arc;
@@ -27,11 +27,13 @@ pub fn repeated_call_error(tool_name: &str) -> String {
     format!("You already called {tool_name} with these arguments; use the result above")
 }
 
-/// Whether a call is exempt from the guard: its resolved tool is a server
-/// tool that waits on a person ([`is_person_tool`]). Never by name: a client
-/// or MCP tool called `approval` is guarded like any other.
+/// Whether a call is exempt from the guard: its resolved tool is one of the
+/// server's own person tools ([`PersonTool::Server`]: `waits_on_person` is
+/// set). Never by name, and never by a client's claim: a client tool that
+/// declares `waits_on_person` is guarded like any other, as is an MCP tool or
+/// an undeclared client tool called `approval`.
 pub fn is_exempt(tool: Option<&Arc<dyn Tool>>) -> bool {
-    tool.is_some_and(|t| is_person_tool(t.as_ref()))
+    tool.is_some_and(|t| person_tool(t.as_ref()) == Some(PersonTool::Server))
 }
 
 /// What to do with one tool call.

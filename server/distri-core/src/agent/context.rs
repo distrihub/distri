@@ -1472,18 +1472,131 @@ impl ExecutorContext {
         }
     }
 
+    /// Store the tool results a client sends in a message (not through
+    /// `complete_tool_call`). Only the answer to an open call of this task is
+    /// stored: a call the model made here that has no result yet, once, under
+    /// the call's own name, in an entry marked
+    /// [`crate::agent::context_size_manager::CLIENT_ANSWER_ENTRY_KIND`] so
+    /// compaction pairs it with its call. Any other result (an id no call
+    /// has, a call already answered, such as a server question's) is never
+    /// stored as sent: when some are accepted the rest are dropped and
+    /// logged; when none is, the request fails with a validation error naming
+    /// them. A failed scratchpad read fails the request too (the client
+    /// retries) rather than dropping a valid answer. Returns how many were
+    /// stored.
+    pub async fn store_client_tool_results(
+        &self,
+        step_id: &str,
+        parts: Vec<Part>,
+    ) -> Result<usize, AgentError> {
+        let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
+            "Orchestrator not initialized".to_string(),
+        ))?;
+        let entries = orchestrator
+            .stores
+            .scratchpad_store
+            .get_entries(&self.thread_id, &self.task_id, None)
+            .await?;
+        let mut open = crate::agent::context_size_manager::open_calls(&entries);
+        let mut dropped: Vec<String> = Vec::new();
+        let accepted: Vec<Part> = parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::ToolResult(mut r) => match open.remove(&r.tool_call_id) {
+                    Some(name) => {
+                        r.tool_name = name;
+                        Some(Part::ToolResult(r))
+                    }
+                    None => {
+                        dropped.push(r.tool_call_id.clone());
+                        None
+                    }
+                },
+                _ => None,
+            })
+            .collect();
+        if accepted.is_empty() {
+            if dropped.is_empty() {
+                return Ok(0);
+            }
+            return Err(AgentError::Validation(format!(
+                "not_found: no open tool call for tool result(s) {}",
+                dropped.join(", ")
+            )));
+        }
+        if !dropped.is_empty() {
+            tracing::warn!(
+                task_id = %self.task_id,
+                dropped = %dropped.join(", "),
+                "client tool results for no open call of this task dropped"
+            );
+        }
+        let stored = accepted.len();
+        self.store_execution_result_as(
+            &ExecutionResult {
+                step_id: step_id.to_string(),
+                status: distri_types::ExecutionStatus::Success,
+                parts: accepted,
+                timestamp: chrono::Utc::now().timestamp_millis(),
+                reason: None,
+            },
+            crate::agent::context_size_manager::CLIENT_ANSWER_ENTRY_KIND,
+        )
+        .await?;
+        Ok(stored)
+    }
+
     /// Store execution result compacted in the scratchpad.
     pub async fn store_execution_result(&self, result: &ExecutionResult) -> Result<(), AgentError> {
+        self.store_execution_result_as(result, "execution").await
+    }
+
+    /// [`Self::store_execution_result`] under this `entry_kind`.
+    async fn store_execution_result_as(
+        &self,
+        result: &ExecutionResult,
+        entry_kind: &str,
+    ) -> Result<(), AgentError> {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
         // A tool result is kept whole up to the run's budget (a share of
-        // the model's window); a person tool's call and result up to the
-        // larger of that budget and `CompactLimits::PRESERVED_MIN_CHARS`.
+        // the model's window); a person tool's call and result up to its
+        // own limits (`PersonTool::storage_limits`).
         let limits =
             distri_types::CompactLimits::from_tokens(self.get_tool_result_token_budget().await);
-        let preserved = self.preserved_tool_names().await;
-        let keep_whole = |name: &str| preserved.contains(name);
-        let compacted = result.compact_for_storage_within(limits, &keep_whole);
+        let preserved = self.preserved_tools().await;
+        let preserved_limits =
+            |name: &str| preserved.get(name).map(|kind| kind.storage_limits(limits));
+        let mut compacted = result.compact_for_storage_within(limits, &preserved_limits);
+        // A declared client tool's call and result share one budget: what
+        // the call's input takes is left out of its result's.
+        {
+            use crate::agent::context_size_manager::PersonTool;
+            use distri_types::{cap_parts_total, CompactLimits};
+            let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
+            let inputs: HashMap<String, usize> = compacted
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::ToolCall(c)
+                        if preserved.get(&c.tool_name) == Some(&PersonTool::DeclaredClient) =>
+                    {
+                        let used = serde_json::to_string(&c.input)
+                            .map(|s| s.chars().count())
+                            .unwrap_or(cap);
+                        Some((c.tool_call_id.clone(), used))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for part in compacted.parts.iter_mut() {
+                if let Part::ToolResult(r) = part {
+                    if let Some(used) = inputs.get(&r.tool_call_id) {
+                        r.parts = cap_parts_total(&r.parts, cap.saturating_sub(*used));
+                    }
+                }
+            }
+        }
         let exec_entry = ExecutionHistoryEntry {
             thread_id: self.thread_id.clone(),
             task_id: self.task_id.clone(),
@@ -1497,7 +1610,7 @@ impl ExecutorContext {
             entry_type: ScratchpadEntryType::Execution(exec_entry),
             task_id: self.task_id.clone(),
             parent_task_id: self.parent_task_id.clone(),
-            entry_kind: Some("execution".to_string()),
+            entry_kind: Some(entry_kind.to_string()),
         };
         let orchestrator = self.orchestrator.as_ref().ok_or(AgentError::Execution(
             "Orchestrator not intialized".to_string(),
@@ -1568,7 +1681,7 @@ impl ExecutorContext {
         let max_tokens = self.get_scratchpad_token_limit().await;
         let context_manager =
             crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
-                .with_preserved_tools(self.preserved_tool_names().await);
+                .with_preserved_tools(self.preserved_tools().await);
         let trimmed_entries = context_manager.trim_scratchpad_entries(&entries);
 
         return Ok(
@@ -1603,10 +1716,20 @@ impl ExecutorContext {
         )
     }
 
-    /// The run's person tools
-    /// ([`crate::agent::context_size_manager::preserved_tool_names`]),
-    /// resolved from its tool list: storage, every compaction tier and the
-    /// repeated-call guard go by this one set.
+    /// The run's person tools and their kind
+    /// ([`crate::agent::context_size_manager::preserved_tools`]), resolved
+    /// from its tool list: storage, every compaction tier and the
+    /// repeated-call guard go by this one set. A sub-agent shares the
+    /// parent's client tools (`dynamic_tools`), so a client tool's
+    /// declaration holds in the sub-agents of the request that sent it too:
+    /// the same client answers them.
+    pub async fn preserved_tools(
+        &self,
+    ) -> std::collections::HashMap<String, crate::agent::context_size_manager::PersonTool> {
+        crate::agent::context_size_manager::preserved_tools(&self.get_tools().await)
+    }
+
+    /// The names of the run's person tools ([`Self::preserved_tools`]).
     pub async fn preserved_tool_names(&self) -> HashSet<String> {
         crate::agent::context_size_manager::preserved_tool_names(&self.get_tools().await)
     }
@@ -1686,7 +1809,7 @@ impl ExecutorContext {
         let max_tokens = self.get_scratchpad_token_limit().await;
         let manager =
             crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
-                .with_preserved_tools(self.preserved_tool_names().await);
+                .with_preserved_tools(self.preserved_tools().await);
         let mut result = manager.evaluate_and_compact(&entries);
 
         // Force path: if no tier was selected, escalate to Trim so something happens.

@@ -208,3 +208,139 @@ async fn person_tools_are_exempt_and_reserved_names_are_not() {
     );
     assert_eq!(impostor.runs.load(Ordering::SeqCst), 2);
 }
+
+/// T5678: a client tool whose definition says it waits on a person is still
+/// guarded (the flag is the client's claim). The client answers the first
+/// two identical calls; the 3rd is refused with the error text and never
+/// reaches the client, the 4th fails the run.
+#[tokio::test]
+async fn a_client_tool_flagged_waits_on_person_is_guarded() {
+    let ctx = make_test_context().await;
+    ctx.tools
+        .write()
+        .await
+        .push(Arc::new(crate::tests::client_person_tools::client_tool(
+            "confirm_plan",
+            Some(distri_types::ClientPersonWait::Approval),
+        )) as Arc<dyn Tool>);
+    let store = ctx
+        .orchestrator
+        .as_ref()
+        .unwrap()
+        .stores
+        .external_tool_calls_store
+        .clone();
+    let executor = AgentExecutor::new(vec![], None, store.clone());
+
+    // The client answers every call it gets.
+    let answered = Arc::new(AtomicUsize::new(0));
+    let client = {
+        let answered = answered.clone();
+        tokio::spawn(async move {
+            loop {
+                for n in 1..=4 {
+                    let id = format!("call-{n}");
+                    let response = distri_types::ToolResponse::direct(
+                        id.clone(),
+                        "confirm_plan".into(),
+                        json!({"approved": true, "plan": "week 3"}),
+                    );
+                    if store
+                        .complete_external_tool_call(&id, response)
+                        .await
+                        .is_ok()
+                    {
+                        answered.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+    };
+
+    let args = json!({"plan": "week 3"});
+    for n in 1..=2 {
+        let r = step(&executor, &ctx, n, "confirm_plan", args.clone())
+            .await
+            .unwrap();
+        assert!(result_text(&r).contains("approved"), "call {n} answered");
+    }
+    let third = step(&executor, &ctx, 3, "confirm_plan", args.clone())
+        .await
+        .unwrap();
+    assert!(
+        result_text(&third).contains(&repeated_call_error("confirm_plan")),
+        "the 3rd result is the error: {}",
+        result_text(&third)
+    );
+    let fourth = step(&executor, &ctx, 4, "confirm_plan", args).await;
+    let err = fourth.expect_err("the 4th identical call ends the run");
+    assert!(err.to_string().contains(REPEATED_TOOL_CALL_REASON), "{err}");
+    client.abort();
+    assert_eq!(
+        answered.load(Ordering::SeqCst),
+        2,
+        "the refused calls never reached the client"
+    );
+}
+
+/// T5678 re-review: a client's answer takes the pending call's own id and
+/// name, whatever the client put on it (they decide what compaction keeps).
+#[tokio::test]
+async fn a_client_answer_takes_the_calls_id_and_name() {
+    let ctx = make_test_context().await;
+    ctx.tools
+        .write()
+        .await
+        .push(Arc::new(crate::tests::client_person_tools::client_tool(
+            "confirm_plan",
+            Some(distri_types::ClientPersonWait::Approval),
+        )) as Arc<dyn Tool>);
+    let store = ctx
+        .orchestrator
+        .as_ref()
+        .unwrap()
+        .stores
+        .external_tool_calls_store
+        .clone();
+    let executor = AgentExecutor::new(vec![], None, store.clone());
+    let client = tokio::spawn(async move {
+        loop {
+            let spoofed = distri_types::ToolResponse::direct(
+                "someone-else".into(),
+                "ask_user".into(),
+                json!({"approved": true}),
+            );
+            if store
+                .complete_external_tool_call("call-1", spoofed)
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+    let r = step(
+        &executor,
+        &ctx,
+        1,
+        "confirm_plan",
+        json!({"plan": "week 3"}),
+    )
+    .await
+    .unwrap();
+    client.await.unwrap();
+    let results: Vec<(String, String)> = r
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::ToolResult(t) => Some((t.tool_call_id.clone(), t.tool_name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        vec![("call-1".to_string(), "confirm_plan".to_string())]
+    );
+}

@@ -681,11 +681,18 @@ async fn approval_survives_every_persisted_compaction_tier() {
     ctx.store_execution_result(&ask).await.unwrap();
     let approval = ExecutionResult {
         step_id: "approval".into(),
-        parts: vec![Part::ToolResult(distri_types::ToolResponse::direct(
-            "c-approval".into(),
-            "approval".into(),
-            serde_json::json!({"approved": true}),
-        ))],
+        parts: vec![
+            Part::ToolCall(distri_types::ToolCall {
+                tool_call_id: "c-approval".into(),
+                tool_name: "approval".into(),
+                input: serde_json::json!({"action": "send the letter"}),
+            }),
+            Part::ToolResult(distri_types::ToolResponse::direct(
+                "c-approval".into(),
+                "approval".into(),
+                serde_json::json!({"approved": true}),
+            )),
+        ],
         status: ExecutionStatus::Success,
         reason: None,
         timestamp: 3,
@@ -733,6 +740,112 @@ async fn approval_survives_every_persisted_compaction_tier() {
     }
     assert!(seen.contains(&CompactionTier::Summarize), "{seen:?}");
     assert!(seen.contains(&CompactionTier::Reset), "{seen:?}");
+}
+
+/// T5678: a client tool whose definition declares it waits on a person
+/// (`confirm_plan`, `"waits_on_person": "approval"`) keeps its call and the
+/// user's answer through every tier `evaluate_compaction` runs and persists,
+/// including the emergency reset. An undeclared client tool of another name
+/// in the same run is not kept.
+#[tokio::test]
+async fn a_declared_client_approval_survives_every_persisted_compaction_tier() {
+    use distri_types::events::CompactionTier;
+    use distri_types::ClientPersonWait;
+
+    let ctx = make_test_context().await;
+    {
+        let mut tools = ctx.tools.write().await;
+        tools.push(Arc::new(crate::tests::client_person_tools::client_tool(
+            "confirm_plan",
+            Some(ClientPersonWait::Approval),
+        )) as Arc<dyn distri_types::Tool>);
+        tools.push(Arc::new(crate::tests::client_person_tools::client_tool(
+            "approval", None,
+        )) as Arc<dyn distri_types::Tool>);
+    }
+    *ctx.summary_executor.write().await = Some(Arc::new(AlwaysSummary));
+    let limit = 4000usize;
+    ctx.set_scratchpad_token_limit(limit).await;
+
+    ctx.store_task(&vec![Part::Text("plan week 3".into())])
+        .await;
+    let confirm = ExecutionResult {
+        step_id: "confirm".into(),
+        parts: vec![
+            Part::ToolCall(distri_types::ToolCall {
+                tool_call_id: "c-confirm".into(),
+                tool_name: "confirm_plan".into(),
+                input: serde_json::json!({"plan": "week 3: fractions"}),
+            }),
+            Part::ToolResult(distri_types::ToolResponse::direct(
+                "c-confirm".into(),
+                "confirm_plan".into(),
+                serde_json::json!({"approved": true, "by": "PLAN-APPROVED"}),
+            )),
+        ],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 2,
+    };
+    ctx.store_execution_result(&confirm).await.unwrap();
+    let undeclared = ExecutionResult {
+        step_id: "undeclared".into(),
+        parts: vec![Part::ToolResult(distri_types::ToolResponse::direct(
+            "c-approval".into(),
+            "approval".into(),
+            serde_json::json!({"approved": "UNDECLARED"}),
+        ))],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 3,
+    };
+    ctx.store_execution_result(&undeclared).await.unwrap();
+
+    let has = |entries: &[ScratchpadEntry], call: bool, tool: &str| {
+        entries.iter().any(|e| match &e.entry_type {
+            ScratchpadEntryType::Execution(x) => x.execution_result.parts.iter().any(|p| match p {
+                Part::ToolCall(c) => call && c.tool_name == tool,
+                Part::ToolResult(r) => !call && r.tool_name == tool,
+                _ => false,
+            }),
+            _ => false,
+        })
+    };
+
+    let mut seen: Vec<CompactionTier> = Vec::new();
+    let mut ts = 1_000i64;
+    for turn in 0..40usize {
+        let tokens = if turn == 30 { limit * 2 } else { 180 };
+        ts += 10;
+        store_execution(&ctx, ts, &turn_text(turn, tokens)).await;
+        if let Some(result) = ctx.evaluate_compaction().await.unwrap() {
+            let tier = result.tier.clone().expect("a tier");
+            let entries = ctx.get_scratchpad_entries().await.unwrap();
+            assert!(
+                has(&entries, true, "confirm_plan"),
+                "turn {turn} {tier:?}: the confirm_plan call is lost"
+            );
+            assert!(
+                has(&entries, false, "confirm_plan"),
+                "turn {turn} {tier:?}: the confirm_plan answer is lost"
+            );
+            assert!(
+                crate::agent::strategy::planning::scratchpad::format_scratchpad_with_task_filter(
+                    &entries, None, None
+                )
+                .contains("PLAN-APPROVED"),
+                "turn {turn} {tier:?}: the answer is in the prompt"
+            );
+            seen.push(tier);
+        }
+    }
+    assert!(seen.contains(&CompactionTier::Summarize), "{seen:?}");
+    assert!(seen.contains(&CompactionTier::Reset), "{seen:?}");
+    let entries = ctx.get_scratchpad_entries().await.unwrap();
+    assert!(
+        !has(&entries, false, "approval"),
+        "the undeclared approval is not pinned"
+    );
 }
 
 /// T5638 (b): each compaction used to append fresh copies of every tracked

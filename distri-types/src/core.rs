@@ -33,6 +33,31 @@ pub struct ExternalTool {
     /// Detailed usage instructions injected into the system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The client says this tool waits on a person (`"approval"` or
+    /// `"question"`), e.g. a `confirm_plan` the user answers. The run keeps
+    /// its latest calls and results through compaction (a few, each capped).
+    ///
+    /// It is the client's claim, never proof that a person answered: nothing
+    /// about how the call is answered or authorised changes (whether the
+    /// answer comes from a person is still decided from the caller's token,
+    /// `ResumeHook::caller_is_person`), the client still answers the call,
+    /// the run parks as for any client tool, and the repeated-call guard
+    /// treats it like any other tool. It holds for the request that sends it,
+    /// and for that request's sub-agents, which share its client tools (the
+    /// same client answers them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on_person: Option<ClientPersonWait>,
+}
+
+/// What a client tool waits on, when its definition says it waits on a
+/// person ([`ExternalTool::waits_on_person`]).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientPersonWait {
+    /// The person approves or rejects (e.g. a plan).
+    Approval,
+    /// The person answers a question.
+    Question,
 }
 
 #[async_trait::async_trait]
@@ -59,6 +84,10 @@ impl crate::Tool for ExternalTool {
 
     fn prompt(&self) -> Option<String> {
         self.prompt.clone()
+    }
+
+    fn client_waits_on_person(&self) -> Option<ClientPersonWait> {
+        self.waits_on_person
     }
 
     async fn execute(
