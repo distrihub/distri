@@ -986,8 +986,13 @@ async fn s2d_an_idle_stream_not_waiting_on_its_client_ends_with_stream_closed() 
     let closed = stream_closed(&seen).unwrap_or_else(|| panic!("a stream_closed frame: {seen:?}"));
     assert_eq!(closed["result"]["metadata"]["reason"], "idle");
     assert_eq!(closed["result"]["metadata"]["final"], json!(false));
-    assert_eq!(
-        closed["result"]["status"]["state"], "input-required",
+    // `input-required` (A2A 1.0) or `inputRequired` (the 0.x encoding this
+    // request gets).
+    assert!(
+        matches!(
+            closed["result"]["status"]["state"].as_str(),
+            Some("input-required") | Some("inputRequired")
+        ),
         "the run is parked, so the state says so: {closed:?}"
     );
     assert_eq!(
