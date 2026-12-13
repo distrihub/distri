@@ -390,13 +390,24 @@ fn default_token_type() -> String {
 /// `Authorization: Bearer <api_key>`, never refreshed. Once `expires_at`
 /// has passed the connection fails for that user until they set a new one
 /// (for Zippy: open Zippy again).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
 pub struct UserApiKeySession {
     pub api_key: String,
     pub expires_at: DateTime<Utc>,
     /// Whatever the setter sent with the key, stored as is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<serde_json::Value>,
+}
+
+/// Never prints the key: a session can reach a log line.
+impl std::fmt::Debug for UserApiKeySession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserApiKeySession")
+            .field("api_key", &"[redacted]")
+            .field("expires_at", &self.expires_at)
+            .field("metadata", &self.metadata.as_ref().map(|_| "[set]"))
+            .finish()
+    }
 }
 
 impl UserApiKeySession {
@@ -629,4 +640,22 @@ pub struct ConnectionRequirement {
     /// `{{available_providers}}` so the LLM can prompt the user to connect.
     #[serde(default)]
     pub required: bool,
+}
+
+#[cfg(test)]
+mod user_api_key_session_tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_prints_the_key() {
+        let session = UserApiKeySession {
+            api_key: "zk-secret-of-teacher-1".into(),
+            expires_at: Utc::now(),
+            metadata: Some(serde_json::json!({ "school": "s-1" })),
+        };
+        let shown = format!("{session:?}");
+        assert!(!shown.contains("zk-secret-of-teacher-1"), "{shown}");
+        assert!(!shown.contains("s-1"), "{shown}");
+        assert!(shown.contains("[redacted]"), "{shown}");
+    }
 }
