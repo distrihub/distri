@@ -878,6 +878,10 @@ impl AgentOrchestrator {
                         agent_id: agent.clone(),
                         user_id: user_id.clone(),
                         workspace_id: state.workspace_id.clone(),
+                        // The debugger of a teacher's run acts as that teacher.
+                        identity: distri_types::RunIdentity {
+                            end_user_key: state.end_user_key.clone(),
+                        },
                         session_id: thread_id.clone(),
                         parent_task_id: Some(run.clone()),
                         orchestrator: Some(me.clone()),

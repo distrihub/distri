@@ -123,6 +123,15 @@ impl McpClientTransport {
         }
     }
 
+    /// The same transport with none of its fixed headers: used when a per-user login is sent,
+    /// so no header the connection's owner configured goes out with an end user's key.
+    pub fn without_headers(self) -> Self {
+        match self {
+            Self::StreamableHttp { url, .. } => Self::StreamableHttp { url, headers: None },
+            Self::Sse { url, .. } => Self::Sse { url, headers: None },
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let url = self.url();
         if url.trim().is_empty() {

@@ -130,6 +130,8 @@ impl ConnectionStore for InMemoryConnectionStore {
 pub struct InMemoryConnectionTokenStore {
     tokens: RwLock<HashMap<String, ConnectionToken>>,
     oauth_states: RwLock<HashMap<String, serde_json::Value>>,
+    /// `(connection id, session user)` → that user's own API key.
+    user_api_keys: RwLock<HashMap<(String, String), distri_types::connections::UserApiKeySession>>,
 }
 
 impl InMemoryConnectionTokenStore {
@@ -137,6 +139,7 @@ impl InMemoryConnectionTokenStore {
         Arc::new(Self {
             tokens: RwLock::new(HashMap::new()),
             oauth_states: RwLock::new(HashMap::new()),
+            user_api_keys: RwLock::new(HashMap::new()),
         })
     }
 }
@@ -146,6 +149,7 @@ impl Default for InMemoryConnectionTokenStore {
         Self {
             tokens: RwLock::new(HashMap::new()),
             oauth_states: RwLock::new(HashMap::new()),
+            user_api_keys: RwLock::new(HashMap::new()),
         }
     }
 }
@@ -166,6 +170,44 @@ impl ConnectionTokenStore for InMemoryConnectionTokenStore {
 
     async fn remove_token(&self, connection_id: &str) -> anyhow::Result<()> {
         self.tokens.write().await.remove(connection_id);
+        Ok(())
+    }
+
+    async fn get_user_api_key(
+        &self,
+        connection: &distri_types::connections::Connection,
+        session_user: &str,
+    ) -> anyhow::Result<Option<distri_types::connections::UserApiKeySession>> {
+        Ok(self
+            .user_api_keys
+            .read()
+            .await
+            .get(&(connection.id.to_string(), session_user.to_string()))
+            .cloned())
+    }
+
+    async fn store_user_api_key(
+        &self,
+        connection: &distri_types::connections::Connection,
+        session_user: &str,
+        session: distri_types::connections::UserApiKeySession,
+    ) -> anyhow::Result<()> {
+        self.user_api_keys.write().await.insert(
+            (connection.id.to_string(), session_user.to_string()),
+            session,
+        );
+        Ok(())
+    }
+
+    async fn remove_user_api_key(
+        &self,
+        connection: &distri_types::connections::Connection,
+        session_user: &str,
+    ) -> anyhow::Result<()> {
+        self.user_api_keys
+            .write()
+            .await
+            .remove(&(connection.id.to_string(), session_user.to_string()));
         Ok(())
     }
 

@@ -124,10 +124,14 @@ pub trait AgentTaskCoordinator: Send + Sync + 'static {
     /// Register a task before execution starts.
     /// Returns a CancellationSignal for cooperative abort by the agent loop.
     /// `thread_id` is required so the coordinator can delegate to TaskStore.
+    ///
+    /// `workspace_id` scopes `agent_name` (and the task id as a name): two
+    /// customers' agents with one name never reach each other's mailbox.
     async fn register_task(
         &self,
         task_id: &str,
         thread_id: &str,
+        workspace_id: Option<&str>,
         agent_name: Option<&str>,
     ) -> anyhow::Result<Arc<dyn CancellationSignal>>;
 
@@ -147,11 +151,19 @@ pub trait AgentTaskCoordinator: Send + Sync + 'static {
     /// the mailbox receiver to the agent loop.
     async fn take_mailbox(&self, task_id: &str) -> anyhow::Result<Box<dyn MailboxReceiver>>;
 
-    /// Resolve an agent name to its task_id (for SendMessage routing).
-    async fn resolve_name(&self, name: &str) -> Option<String>;
+    /// Resolve an agent name, or a task id, to a running task of
+    /// `workspace_id` (for SendMessage routing). A name or task of another
+    /// workspace is not found.
+    async fn resolve_name(&self, workspace_id: Option<&str>, name: &str) -> Option<String>;
 
-    /// Register a name → task_id mapping (called when agent spawned with a name).
-    async fn register_name(&self, name: &str, task_id: &str) -> anyhow::Result<()>;
+    /// Register a name → task_id mapping in `workspace_id` (called when an
+    /// agent is spawned with a name).
+    async fn register_name(
+        &self,
+        workspace_id: Option<&str>,
+        name: &str,
+        task_id: &str,
+    ) -> anyhow::Result<()>;
 
     /// Record the active task for a conversation channel so a subsequent
     /// `/stop` from the same channel can find it. `channel_id` is the
@@ -237,4 +249,10 @@ pub trait AgentRuntime: Send + Sync + 'static {
     /// look up the active task for a `/stop` command without borrowing the
     /// whole runtime.
     fn coordinator_arc(&self) -> Arc<dyn AgentTaskCoordinator>;
+}
+
+/// The key of agent `name` in `workspace_id`'s name registry
+/// (`<workspace>:<name>`; an empty workspace for a run without one).
+pub fn workspace_name_key(workspace_id: Option<&str>, name: &str) -> String {
+    format!("{}:{}", workspace_id.unwrap_or(""), name)
 }

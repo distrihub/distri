@@ -89,6 +89,13 @@ impl ExecutorContextTool for InjectConnectionEnvTool {
             resolve_ctx = resolve_ctx.with_workspace(ws);
         }
         resolve_ctx = resolve_ctx.with_user(context.user_id.as_str());
+        // A run acting for an end user resolves as that end user (a per-user connection is
+        // then refused here: its login goes only to its own MCP server).
+        let end_user_session = context
+            .identity
+            .is_end_user()
+            .then(|| context.identity.session_user(&context.user_id));
+        resolve_ctx = resolve_ctx.with_end_user_session_opt(end_user_session.as_deref());
         if let Some(ev) = env_var_override {
             resolve_ctx = resolve_ctx.with_env_override(ev);
         }

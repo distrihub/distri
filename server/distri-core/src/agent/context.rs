@@ -202,6 +202,10 @@ pub struct ExecutorContext {
     /// Who sent the request that started this run. Inherited by sub-agents
     /// and copied onto every [`distri_types::LlmCallUsage`] for attribution.
     pub caller: Option<distri_types::RequestCaller>,
+    /// The end user this run acts for, from the verified token at the host's
+    /// edge (never a request parameter). Inherited by every sub-agent and
+    /// child task, kept across durable segments; empty for an owner's run.
+    pub identity: distri_types::RunIdentity,
     /// Inbound distributed-trace context. When present (top-level runs only),
     /// the agent's root span and all descendants inherit this trace_id.
     pub trace_context: Option<distri_types::TraceContext>,
@@ -305,6 +309,7 @@ impl Default for ExecutorContext {
             agent_version: None,
             agent_version_no: None,
             caller: None,
+            identity: Default::default(),
             trace_context: None,
             span_name: None,
             summary_executor: Arc::new(RwLock::new(None)),
@@ -1189,6 +1194,7 @@ impl ExecutorContext {
             skill_tracker: Arc::new(RwLock::new(self.skill_tracker.read().await.clone())),
             is_sandbox: self.is_sandbox,
             caller: self.caller.clone(),
+            identity: self.identity.clone(),
 
             ..Default::default()
         }
@@ -1227,6 +1233,7 @@ impl ExecutorContext {
             runtime_mode: self.runtime_mode.clone(),
             is_sandbox: self.is_sandbox,
             caller: self.caller.clone(),
+            identity: self.identity.clone(),
 
             ..Default::default()
         }
@@ -1365,6 +1372,7 @@ impl ExecutorContext {
             agent_version: self.agent_version.clone(),
             agent_version_no: self.agent_version_no,
             caller: self.caller.clone(),
+            identity: self.identity.clone(),
             trace_context: self.trace_context.clone(),
             span_name: self.span_name.clone(),
             summary_executor: self.summary_executor.clone(),

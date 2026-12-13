@@ -1954,7 +1954,9 @@ impl AgentOrchestrator {
     )> {
         let coordinator = self.coordinator();
 
-        let cancel_signal = coordinator.register_task(task_id, thread_id, None).await?;
+        let cancel_signal = coordinator
+            .register_task(task_id, thread_id, exec_ctx.workspace_id.as_deref(), None)
+            .await?;
 
         let mailbox = coordinator.take_mailbox(task_id).await.ok();
 
@@ -2802,6 +2804,9 @@ impl AgentOrchestrator {
         let agent_id = state.agent_id.clone();
         let thread_id = state.thread_id.clone();
         let workspace_str = state.workspace_id.clone();
+        let identity = distri_types::RunIdentity {
+            end_user_key: state.end_user_key.clone(),
+        };
         let self_inner = self.clone();
         let run_task_id_for_ctx = run_task_id.clone();
 
@@ -2817,6 +2822,7 @@ impl AgentOrchestrator {
                     workspace_id: workspace_str,
                     session_id: thread_id.clone(),
                     orchestrator: Some(self_inner.clone()),
+                    identity,
                     ..Default::default()
                 };
 
@@ -3241,6 +3247,12 @@ async fn resolve_declared_connections(
         // auth lives on the connection.
         let mut resolve_ctx = ResolveCtx::new(stores).with_workspace(&workspace_id);
         resolve_ctx = resolve_ctx.with_user(context.user_id.as_str());
+        // As the run's end user, if it acts for one (see `inject_connection_env`).
+        let end_user_session = context
+            .identity
+            .is_end_user()
+            .then(|| context.identity.session_user(&context.user_id));
+        resolve_ctx = resolve_ctx.with_end_user_session_opt(end_user_session.as_deref());
         if let Some(ev) = req.env_var.as_deref() {
             resolve_ctx = resolve_ctx.with_env_override(ev);
         }

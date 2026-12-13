@@ -427,6 +427,13 @@ pub async fn resolve_tools_config_with_pool(
         if !config.mcp.is_empty() {
             for mcp_cfg in &config.mcp {
                 let server_name = &mcp_cfg.server;
+                if let Err(message) = pool.check_login(server_name) {
+                    all_tools.push(Arc::new(mcp_tool::McpLoginRequiredTool::new(
+                        server_name.clone(),
+                        message,
+                    )));
+                    continue;
+                }
                 let client = match pool.connect_named(server_name).await {
                     Ok(c) => c,
                     Err(e) => {

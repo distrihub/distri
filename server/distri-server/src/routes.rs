@@ -923,6 +923,14 @@ async fn a2a_handler(
         .get::<distri_types::RequestCaller>()
         .cloned();
 
+    // The end user the run acts for, injected by cloud's auth middleware
+    // from the verified token.
+    let identity = http_request
+        .extensions()
+        .get::<distri_types::RunIdentity>()
+        .cloned()
+        .unwrap_or_default();
+
     let result = distri_core::a2a::A2AService::new(executor.clone())
         .handle(distri_core::a2a::ServiceRequest {
             agent_id,
@@ -933,6 +941,7 @@ async fn a2a_handler(
             verbose,
             workspace_model_settings,
             caller,
+            identity,
             extensions: header_extensions,
         })
         .await;

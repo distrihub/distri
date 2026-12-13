@@ -365,6 +365,7 @@ async fn unsupported_methods_return_a2a_error_codes() {
                 verbose: false,
                 workspace_model_settings: None,
                 caller: None,
+                identity: Default::default(),
                 extensions: vec![],
             })
             .await;
@@ -437,6 +438,7 @@ fn make_service_request(method: &str, params: serde_json::Value) -> ServiceReque
         verbose: false,
         workspace_model_settings: None,
         caller: None,
+        identity: Default::default(),
         extensions: vec![],
     }
 }

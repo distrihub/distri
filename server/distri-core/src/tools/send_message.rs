@@ -84,7 +84,9 @@ impl ExecutorContextTool for SendMessageTool {
         let coordinator = orchestrator.runtime.coordinator();
 
         // Resolve target name to task_id
-        let target_task_id = coordinator.resolve_name(&input.to).await.ok_or_else(|| {
+        let target_task_id = coordinator
+            .resolve_name(context.workspace_id.as_deref(), &input.to)
+            .await.ok_or_else(|| {
             AgentError::ToolExecution(format!(
                 "Target agent '{}' not found. It may not be running or was not registered with a name.",
                 input.to

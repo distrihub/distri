@@ -58,6 +58,10 @@ pub struct ServiceRequest {
     /// Who sent the request, as established by the server (auth middleware
     /// or the channel gateway). `None` for callers that predate it.
     pub caller: Option<distri_types::RequestCaller>,
+    /// The end user the run acts for, established by the server from the
+    /// verified token (cloud's auth middleware puts it on the request);
+    /// default (the owner) otherwise. Never read from the request body.
+    pub identity: distri_types::RunIdentity,
     /// Extension URIs from the `A2A-Extensions` request header
     /// (`distri_a2a::parse_extensions_header`). `Message.extensions` adds to
     /// them; a 0.x method name activates every distri extension.
@@ -695,6 +699,7 @@ impl A2AService {
             verbose,
             workspace_model_settings,
             caller,
+            identity,
             extensions: header_extensions,
         } = input;
 
@@ -726,6 +731,9 @@ impl A2AService {
                     .await?
             }
         };
+        if identity.is_end_user() {
+            executor_context.identity = identity;
+        }
         executor_context.a2a_extensions = extensions.clone();
         if !extensions.is_active(DistriExtension::ClientTools) {
             self.add_declared_client_tools(&executor_context).await;
@@ -1818,6 +1826,7 @@ impl A2AService {
             agent_version_no: orch.task_agent_version_no(&task_id).await,
             user_id: input.user_id.clone(),
             workspace_id: input.workspace_id.clone(),
+            identity: input.identity.clone(),
             ..Default::default()
         };
         Ok(Some(StreamingSession {

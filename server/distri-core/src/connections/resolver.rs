@@ -36,6 +36,25 @@ pub struct ResolvedConnection {
     /// Headers to attach to outbound HTTP requests authenticated by this
     /// connection, e.g. `{"Authorization": "Bearer ya29...."}`.
     pub http_headers: HashMap<String, String>,
+    /// When the credential stops working with no refresh: a user's own API
+    /// key ([`distri_types::connections::UserApiKeySession`]). `None`: it does not expire, or it is
+    /// refreshed on use.
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The error a user-scoped connection gives once the user's own key has
+/// expired. Tools of the connection fail with it, so the agent can tell the
+/// user what to do (for Zippy: open Zippy again).
+pub fn login_expired_message(connection_name: &str) -> String {
+    format!("Your {connection_name} login has expired. Open {connection_name} again, then retry.")
+}
+
+/// The error a user-scoped connection gives an end user's run when that end
+/// user has set no key of their own.
+pub fn login_missing_message(connection_name: &str) -> String {
+    format!(
+        "You are not logged in to {connection_name} here. Open {connection_name} again, then retry."
+    )
 }
 
 /// Context passed to the resolver. Scope bindings (workspace / user) are
@@ -51,6 +70,16 @@ pub struct ResolveCtx<'a> {
     /// fields with `auth_scope = User`, and to mint a DistriNative session
     /// token.
     pub user_id: Option<&'a str>,
+    /// For a run that acts for an end user: the end user's session key
+    /// (`RunIdentity::session_user`, `eu:<hash>`). User-scoped sessions are
+    /// then read under it rather than `user_id` (the end user's issuing
+    /// admin), and a user-scoped connection never falls back to a value
+    /// shared by the workspace. `None`: the run is its owner's.
+    pub end_user_session: Option<&'a str>,
+    /// The credential is for the connection's own MCP transport (the MCP pool), not env vars
+    /// or a proxied request. A user's own API key is resolved only then, and an end user's
+    /// per-user connection is refused everywhere else.
+    pub for_mcp: bool,
     /// Optional override for the env-var name (only meaningful for OAuth with
     /// a single token). Corresponds to `ConnectionRequirement.env_var`.
     pub env_var_override: Option<&'a str>,
@@ -66,9 +95,35 @@ impl<'a> ResolveCtx<'a> {
             stores,
             workspace_id: None,
             user_id: None,
+            end_user_session: None,
+            for_mcp: false,
             env_var_override: None,
             distri_session_token: None,
         }
+    }
+
+    /// Who a user-scoped session belongs to: the end user when the run acts
+    /// for one, else the run's user.
+    pub fn session_user(&self) -> Option<&'a str> {
+        self.end_user_session.or(self.user_id)
+    }
+
+    pub fn with_end_user_session(mut self, session_user: &'a str) -> Self {
+        self.end_user_session = Some(session_user);
+        self
+    }
+
+    /// The end user of a run acting for `identity` (none for an owner's run). `session` holds
+    /// the key: `identity.session_user(user_id)` when `identity.is_end_user()`.
+    pub fn with_end_user_session_opt(mut self, session: Option<&'a str>) -> Self {
+        self.end_user_session = session;
+        self
+    }
+
+    /// Mark the resolve as for the connection's own MCP transport (see the `for_mcp` field).
+    pub fn for_mcp_transport(mut self) -> Self {
+        self.for_mcp = true;
+        self
     }
 
     pub fn with_workspace(mut self, ws: &'a str) -> Self {
@@ -129,6 +184,38 @@ impl ConnectionResolver for DefaultResolver {
             .map_err(|e| format!("failed to get connection: {e}"))?
             .ok_or_else(|| format!("connection '{}' not found", connection_id))?;
 
+        if connection.auth_scope == AuthScope::User {
+            // A per-user connection with no one to be: refuse rather than fall back to a
+            // value the workspace shares (a caller that names no user is a wiring gap).
+            if ctx.session_user().is_none() {
+                return Err(format!(
+                    "connection '{}' has auth_scope=User but no user_id was supplied; \
+                     refusing to fall back to a shared value",
+                    connection.name
+                ));
+            }
+            if ctx.end_user_session.is_some() && !ctx.for_mcp {
+                // An end user's per-user login goes only to the connection's own MCP server:
+                // never into env vars (a sandbox) or a proxied request to any URL.
+                return Err(format!(
+                    "{} is per user: it can be used only through its own tools.",
+                    connection.name
+                ));
+            }
+            if ctx.for_mcp {
+                if let Some(resolved) = resolve_user_api_key(&connection, ctx).await? {
+                    return Ok(resolved);
+                }
+            }
+            // An end user's run never uses a value the workspace shares on a connection
+            // meant to be per user: only an OAuth session of their own, else nothing.
+            if ctx.end_user_session.is_some()
+                && !matches!(connection.auth, ConnectionAuth::Oauth { .. })
+            {
+                return Err(login_missing_message(&connection.name));
+            }
+        }
+
         match &connection.auth {
             ConnectionAuth::None => Ok(ResolvedConnection {
                 connection_id: connection.id.to_string(),
@@ -137,6 +224,7 @@ impl ConnectionResolver for DefaultResolver {
                 name: connection.name.clone(),
                 env_vars: HashMap::new(),
                 http_headers: HashMap::new(),
+                expires_at: None,
             }),
             ConnectionAuth::Oauth { provider, .. } => match connection.auth_scope {
                 AuthScope::Workspace => {
@@ -157,6 +245,53 @@ impl ConnectionResolver for DefaultResolver {
             ConnectionAuth::DistriNative => resolve_distri_native(&connection, ctx).await,
         }
     }
+}
+
+/// A user's own API key on a user-scoped connection (any auth kind): sent as
+/// `Authorization: Bearer <key>`. `Ok(None)` when the session user has set
+/// none; an error once it has expired (no refresh).
+async fn resolve_user_api_key(
+    connection: &Connection,
+    ctx: &ResolveCtx<'_>,
+) -> Result<Option<ResolvedConnection>, String> {
+    let (Some(session_user), Some(token_store)) = (
+        ctx.session_user(),
+        ctx.stores.connection_token_store.as_ref(),
+    ) else {
+        return Ok(None);
+    };
+    let session = token_store
+        .get_user_api_key(connection, session_user)
+        .await
+        .map_err(|e| {
+            format!(
+                "failed to read the user's key for '{}': {e}",
+                connection.name
+            )
+        })?;
+    let Some(session) = session else {
+        return Ok(None);
+    };
+    if session.is_expired() {
+        return Err(login_expired_message(&connection.name));
+    }
+    let provider = connection.auth.provider_name().to_string();
+    // Headers for the connection's MCP transport only: never env vars, which reach a sandbox.
+    let env_vars = HashMap::new();
+    let mut http_headers = HashMap::new();
+    http_headers.insert(
+        "Authorization".to_string(),
+        format!("Bearer {}", session.api_key),
+    );
+    Ok(Some(ResolvedConnection {
+        connection_id: connection.id.to_string(),
+        provider,
+        auth_scope: connection.auth_scope,
+        name: connection.name.clone(),
+        env_vars,
+        http_headers,
+        expires_at: Some(session.expires_at),
+    }))
 }
 
 /// Workspace-scope OAuth resolution. One token slot per connection in
@@ -216,7 +351,7 @@ async fn resolve_oauth_user(
     provider: &str,
     ctx: &ResolveCtx<'_>,
 ) -> Result<ResolvedConnection, String> {
-    let user_id = ctx.user_id.ok_or_else(|| {
+    let user_id = ctx.session_user().ok_or_else(|| {
         format!(
             "connection '{}' has auth_scope=User but no user_id was supplied; \
              this is a resolver wiring bug — refusing to fall back to workspace token",
@@ -291,6 +426,7 @@ fn build_oauth_resolution(
         name: connection.name.clone(),
         env_vars,
         http_headers,
+        expires_at: None,
     }
 }
 
@@ -413,6 +549,7 @@ async fn resolve_custom(
         name: connection.name.clone(),
         env_vars,
         http_headers,
+        expires_at: None,
     })
 }
 
@@ -437,6 +574,7 @@ async fn resolve_distri_native(
         name: connection.name.clone(),
         env_vars,
         http_headers,
+        expires_at: None,
     })
 }
 
@@ -518,6 +656,12 @@ mod tests {
             std::collections::HashMap<(String, String), distri_types::auth::AuthSession>,
         >,
         next_refreshed: tokio::sync::RwLock<Option<distri_types::auth::AuthSession>>,
+        api_keys: tokio::sync::RwLock<
+            std::collections::HashMap<
+                (String, String),
+                distri_types::connections::UserApiKeySession,
+            >,
+        >,
     }
 
     impl MemTokenStore {
@@ -526,6 +670,7 @@ mod tests {
                 ws_tokens: tokio::sync::RwLock::new(tokens.into_iter().collect()),
                 user_sessions: Default::default(),
                 next_refreshed: Default::default(),
+                api_keys: Default::default(),
             }
         }
 
@@ -585,6 +730,32 @@ mod tests {
                     .insert((connection.id.to_string(), user_id.to_string()), s.clone());
             }
             Ok(next)
+        }
+
+        async fn get_user_api_key(
+            &self,
+            connection: &Connection,
+            session_user: &str,
+        ) -> anyhow::Result<Option<distri_types::connections::UserApiKeySession>> {
+            Ok(self
+                .api_keys
+                .read()
+                .await
+                .get(&(connection.id.to_string(), session_user.to_string()))
+                .cloned())
+        }
+
+        async fn store_user_api_key(
+            &self,
+            connection: &Connection,
+            session_user: &str,
+            session: distri_types::connections::UserApiKeySession,
+        ) -> anyhow::Result<()> {
+            self.api_keys.write().await.insert(
+                (connection.id.to_string(), session_user.to_string()),
+                session,
+            );
+            Ok(())
         }
 
         async fn store_oauth_state(&self, _k: &str, _v: serde_json::Value) -> anyhow::Result<()> {
@@ -1058,5 +1229,194 @@ mod tests {
             r.http_headers.get("Authorization").unwrap(),
             "Bearer session-xyz"
         );
+    }
+
+    // ── User-scope API keys (one login per end user) ────────────────
+
+    fn per_user_custom(id: Uuid) -> Connection {
+        let mut conn = custom_connection(id, "zippy", vec!["Authorization"]);
+        conn.auth_scope = AuthScope::User;
+        conn
+    }
+
+    async fn set_key(
+        tokens: &MemTokenStore,
+        conn: &Connection,
+        session_user: &str,
+        key: &str,
+        expires_in: chrono::Duration,
+    ) {
+        tokens
+            .store_user_api_key(
+                conn,
+                session_user,
+                distri_types::connections::UserApiKeySession {
+                    api_key: key.to_string(),
+                    expires_at: chrono::Utc::now() + expires_in,
+                    metadata: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_end_users_of_one_owner_each_use_their_own_key() {
+        let id = Uuid::new_v4();
+        let conn = per_user_custom(id);
+        let (stores, tokens) = build_stores_with_token_handle(
+            vec![conn.clone()],
+            vec![],
+            vec![(
+                format!("connection.{id}.Authorization"),
+                "Bearer shared".into(),
+            )],
+        )
+        .await;
+        let admin = Uuid::new_v4().to_string();
+        let t1 = distri_types::RunIdentity::end_user("user:zippy:t1").session_user(&admin);
+        let t2 = distri_types::RunIdentity::end_user("user:zippy:t2").session_user(&admin);
+        set_key(&tokens, &conn, &t1, "key-t1", chrono::Duration::hours(8)).await;
+        set_key(&tokens, &conn, &t2, "key-t2", chrono::Duration::hours(8)).await;
+
+        for (session, want) in [(&t1, "Bearer key-t1"), (&t2, "Bearer key-t2")] {
+            let ctx = ResolveCtx::new(&stores)
+                .with_user(&admin)
+                .with_end_user_session(session)
+                .for_mcp_transport();
+            let r = DefaultResolver
+                .resolve(&id.to_string(), &ctx)
+                .await
+                .unwrap();
+            assert_eq!(r.http_headers.get("Authorization").unwrap(), want);
+            assert!(r.expires_at.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_key_says_open_it_again() {
+        let id = Uuid::new_v4();
+        let conn = per_user_custom(id);
+        let (stores, tokens) =
+            build_stores_with_token_handle(vec![conn.clone()], vec![], vec![]).await;
+        let t1 = distri_types::RunIdentity::end_user("user:zippy:t1").session_user("admin");
+        set_key(&tokens, &conn, &t1, "old", -chrono::Duration::minutes(1)).await;
+
+        let ctx = ResolveCtx::new(&stores)
+            .with_user("admin")
+            .with_end_user_session(&t1)
+            .for_mcp_transport();
+        let err = DefaultResolver
+            .resolve(&id.to_string(), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(err, login_expired_message("zippy"));
+        assert!(err.contains("Open zippy again"));
+    }
+
+    #[tokio::test]
+    async fn an_end_user_without_a_key_never_gets_the_shared_value() {
+        let id = Uuid::new_v4();
+        let conn = per_user_custom(id);
+        let stores = build_stores(
+            vec![conn],
+            vec![],
+            vec![(
+                format!("connection.{id}.Authorization"),
+                "Bearer shared".into(),
+            )],
+        )
+        .await;
+        let t1 = distri_types::RunIdentity::end_user("user:zippy:t1").session_user("admin");
+
+        let ctx = ResolveCtx::new(&stores)
+            .with_user("admin")
+            .with_end_user_session(&t1)
+            .for_mcp_transport();
+        let err = DefaultResolver
+            .resolve(&id.to_string(), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(err, login_missing_message("zippy"));
+
+        // The owner's own run keeps the value it had.
+        let ctx = ResolveCtx::new(&stores).with_user("admin");
+        let r = DefaultResolver
+            .resolve(&id.to_string(), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.http_headers.get("Authorization").unwrap(),
+            "Bearer shared"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_end_users_login_never_leaves_the_mcp_transport() {
+        let id = Uuid::new_v4();
+        let conn = per_user_custom(id);
+        let (stores, tokens) = build_stores_with_token_handle(
+            vec![conn.clone()],
+            vec![],
+            vec![(
+                format!("connection.{id}.Authorization"),
+                "Bearer shared".into(),
+            )],
+        )
+        .await;
+        let t1 = distri_types::RunIdentity::end_user("user:zippy:t1").session_user("admin");
+        set_key(&tokens, &conn, &t1, "key-t1", chrono::Duration::hours(8)).await;
+
+        // For its MCP server: headers only, no env vars (a sandbox never sees it).
+        let ctx = ResolveCtx::new(&stores)
+            .with_user("admin")
+            .with_end_user_session(&t1)
+            .for_mcp_transport();
+        let r = DefaultResolver
+            .resolve(&id.to_string(), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.http_headers.get("Authorization").unwrap(),
+            "Bearer key-t1"
+        );
+        assert!(r.env_vars.is_empty());
+
+        // Env injection or a proxied request for an end user: refused, key or no key.
+        let ctx = ResolveCtx::new(&stores)
+            .with_user("admin")
+            .with_end_user_session(&t1);
+        let err = DefaultResolver
+            .resolve(&id.to_string(), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.contains("only through its own tools"), "{err}");
+
+        // No user at all: refused, never the shared value.
+        let err = DefaultResolver
+            .resolve(&id.to_string(), &ResolveCtx::new(&stores))
+            .await
+            .unwrap_err();
+        assert!(err.contains("no user_id"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_end_user_without_a_key_gets_nothing_on_any_per_user_connection() {
+        // A per-user connection with no auth of its own (its transport may carry a static
+        // header): an end user with no key is refused, so it is never dialed.
+        let id = Uuid::new_v4();
+        let mut conn = per_user_custom(id);
+        conn.auth = ConnectionAuth::None;
+        let stores = build_stores(vec![conn], vec![], vec![]).await;
+        let t1 = distri_types::RunIdentity::end_user("user:zippy:t1").session_user("admin");
+        let ctx = ResolveCtx::new(&stores)
+            .with_user("admin")
+            .with_end_user_session(&t1)
+            .for_mcp_transport();
+        let err = DefaultResolver
+            .resolve(&id.to_string(), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(err, login_missing_message("zippy"));
     }
 }

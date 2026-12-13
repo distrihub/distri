@@ -85,7 +85,7 @@ async fn cancel_task_cascades_to_descendants_signals_and_rows() {
     let mut signals = Vec::with_capacity(4);
     for id in [&parent_id, &child_a, &child_b, &grand] {
         let sig = coordinator
-            .register_task(id, &thread.id, None)
+            .register_task(id, &thread.id, None, None)
             .await
             .expect("register");
         signals.push(sig);
@@ -181,15 +181,15 @@ async fn cancel_task_on_leaf_does_not_touch_siblings_or_ancestors() {
     }
 
     let parent_sig = coordinator
-        .register_task(&parent, &thread.id, None)
+        .register_task(&parent, &thread.id, None, None)
         .await
         .unwrap();
     let child_a_sig = coordinator
-        .register_task(&child_a, &thread.id, None)
+        .register_task(&child_a, &thread.id, None, None)
         .await
         .unwrap();
     let child_b_sig = coordinator
-        .register_task(&child_b, &thread.id, None)
+        .register_task(&child_b, &thread.id, None, None)
         .await
         .unwrap();
 

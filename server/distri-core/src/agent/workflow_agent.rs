@@ -478,6 +478,7 @@ impl WorkflowAgent {
                     run.definition.clone(),
                 )
                 .with_workspace_id(context.workspace_id.clone())
+                .with_end_user_key(context.identity.end_user_key.clone())
                 .with_entry_point(entry_point_for_record)
                 .with_breakpoints(breakpoints_for_record)
                 .with_trigger(trigger_for_record)

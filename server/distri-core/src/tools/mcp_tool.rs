@@ -117,6 +117,11 @@ impl ExecutorContextTool for McpToolAdapter {
         tool_call: ToolCall,
         _context: Arc<ExecutorContext>,
     ) -> Result<Vec<Part>, AgentError> {
+        // A login that has expired since the run started fails here, with
+        // the message the user can act on.
+        self.pool
+            .check_login(&self.handle.server)
+            .map_err(AgentError::ToolExecution)?;
         let client = self
             .pool
             .connect_named(&self.handle.server)
@@ -254,4 +259,55 @@ fn extract_resource_links(raw: &serde_json::Value) -> Vec<Part> {
         }
     }
     out
+}
+
+/// Stands in for the tools of an MCP server whose login cannot be used in
+/// this run (missing or expired), so the agent learns why and can tell the
+/// user, instead of the tools silently missing. Calling it fails with the
+/// login's message.
+#[derive(Debug, Clone)]
+pub struct McpLoginRequiredTool {
+    server: String,
+    message: String,
+}
+
+impl McpLoginRequiredTool {
+    pub fn new(server: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            server: server.into(),
+            message: message.into(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for McpLoginRequiredTool {
+    fn get_name(&self) -> String {
+        format!("{}__login_required", self.server)
+    }
+
+    fn get_description(&self) -> String {
+        format!(
+            "The {server} tools cannot be used in this run: {msg} Call this to get the \
+             message to give the user.",
+            server = self.server,
+            msg = self.message
+        )
+    }
+
+    fn get_parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+
+    fn is_external(&self) -> bool {
+        false
+    }
+
+    async fn execute(
+        &self,
+        _tool_call: ToolCall,
+        _context: Arc<ToolContext>,
+    ) -> Result<Vec<Part>, anyhow::Error> {
+        Err(anyhow::anyhow!(self.message.clone()))
+    }
 }

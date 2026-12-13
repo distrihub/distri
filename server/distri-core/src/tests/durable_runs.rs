@@ -378,6 +378,7 @@ fn service_request(h: &Harness, req: JsonRpcRequest) -> ServiceRequest {
         verbose: false,
         workspace_model_settings: None,
         caller: None,
+        identity: Default::default(),
         extensions: vec![],
     }
     .with_harness(h)
