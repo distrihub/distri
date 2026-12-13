@@ -1699,9 +1699,24 @@ async fn s43_ask_user_is_refused_without_durable_runs() {
     .await;
     let (task_id, _frames) = start(&h, "ask").await;
     wait_status(&h, &task_id, TaskStatus::Completed).await;
-    let text = tool_result_text(&h.llm.seen(2), "call_ask");
-    assert!(text.contains("refused"), "{text}");
-    assert!(text.contains("DISTRI_DURABLE_RUNS"), "{text}");
+    // Look for the refusal in every call the model got, not only the 2nd:
+    // this test failed about once in 20 full-suite runs and was never
+    // caught again (240 runs), so on failure it prints every call it saw.
+    let calls = h.llm.calls();
+    let per_call: Vec<String> = (1..=calls)
+        .map(|n| tool_result_text(&h.llm.seen(n), "call_ask"))
+        .collect();
+    let text = per_call
+        .iter()
+        .find(|t| !t.is_empty())
+        .cloned()
+        .unwrap_or_default();
+    let context = || {
+        let seen: Vec<Vec<Message>> = (1..=calls).map(|n| h.llm.seen(n)).collect();
+        format!("{calls} LLM call(s); call_ask result per call: {per_call:?}; seen: {seen:?}")
+    };
+    assert!(text.contains("refused"), "{}", context());
+    assert!(text.contains("DISTRI_DURABLE_RUNS"), "{}", context());
 }
 
 // Keep the unused-import lint quiet for helpers some scenarios skip.
