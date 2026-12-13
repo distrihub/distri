@@ -215,6 +215,9 @@ fn merged_headers(
 ) -> HashMap<String, String> {
     let mut out: HashMap<String, String> = transport.headers().cloned().unwrap_or_default();
     for (k, v) in extra {
+        // Header names are case-insensitive: a resolved header replaces the transport's
+        // whatever their spelling, so only one of them is ever sent.
+        out.retain(|name, _| !name.eq_ignore_ascii_case(k));
         out.insert(k.clone(), v.clone());
     }
     out
@@ -364,6 +367,28 @@ impl Default for McpClientPool {
 #[cfg(test)]
 mod login_tests {
     use super::*;
+
+    #[test]
+    fn a_resolved_header_replaces_the_transports_whatever_its_spelling() {
+        let transport = McpClientTransport::StreamableHttp {
+            url: "http://127.0.0.1:9/mcp".to_string(),
+            headers: Some(HashMap::from([
+                ("authorization".to_string(), "Bearer shared".to_string()),
+                ("X-Static".to_string(), "kept".to_string()),
+            ])),
+        };
+        let resolved = HashMap::from([("Authorization".to_string(), "Bearer mine".to_string())]);
+        let out = merged_headers(&transport, &resolved);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(
+            out.get("Authorization").map(String::as_str),
+            Some("Bearer mine")
+        );
+        assert_eq!(out.get("X-Static").map(String::as_str), Some("kept"));
+
+        let bare = merged_headers(&transport.without_headers(), &resolved);
+        assert_eq!(bare.len(), 1, "{bare:?}");
+    }
 
     fn handle(name: &str) -> McpServerHandle {
         McpServerHandle {
