@@ -310,7 +310,7 @@ fn stored_data(result: &ExecutionResult) -> &serde_json::Value {
 /// A course plan of about 4.3k JSON chars, like staging's read_course_plan.
 fn course_plan() -> serde_json::Value {
     let lessons: Vec<_> = (0..8)
-        .map(|i| json!({"id": i, "title": format!("Lesson {i}: fractions and decimals"), "status": "queued", "notes": "x".repeat(380)}))
+        .map(|i| json!({"id": i, "title": format!("Lesson {i}: fractions and decimals"), "status": "queued", "notes": "x".repeat(480)}))
         .collect();
     json!({"ok": true, "units": 4, "queued_lessons": lessons})
 }
