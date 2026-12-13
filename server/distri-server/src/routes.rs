@@ -973,6 +973,23 @@ async fn a2a_handler(
 /// 100 s); a comment keeps it open without an event the client must handle.
 pub const A2A_SSE_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The longest a task's event stream (`GET /v1/tasks/{id}/events`) stays
+/// open, as cloud's `/v1/events`. Access is checked when the stream opens, and
+/// with keep-alives a parked task's stream would otherwise never end; at this
+/// point it ends cleanly and the client reconnects (and is checked again).
+pub const A2A_FOLLOW_MAX_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// `stream`, ended cleanly once `lifetime` has passed.
+fn end_after<S>(
+    stream: S,
+    lifetime: std::time::Duration,
+) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream,
+{
+    stream.take_until(tokio::time::sleep(lifetime))
+}
+
 /// `stream` as an SSE body that sends a `: keep-alive` comment after every
 /// `every` of silence.
 fn sse_with_keep_alive<S, E>(stream: S, every: std::time::Duration) -> Sse<S>
@@ -1887,6 +1904,7 @@ async fn task_events_handler(
                         serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
                     Ok(sse::Event::Data(sse::Data::new(payload)))
                 });
+            let stream = end_after(stream, A2A_FOLLOW_MAX_LIFETIME);
             let mut sse = sse_with_keep_alive(stream, A2A_SSE_KEEP_ALIVE).customize();
             if !echo.is_empty() {
                 sse = sse.insert_header((distri_a2a::EXTENSIONS_HEADER, echo.join(", ")));
@@ -3103,6 +3121,42 @@ mod tests {
         .await
         .expect("still sending");
         assert!(matches!(more, Some(Ok(_))), "the stream has not ended");
+    }
+
+    /// Review 4: a task's event stream ends cleanly at its maximum lifetime,
+    /// even while parked and kept alive, so the client reconnects.
+    #[actix_web::test]
+    async fn followed_stream_ends_at_its_lifetime() {
+        use actix_web::body::MessageBody;
+        use std::time::{Duration, Instant};
+
+        let lifetime = Duration::from_millis(120);
+        let parked =
+            futures_util::stream::pending::<Result<sse::Event, std::convert::Infallible>>();
+        let mut body = Box::pin(sse_with_keep_alive(
+            end_after(parked, lifetime),
+            Duration::from_millis(20),
+        ));
+        let started = Instant::now();
+        let mut keep_alives = 0;
+        loop {
+            let frame = tokio::time::timeout(
+                Duration::from_secs(5),
+                futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)),
+            )
+            .await
+            .expect("the stream ends within the timeout");
+            match frame {
+                Some(Ok(_)) => keep_alives += 1,
+                Some(Err(e)) => panic!("stream error: {e}"),
+                None => break,
+            }
+        }
+        assert!(started.elapsed() >= lifetime, "{:?}", started.elapsed());
+        assert!(keep_alives >= 2, "kept alive until then ({keep_alives})");
+        assert_eq!(A2A_FOLLOW_MAX_LIFETIME, Duration::from_secs(300));
+        assert!(handler_source("task_events_handler")
+            .contains("end_after(stream, A2A_FOLLOW_MAX_LIFETIME)"));
     }
 
     /// T5638: `message/stream` and a task's event stream keep alive every 15 s.
