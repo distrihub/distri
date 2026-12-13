@@ -938,20 +938,7 @@ async fn a2a_handler(
         .await;
     match result {
         futures_util::future::Either::Left(stream) => {
-            let mut sse = sse_with_keep_alive(
-                stream.map(|r| match r {
-                    Ok(m) => {
-                        let mut data = sse::Data::new(m.data);
-                        if let Some(event) = m.event {
-                            data.set_event(event);
-                        }
-                        Ok(sse::Event::Data(data))
-                    }
-                    Err(e) => Err(e),
-                }),
-                A2A_SSE_KEEP_ALIVE,
-            )
-            .customize();
+            let mut sse = message_stream_sse(stream, A2aStreamLimits::DEFAULT).customize();
             if let Some(v) = &echo_header {
                 sse = sse.insert_header((distri_a2a::EXTENSIONS_HEADER, v.clone()));
             }
@@ -973,31 +960,63 @@ async fn a2a_handler(
 /// 100 s); a comment keeps it open without an event the client must handle.
 pub const A2A_SSE_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The longest a task's event stream (`GET /v1/tasks/{id}/events`) stays
-/// open, as cloud's `/v1/events`. Access is checked when the stream opens, and
-/// with keep-alives a parked task's stream would otherwise never end; at this
-/// point it ends cleanly and the client reconnects (and is checked again).
-pub const A2A_FOLLOW_MAX_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// The longest an A2A event stream (`message/stream`, a task's events) stays
+/// open, as cloud's `/v1/events`. Access is checked when a stream opens, and
+/// with keep-alives a parked run's stream (an approval with no deadline)
+/// would otherwise never end; at this point it ends cleanly and the client
+/// resumes through the task's event stream (and is checked again).
+pub const A2A_STREAM_MAX_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-/// `stream`, ended cleanly once `lifetime` has passed.
-fn end_after<S>(
-    stream: S,
-    lifetime: std::time::Duration,
-) -> impl futures_util::Stream<Item = S::Item>
-where
-    S: futures_util::Stream,
-{
-    stream.take_until(tokio::time::sleep(lifetime))
+/// Keep-alive and maximum lifetime of an A2A SSE body.
+#[derive(Debug, Clone, Copy)]
+struct A2aStreamLimits {
+    keep_alive: std::time::Duration,
+    max_lifetime: std::time::Duration,
 }
 
-/// `stream` as an SSE body that sends a `: keep-alive` comment after every
-/// `every` of silence.
-fn sse_with_keep_alive<S, E>(stream: S, every: std::time::Duration) -> Sse<S>
+impl A2aStreamLimits {
+    const DEFAULT: Self = Self {
+        keep_alive: A2A_SSE_KEEP_ALIVE,
+        max_lifetime: A2A_STREAM_MAX_LIFETIME,
+    };
+}
+
+/// The SSE body of an A2A event stream: a `: keep-alive` comment after every
+/// `keep_alive` of silence, and a clean end once `max_lifetime` has passed.
+/// Every A2A SSE response is built here.
+fn a2a_sse<S, E>(
+    stream: S,
+    limits: A2aStreamLimits,
+) -> Sse<impl futures_util::Stream<Item = Result<sse::Event, E>>>
 where
     S: futures_util::Stream<Item = Result<sse::Event, E>> + 'static,
-    E: Into<Box<dyn std::error::Error>>,
+    E: Into<Box<dyn std::error::Error>> + 'static,
 {
-    Sse::from_stream(stream).with_keep_alive(every)
+    Sse::from_stream(stream.take_until(tokio::time::sleep(limits.max_lifetime)))
+        .with_keep_alive(limits.keep_alive)
+}
+
+/// The `message/stream` SSE body for the A2A service's stream.
+fn message_stream_sse<S, E>(
+    stream: S,
+    limits: A2aStreamLimits,
+) -> Sse<impl futures_util::Stream<Item = Result<sse::Event, E>>>
+where
+    S: futures_util::Stream<Item = Result<distri_core::a2a::SseMessage, E>> + 'static,
+    E: Into<Box<dyn std::error::Error>> + 'static,
+{
+    a2a_sse(
+        stream.map(|r| {
+            r.map(|m| {
+                let mut data = sse::Data::new(m.data);
+                if let Some(event) = m.event {
+                    data.set_event(event);
+                }
+                sse::Event::Data(data)
+            })
+        }),
+        limits,
+    )
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1904,8 +1923,7 @@ async fn task_events_handler(
                         serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
                     Ok(sse::Event::Data(sse::Data::new(payload)))
                 });
-            let stream = end_after(stream, A2A_FOLLOW_MAX_LIFETIME);
-            let mut sse = sse_with_keep_alive(stream, A2A_SSE_KEEP_ALIVE).customize();
+            let mut sse = a2a_sse(stream, A2aStreamLimits::DEFAULT).customize();
             if !echo.is_empty() {
                 sse = sse.insert_header((distri_a2a::EXTENSIONS_HEADER, echo.join(", ")));
             }
@@ -3066,46 +3084,57 @@ mod tests {
         );
     }
 
-    /// The source of one handler: from `async fn <name>(` to the next
-    /// top-level item.
-    fn handler_source(name: &str) -> &'static str {
-        let src = include_str!("routes.rs");
-        let start = src
-            .find(&format!("\nasync fn {name}("))
-            .unwrap_or_else(|| panic!("{name} in routes.rs"));
-        let rest = &src[start + 1..];
-        let end = rest.find("\n}\n").expect("the handler's closing brace");
-        &rest[..end]
+    /// Poll the next frame of an SSE body, within `within`.
+    async fn next_frame<B: actix_web::body::MessageBody + Unpin>(
+        body: &mut B,
+        within: std::time::Duration,
+    ) -> Option<Result<actix_web::web::Bytes, B::Error>> {
+        tokio::time::timeout(
+            within,
+            futures_util::future::poll_fn(|cx| std::pin::Pin::new(&mut *body).poll_next(cx)),
+        )
+        .await
+        .expect("a frame (or the end) within the timeout")
     }
 
-    /// T5638: a run parked on a question sends nothing; the stream keeps
-    /// sending comment frames every interval and never ends on its own.
+    /// A `message/stream` whose run sent one event and then parked (an
+    /// approval with no deadline): it never yields again.
+    fn parked_message_stream(
+    ) -> impl futures_util::Stream<Item = Result<distri_core::a2a::SseMessage, std::convert::Infallible>>
+    {
+        futures_util::stream::once(async {
+            Ok(distri_core::a2a::SseMessage::new(
+                None,
+                "{\"working\":true}".into(),
+            ))
+        })
+        .chain(futures_util::stream::pending())
+    }
+
+    /// T5638: a parked run sends nothing; its `message/stream` keeps sending
+    /// comment frames every interval and does not end on its own (within its
+    /// lifetime).
     #[actix_web::test]
     async fn parked_stream_stays_open_with_keep_alives() {
-        use actix_web::body::MessageBody;
         use std::time::{Duration, Instant};
 
         let every = Duration::from_millis(20);
-        let parked =
-            futures_util::stream::pending::<Result<sse::Event, std::convert::Infallible>>();
-        let mut body = Box::pin(sse_with_keep_alive(parked, every));
+        let limits = A2aStreamLimits {
+            keep_alive: every,
+            max_lifetime: Duration::from_secs(60),
+        };
+        let mut body = Box::pin(message_stream_sse(parked_message_stream(), limits));
+        let first = next_frame(&mut body, Duration::from_secs(2)).await;
+        assert!(
+            matches!(&first, Some(Ok(b)) if b.starts_with(b"data: ")),
+            "the run's event first: {first:?}"
+        );
 
         let started = Instant::now();
-        let mut frames = 0;
-        while frames < 6 {
-            let frame = tokio::time::timeout(
-                Duration::from_secs(2),
-                futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)),
-            )
-            .await
-            .expect("a frame within the timeout");
-            match frame {
-                Some(Ok(bytes)) => {
-                    assert_eq!(bytes, ": keep-alive\n\n", "a comment frame");
-                    frames += 1;
-                }
-                Some(Err(e)) => panic!("stream error: {e}"),
-                None => panic!("the parked stream ended after {frames} frames"),
+        for i in 0..6 {
+            match next_frame(&mut body, Duration::from_secs(2)).await {
+                Some(Ok(bytes)) => assert_eq!(bytes, ": keep-alive\n\n", "frame {i}"),
+                other => panic!("frame {i}: {other:?}"),
             }
         }
         assert!(
@@ -3113,66 +3142,46 @@ mod tests {
             "frames come one per interval, not all at once ({:?})",
             started.elapsed()
         );
-        // Still open: the next poll is another frame, not the end.
-        let more = tokio::time::timeout(
-            Duration::from_secs(2),
-            futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)),
-        )
-        .await
-        .expect("still sending");
-        assert!(matches!(more, Some(Ok(_))), "the stream has not ended");
+        assert!(
+            matches!(
+                next_frame(&mut body, Duration::from_secs(2)).await,
+                Some(Ok(_))
+            ),
+            "the stream has not ended"
+        );
+        assert_eq!(A2aStreamLimits::DEFAULT.keep_alive, Duration::from_secs(15));
     }
 
-    /// Review 4: a task's event stream ends cleanly at its maximum lifetime,
-    /// even while parked and kept alive, so the client reconnects.
+    /// Review: a parked `message/stream` (and a task's event stream) ends
+    /// cleanly after its maximum lifetime, so the client resumes through the
+    /// task's event stream and is checked again.
     #[actix_web::test]
-    async fn followed_stream_ends_at_its_lifetime() {
-        use actix_web::body::MessageBody;
+    async fn parked_message_stream_ends_after_its_lifetime() {
         use std::time::{Duration, Instant};
 
-        let lifetime = Duration::from_millis(120);
-        let parked =
-            futures_util::stream::pending::<Result<sse::Event, std::convert::Infallible>>();
-        let mut body = Box::pin(sse_with_keep_alive(
-            end_after(parked, lifetime),
-            Duration::from_millis(20),
-        ));
+        let lifetime = Duration::from_millis(150);
+        let limits = A2aStreamLimits {
+            keep_alive: Duration::from_millis(20),
+            max_lifetime: lifetime,
+        };
         let started = Instant::now();
+        let mut body = Box::pin(message_stream_sse(parked_message_stream(), limits));
+        let mut data = 0;
         let mut keep_alives = 0;
         loop {
-            let frame = tokio::time::timeout(
-                Duration::from_secs(5),
-                futures_util::future::poll_fn(|cx| body.as_mut().poll_next(cx)),
-            )
-            .await
-            .expect("the stream ends within the timeout");
-            match frame {
+            match next_frame(&mut body, Duration::from_secs(5)).await {
+                Some(Ok(b)) if b.starts_with(b"data: ") => data += 1,
                 Some(Ok(_)) => keep_alives += 1,
                 Some(Err(e)) => panic!("stream error: {e}"),
                 None => break,
             }
         }
         assert!(started.elapsed() >= lifetime, "{:?}", started.elapsed());
+        assert_eq!(data, 1);
         assert!(keep_alives >= 2, "kept alive until then ({keep_alives})");
-        assert_eq!(A2A_FOLLOW_MAX_LIFETIME, Duration::from_secs(300));
-        assert!(handler_source("task_events_handler")
-            .contains("end_after(stream, A2A_FOLLOW_MAX_LIFETIME)"));
-    }
-
-    /// T5638: `message/stream` and a task's event stream keep alive every 15 s.
-    #[test]
-    fn a2a_streams_keep_alive_every_15_seconds() {
-        assert_eq!(A2A_SSE_KEEP_ALIVE, std::time::Duration::from_secs(15));
-        for handler in ["a2a_handler", "task_events_handler"] {
-            let src = handler_source(handler);
-            assert!(
-                src.contains("sse_with_keep_alive(") && src.contains("A2A_SSE_KEEP_ALIVE"),
-                "{handler} wraps its SSE stream with the A2A keep-alive"
-            );
-            assert!(
-                !src.contains("Sse::from_stream("),
-                "{handler} builds no SSE stream without the keep-alive"
-            );
-        }
+        assert_eq!(
+            A2aStreamLimits::DEFAULT.max_lifetime,
+            Duration::from_secs(300)
+        );
     }
 }
