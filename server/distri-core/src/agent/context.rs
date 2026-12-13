@@ -78,6 +78,10 @@ impl HookPromptState {
     }
 }
 
+/// How far above a task its outputs are also kept: a sub-agent's or an agent
+/// step's outputs reach the task that started the run.
+pub const MAX_OUTPUT_ANCESTORS: usize = 8;
+
 /// Execution context for agent operations
 #[derive(Clone)]
 pub struct ExecutorContext {
@@ -577,8 +581,8 @@ impl ExecutorContext {
     }
 
     /// Keep on this task what a tool result says it made (its top-level
-    /// `outputs`): the task row's `outputs`. A parent relaying a child's
-    /// results keeps them too, so the top task lists all the run made.
+    /// `outputs`): the task row's `outputs`. Its ancestor tasks keep them too
+    /// (see [`Self::record_output_list`]), so the top task lists all the run made.
     pub async fn record_outputs(&self, event: &AgentEventType) {
         let AgentEventType::ToolResults { results, .. } = event else {
             return;
@@ -590,19 +594,40 @@ impl ExecutorContext {
         self.record_output_list(outputs).await;
     }
 
-    /// [`Self::record_outputs`] for outputs already read from a result.
+    /// [`Self::record_outputs`] for outputs already read from a result. They go on
+    /// this task and on each of its ancestors (a sub-agent's or an agent step's
+    /// outputs show on the task that started the run), up to
+    /// [`MAX_OUTPUT_ANCESTORS`] levels.
     pub async fn record_output_list(&self, outputs: Vec<distri_types::TaskOutput>) {
         if outputs.is_empty() {
             return;
         }
-        if let Some(orchestrator) = &self.orchestrator {
-            if let Err(e) = orchestrator
-                .stores
-                .task_store
-                .append_task_outputs(&self.task_id, &outputs)
-                .await
-            {
-                tracing::warn!(task_id = %self.task_id, "Failed to keep task outputs: {}", e);
+        let Some(orchestrator) = &self.orchestrator else {
+            return;
+        };
+        let store = &orchestrator.stores.task_store;
+        let mut task_id = self.task_id.clone();
+        let mut parent = self.parent_task_id.clone();
+        let mut seen = HashSet::new();
+        for level in 0..=MAX_OUTPUT_ANCESTORS {
+            if !seen.insert(task_id.clone()) {
+                break;
+            }
+            if let Err(e) = store.append_task_outputs(&task_id, &outputs).await {
+                tracing::warn!(task_id = %task_id, "Failed to keep task outputs: {}", e);
+            }
+            // The context knows its own parent; above that, the task rows say.
+            let next = if level == 0 {
+                parent.take()
+            } else {
+                match store.get_task(&task_id).await {
+                    Ok(Some(t)) => t.parent_task_id,
+                    _ => None,
+                }
+            };
+            match next {
+                Some(p) if !p.is_empty() => task_id = p,
+                _ => break,
             }
         }
     }

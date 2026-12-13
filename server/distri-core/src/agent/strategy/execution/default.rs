@@ -223,6 +223,9 @@ impl AgentExecutor {
         let mut processed_tool_results: Vec<crate::types::ToolResponse> = Vec::new();
 
         let mut input_required = false;
+        // Outputs named by results that are replaced by a preview below: read from
+        // the raw result, since the preview no longer carries them.
+        let mut previewed_outputs: Vec<distri_types::TaskOutput> = Vec::new();
         for result in tool_results {
             match result {
                 ToolResultWithSkip::ToolResult(tool_result) => {
@@ -232,6 +235,8 @@ impl AgentExecutor {
                     let processed_response = if content_size
                         > distri_types::tool_result_store::PERSIST_THRESHOLD_BYTES
                     {
+                        previewed_outputs
+                            .extend(distri_types::TaskOutput::in_parts(&tool_result.parts));
                         let file_ref = self
                             .persist_large_result(tool_result, &fields, &context)
                             .await;
@@ -270,6 +275,7 @@ impl AgentExecutor {
                 results: processed_tool_results.clone(),
             })
             .await;
+        context.record_output_list(previewed_outputs).await;
 
         Ok(ToolResultResponse {
             tool_responses: processed_tool_results,
