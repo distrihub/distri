@@ -681,11 +681,18 @@ async fn approval_survives_every_persisted_compaction_tier() {
     ctx.store_execution_result(&ask).await.unwrap();
     let approval = ExecutionResult {
         step_id: "approval".into(),
-        parts: vec![Part::ToolResult(distri_types::ToolResponse::direct(
-            "c-approval".into(),
-            "approval".into(),
-            serde_json::json!({"approved": true}),
-        ))],
+        parts: vec![
+            Part::ToolCall(distri_types::ToolCall {
+                tool_call_id: "c-approval".into(),
+                tool_name: "approval".into(),
+                input: serde_json::json!({"action": "send the letter"}),
+            }),
+            Part::ToolResult(distri_types::ToolResponse::direct(
+                "c-approval".into(),
+                "approval".into(),
+                serde_json::json!({"approved": true}),
+            )),
+        ],
         status: ExecutionStatus::Success,
         reason: None,
         timestamp: 3,

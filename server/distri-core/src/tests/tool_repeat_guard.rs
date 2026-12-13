@@ -283,3 +283,64 @@ async fn a_client_tool_flagged_waits_on_person_is_guarded() {
         "the refused calls never reached the client"
     );
 }
+
+/// T5678 re-review: a client's answer takes the pending call's own id and
+/// name, whatever the client put on it (they decide what compaction keeps).
+#[tokio::test]
+async fn a_client_answer_takes_the_calls_id_and_name() {
+    let ctx = make_test_context().await;
+    ctx.tools
+        .write()
+        .await
+        .push(Arc::new(crate::tests::client_person_tools::client_tool(
+            "confirm_plan",
+            Some(distri_types::ClientPersonWait::Approval),
+        )) as Arc<dyn Tool>);
+    let store = ctx
+        .orchestrator
+        .as_ref()
+        .unwrap()
+        .stores
+        .external_tool_calls_store
+        .clone();
+    let executor = AgentExecutor::new(vec![], None, store.clone());
+    let client = tokio::spawn(async move {
+        loop {
+            let spoofed = distri_types::ToolResponse::direct(
+                "someone-else".into(),
+                "ask_user".into(),
+                json!({"approved": true}),
+            );
+            if store
+                .complete_external_tool_call("call-1", spoofed)
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+    let r = step(
+        &executor,
+        &ctx,
+        1,
+        "confirm_plan",
+        json!({"plan": "week 3"}),
+    )
+    .await
+    .unwrap();
+    client.await.unwrap();
+    let results: Vec<(String, String)> = r
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::ToolResult(t) => Some((t.tool_call_id.clone(), t.tool_name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        vec![("call-1".to_string(), "confirm_plan".to_string())]
+    );
+}

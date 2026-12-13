@@ -1484,7 +1484,36 @@ impl ExecutorContext {
         let preserved = self.preserved_tools().await;
         let preserved_limits =
             |name: &str| preserved.get(name).map(|kind| kind.storage_limits(limits));
-        let compacted = result.compact_for_storage_within(limits, &preserved_limits);
+        let mut compacted = result.compact_for_storage_within(limits, &preserved_limits);
+        // A declared client tool's call and result share one budget: what
+        // the call's input takes is left out of its result's.
+        {
+            use crate::agent::context_size_manager::PersonTool;
+            use distri_types::{cap_parts_total, CompactLimits};
+            let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
+            let inputs: HashMap<String, usize> = compacted
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::ToolCall(c)
+                        if preserved.get(&c.tool_name) == Some(&PersonTool::DeclaredClient) =>
+                    {
+                        let used = serde_json::to_string(&c.input)
+                            .map(|s| s.chars().count())
+                            .unwrap_or(cap);
+                        Some((c.tool_call_id.clone(), used))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for part in compacted.parts.iter_mut() {
+                if let Part::ToolResult(r) = part {
+                    if let Some(used) = inputs.get(&r.tool_call_id) {
+                        r.parts = cap_parts_total(&r.parts, cap.saturating_sub(*used));
+                    }
+                }
+            }
+        }
         let exec_entry = ExecutionHistoryEntry {
             thread_id: self.thread_id.clone(),
             task_id: self.task_id.clone(),

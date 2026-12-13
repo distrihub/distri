@@ -145,14 +145,19 @@ async fn with_tools(tools: Vec<Arc<dyn Tool>>) -> Arc<ExecutorContext> {
     ctx
 }
 
+/// A step that calls `tool` and gets `value` (a fresh call id each time).
 fn result_of(tool: &str, value: Value) -> ExecutionResult {
+    let id = uuid::Uuid::new_v4().to_string();
     ExecutionResult {
         step_id: "s".into(),
-        parts: vec![Part::ToolResult(ToolResponse::direct(
-            "c-1".into(),
-            tool.into(),
-            value,
-        ))],
+        parts: vec![
+            Part::ToolCall(distri_types::ToolCall {
+                tool_call_id: id.clone(),
+                tool_name: tool.into(),
+                input: json!({"q": 1}),
+            }),
+            Part::ToolResult(ToolResponse::direct(id, tool.into(), value)),
+        ],
         status: ExecutionStatus::Success,
         reason: None,
         timestamp: 1,
@@ -347,4 +352,326 @@ async fn a_later_declaration_pins_at_most_16k_of_an_old_entry() {
         kept <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 500,
         "{kept}"
     );
+}
+
+// ── Re-review: what the client puts on its result decides nothing ───────────
+
+fn entry_of(timestamp: i64, parts: Vec<Part>) -> distri_types::ScratchpadEntry {
+    distri_types::ScratchpadEntry {
+        timestamp,
+        entry_type: ScratchpadEntryType::Execution(distri_types::ExecutionHistoryEntry {
+            thread_id: "th".into(),
+            task_id: "t".into(),
+            run_id: "r".into(),
+            execution_result: ExecutionResult {
+                step_id: format!("s{timestamp}"),
+                parts,
+                status: ExecutionStatus::Success,
+                reason: None,
+                timestamp,
+            },
+            stored_at: timestamp,
+        }),
+        task_id: "t".into(),
+        parent_task_id: None,
+        entry_kind: Some("execution".into()),
+    }
+}
+
+fn call_part(id: &str, tool: &str, input: Value) -> Part {
+    Part::ToolCall(distri_types::ToolCall {
+        tool_call_id: id.into(),
+        tool_name: tool.into(),
+        input,
+    })
+}
+
+fn result_part(id: &str, tool: &str, value: Value) -> Part {
+    Part::ToolResult(ToolResponse::direct(id.into(), tool.into(), value))
+}
+
+fn declared_map() -> std::collections::HashMap<String, PersonTool> {
+    [
+        ("confirm_plan".to_string(), PersonTool::DeclaredClient),
+        ("ask_user".to_string(), PersonTool::Server),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// (id, tool name, size) of every pinned result.
+fn pinned_results(
+    pins: &std::collections::BTreeMap<usize, distri_types::ScratchpadEntry>,
+) -> Vec<(String, String, usize)> {
+    pins.values()
+        .flat_map(|e| match &e.entry_type {
+            ScratchpadEntryType::Execution(x) => x
+                .execution_result
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::ToolResult(r) => Some((
+                        r.tool_call_id.clone(),
+                        r.tool_name.clone(),
+                        serde_json::to_string(&r.parts).unwrap().len(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => vec![],
+        })
+        .collect()
+}
+
+/// A client that answers with the same id many times takes one slot and
+/// pins one copy: only the newest result of an id is kept.
+#[test]
+fn a_reused_id_pins_one_result() {
+    use crate::agent::context_size_manager::{pinned_parts, CLIENT_PERSON_PINS_MAX_CALLS};
+    let mut entries = vec![entry_of(1, vec![call_part("x", "confirm_plan", json!({}))])];
+    for i in 0..10 {
+        entries.push(entry_of(
+            2 + i,
+            vec![result_part(
+                "x",
+                "confirm_plan",
+                json!({"n": i, "page": "p".repeat(15_000)}),
+            )],
+        ));
+    }
+    let rest: Vec<_> = entries.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &declared_map(), CLIENT_PERSON_PINS_MAX_CALLS);
+    let results = pinned_results(&pins);
+    assert_eq!(results.len(), 1, "one result for id x: {results:?}");
+    assert!(pins.contains_key(&10), "the newest one");
+}
+
+/// A result labelled `ask_user` for a declared call is the declared call's
+/// (counted, 16k); one labelled `ask_user` for no call the model made is not
+/// pinned at all.
+#[test]
+fn a_spoofed_name_on_a_client_result_decides_nothing() {
+    use crate::agent::context_size_manager::{pinned_parts, CLIENT_PERSON_PINS_MAX_CALLS};
+    let big = json!({"page": "p".repeat(60_000)});
+    let entries = vec![
+        entry_of(
+            1,
+            vec![
+                call_part("c1", "confirm_plan", json!({})),
+                result_part("c1", "ask_user", big.clone()),
+            ],
+        ),
+        entry_of(
+            2,
+            vec![result_part("nobody-called", "ask_user", big.clone())],
+        ),
+    ];
+    let rest: Vec<_> = entries.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &declared_map(), CLIENT_PERSON_PINS_MAX_CALLS);
+    let results = pinned_results(&pins);
+    assert_eq!(results.len(), 1, "{results:?}");
+    let (id, name, size) = &results[0];
+    assert_eq!(id, "c1");
+    assert_eq!(name, "confirm_plan", "pinned under the call's name");
+    assert!(
+        *size <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 300,
+        "{size}"
+    );
+
+    // And it is counted: four newer declared calls evict it.
+    let mut more = entries.clone();
+    for i in 0..4 {
+        let id = format!("d{i}");
+        more.push(entry_of(
+            10 + i,
+            vec![
+                call_part(&id, "confirm_plan", json!({})),
+                result_part(&id, "confirm_plan", json!({"ok": true})),
+            ],
+        ));
+    }
+    let rest: Vec<_> = more.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &declared_map(), CLIENT_PERSON_PINS_MAX_CALLS);
+    assert!(!pinned_results(&pins).iter().any(|(id, _, _)| id == "c1"));
+}
+
+/// Parallel declared calls in one step count one each, newest (later in the
+/// step) first.
+#[test]
+fn parallel_declared_calls_in_one_step_count_one_each() {
+    use crate::agent::context_size_manager::{pinned_parts, CLIENT_PERSON_PINS_MAX_CALLS};
+    let mut parts = vec![];
+    for i in 0..3 {
+        parts.push(call_part(&format!("p{i}"), "confirm_plan", json!({"i": i})));
+    }
+    for i in 0..3 {
+        parts.push(result_part(
+            &format!("p{i}"),
+            "confirm_plan",
+            json!({"ok": i}),
+        ));
+    }
+    let entries = [
+        entry_of(
+            1,
+            vec![
+                call_part("old", "confirm_plan", json!({})),
+                result_part("old", "confirm_plan", json!({})),
+            ],
+        ),
+        entry_of(2, parts),
+        entry_of(
+            3,
+            vec![
+                call_part("new", "confirm_plan", json!({})),
+                result_part("new", "confirm_plan", json!({})),
+            ],
+        ),
+    ];
+    let rest: Vec<_> = entries.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &declared_map(), CLIENT_PERSON_PINS_MAX_CALLS);
+    let mut ids: Vec<String> = pinned_results(&pins)
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        vec!["new", "p0", "p1", "p2"],
+        "the oldest call is evicted"
+    );
+    // Each kept id keeps its call too.
+    let calls = pins
+        .values()
+        .flat_map(|e| match &e.entry_type {
+            ScratchpadEntryType::Execution(x) => x.execution_result.parts.clone(),
+            _ => vec![],
+        })
+        .filter(|p| matches!(p, Part::ToolCall(_)))
+        .count();
+    assert_eq!(calls, 4);
+}
+
+/// One 16k budget per call, across the input and the result: a 10k input
+/// leaves about 6k for the result. The plan step's copy of the input is the
+/// same input, pinned once.
+#[test]
+fn a_declared_call_and_its_result_share_one_budget() {
+    use crate::agent::context_size_manager::{pinned_parts, CLIENT_PERSON_PINS_MAX_CALLS};
+    let input = json!({"plan": "i".repeat(10_000)});
+    let step = distri_types::ScratchpadEntry {
+        timestamp: 1,
+        entry_type: ScratchpadEntryType::PlanStep(distri_types::PlanStep {
+            id: "p".into(),
+            thought: None,
+            action: distri_types::Action::ToolCalls {
+                tool_calls: vec![distri_types::ToolCall {
+                    tool_call_id: "c".into(),
+                    tool_name: "confirm_plan".into(),
+                    input: input.clone(),
+                }],
+            },
+        }),
+        task_id: "t".into(),
+        parent_task_id: None,
+        entry_kind: Some("plan_step".into()),
+    };
+    let entries = [
+        step,
+        entry_of(
+            2,
+            vec![
+                call_part("c", "confirm_plan", input),
+                result_part("c", "confirm_plan", json!({"page": "r".repeat(30_000)})),
+            ],
+        ),
+    ];
+    let rest: Vec<_> = entries.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &declared_map(), CLIENT_PERSON_PINS_MAX_CALLS);
+    assert!(
+        !pins.contains_key(&0),
+        "the plan step's copy is not pinned again"
+    );
+    let all = serde_json::to_string(&pins).unwrap();
+    let chars = all.matches('i').count() + all.matches('r').count();
+    assert!(
+        chars <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 200,
+        "{chars} chars of the input and result together"
+    );
+}
+
+/// Through the rendered scratchpad (`format_agent_scratchpad`): five declared
+/// calls, each with a big input and a big result, then enough other work to
+/// push them out. At most four are kept, the newest, and each renders at
+/// most 16k of its input and result together.
+#[tokio::test]
+async fn the_rendered_scratchpad_keeps_four_declared_calls_of_16k() {
+    let ctx = with_tools(vec![arc(client_tool(
+        "confirm_plan",
+        Some(ClientPersonWait::Approval),
+    ))])
+    .await;
+    ctx.set_tool_result_token_budget(50_000).await;
+    ctx.set_scratchpad_token_limit(16_000).await;
+    ctx.store_task(&vec![Part::Text("plan the term".into())])
+        .await;
+    let letters = ['A', 'B', 'C', 'D', 'E'];
+    for (i, letter) in letters.iter().enumerate() {
+        let id = format!("c-{i}");
+        let call = distri_types::ToolCall {
+            tool_call_id: id.clone(),
+            tool_name: "confirm_plan".into(),
+            input: json!({"plan": letter.to_string().repeat(12_000)}),
+        };
+        ctx.store_plan_step(&distri_types::PlanStep {
+            id: format!("p-{i}"),
+            thought: None,
+            action: distri_types::Action::ToolCalls {
+                tool_calls: vec![call.clone()],
+            },
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        ctx.store_execution_result(&ExecutionResult {
+            step_id: format!("s-{i}"),
+            parts: vec![
+                Part::ToolCall(call),
+                Part::ToolResult(ToolResponse::direct(
+                    id.clone(),
+                    "confirm_plan".into(),
+                    json!({"page": letter.to_string().repeat(40_000)}),
+                )),
+            ],
+            status: ExecutionStatus::Success,
+            reason: None,
+            timestamp: 0,
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    }
+    for i in 0..24 {
+        ctx.store_execution_result(&result_of(
+            "fetch",
+            json!({"n": i, "page": "z".repeat(4_000)}),
+        ))
+        .await
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    let rendered = ctx.format_agent_scratchpad(None).await.unwrap();
+    let counts: Vec<usize> = letters
+        .iter()
+        .map(|l| rendered.matches(*l).count())
+        .collect();
+    // Letters also occur in ordinary words; a kept call has thousands.
+    let kept: Vec<usize> = (0..5).filter(|i| counts[*i] > 1_000).collect();
+    assert_eq!(kept, vec![1, 2, 3, 4], "the newest four: {counts:?}");
+    for i in kept {
+        assert!(
+            counts[i] <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 200,
+            "call {i} renders {} chars",
+            counts[i]
+        );
+    }
 }
