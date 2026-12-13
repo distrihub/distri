@@ -52,8 +52,9 @@ pub enum IdleCheck {
     /// The run waits on this stream's client (an open client tool call before
     /// its deadline): stay open, and check again after another idle period.
     Hold,
-    /// End the stream, with a last `stream_closed` frame naming why.
-    Close(IdleEnd),
+    /// End the stream, with a last `stream_closed` frame naming why; `parked`
+    /// when the run waits on input (its state then reads `input-required`).
+    Close { reason: IdleEnd, parked: bool },
 }
 
 /// Why an idle A2A stream ended; the `reason` of its `stream_closed` frame.
@@ -78,13 +79,13 @@ impl IdleEnd {
 pub type IdleProbe =
     std::sync::Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, IdleCheck> + Send + Sync>;
 
-/// [`end_when_idle`], except that a stream whose run waits on its own client
-/// stays open: at each idle limit `probe` is asked, and on [`IdleCheck::Hold`]
+/// [`end_when_idle`], except that a stream whose run is going or waits on its
+/// own client stays open: at each idle limit `probe` is asked, and on [`IdleCheck::Hold`]
 /// the stream waits another `idle`. A run parked on a client tool (a
 /// `confirm_plan` on a phone) is answered on this stream's client, and its
 /// events after the answer must reach it; closing it would leave the resumed
 /// run with nobody listening. On [`IdleCheck::Close`] the stream ends with
-/// `closing(reason)`, if it gives a frame, so the client knows the end is
+/// `closing(reason, parked)`, if it gives a frame, so the client knows the end is
 /// not the run's.
 pub fn end_when_idle_unless_waiting<S, C>(
     stream: S,
@@ -94,7 +95,7 @@ pub fn end_when_idle_unless_waiting<S, C>(
 ) -> impl futures_util::Stream<Item = S::Item>
 where
     S: futures_util::Stream,
-    C: FnOnce(IdleEnd) -> Option<S::Item>,
+    C: FnOnce(IdleEnd, bool) -> Option<S::Item>,
 {
     async_stream::stream! {
         futures_util::pin_mut!(stream);
@@ -105,8 +106,8 @@ where
                 Ok(None) => break,
                 Err(_) => match probe().await {
                     IdleCheck::Hold => continue,
-                    IdleCheck::Close(reason) => {
-                        if let Some(frame) = closing.take().and_then(|c| c(reason)) {
+                    IdleCheck::Close { reason, parked } => {
+                        if let Some(frame) = closing.take().and_then(|c| c(reason, parked)) {
                             yield frame;
                         }
                         break;

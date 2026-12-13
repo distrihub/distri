@@ -955,8 +955,8 @@ async fn s2c_a_stream_parked_on_its_client_stays_open_and_gets_the_answer() {
 
 /// A run parked on a person (an `ask_user` question, answered elsewhere) does
 /// not hold the stream: it ends at the idle limit with a last
-/// `stream_closed` frame (`reason: idle`, not final), and the run stays
-/// parked.
+/// `stream_closed` frame (`reason: idle`, not final, `input-required`), and
+/// the run stays parked.
 #[tokio::test]
 async fn s2d_an_idle_stream_not_waiting_on_its_client_ends_with_stream_closed() {
     let h = harness(
@@ -987,10 +987,62 @@ async fn s2d_an_idle_stream_not_waiting_on_its_client_ends_with_stream_closed() 
     assert_eq!(closed["result"]["metadata"]["reason"], "idle");
     assert_eq!(closed["result"]["metadata"]["final"], json!(false));
     assert_eq!(
+        closed["result"]["status"]["state"], "input-required",
+        "the run is parked, so the state says so: {closed:?}"
+    );
+    assert_eq!(
         seen[seen.len() - 2]["result"]["metadata"]["type"], "stream_closed",
         "it is the last frame: {seen:?}"
     );
     assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
+}
+
+/// Between an answer and the resumed segment's first event the run sends
+/// nothing: its queue entry is ready (woken), then held by a worker. An idle
+/// stream holds through both, and closes only once the run neither waits on
+/// its client nor is going. (A store with no worker, so nothing claims.)
+#[tokio::test]
+async fn s2e_an_idle_stream_holds_while_its_run_is_woken_or_running() {
+    use crate::a2a::service::waiting_on_client;
+    use crate::a2a::{IdleCheck, IdleEnd};
+    use distri_types::RunQueue;
+
+    let store = distri_stores::InMemoryDurableStore::default();
+    let orch = AgentOrchestratorBuilder::default()
+        .with_store_config(test_store_config())
+        .with_durable_runtime(DurableRuntime::new(
+            Arc::new(store.clone()),
+            Arc::new(store.clone()),
+            Arc::new(distri_stores::InProcessWakeNotifier::new()),
+            Arc::new(NoopResumeHook),
+        ))
+        .build()
+        .await
+        .unwrap();
+    let task = uuid::Uuid::new_v4().to_string();
+    let closed = IdleCheck::Close {
+        reason: IdleEnd::Idle,
+        parked: false,
+    };
+
+    store
+        .put_inputs(&task, &distri_types::RunInputs::default())
+        .await
+        .unwrap();
+    assert_eq!(waiting_on_client(&orch, &task).await, closed, "in the queue, not ready");
+
+    store.wake(&task, None).await.unwrap();
+    assert_eq!(waiting_on_client(&orch, &task).await, IdleCheck::Hold, "woken");
+
+    let claim = store
+        .claim_task(&task, "w1", std::time::Duration::from_secs(60))
+        .await
+        .unwrap()
+        .expect("claimed");
+    assert_eq!(waiting_on_client(&orch, &task).await, IdleCheck::Hold, "running");
+
+    store.finish(&claim).await.unwrap();
+    assert_eq!(waiting_on_client(&orch, &task).await, closed, "finished");
 }
 
 /// T5678: an invalid `waits_on_person` on a client tool definition is

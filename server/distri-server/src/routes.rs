@@ -936,6 +936,7 @@ async fn a2a_handler(
         .unwrap_or_default();
 
     let result = distri_core::a2a::A2AService::new(executor.clone())
+        .with_stream_idle(A2A_STREAM_MAX_IDLE)
         .handle(distri_core::a2a::ServiceRequest {
             agent_id,
             user_id,
@@ -1024,7 +1025,7 @@ where
         stream,
         limits.max_idle,
         probe,
-        |reason: distri_core::a2a::IdleEnd| {
+        |reason: distri_core::a2a::IdleEnd, _parked: bool| {
             let data = json!({ "type": "stream_closed", "reason": reason.as_str() });
             Some(Ok(sse::Event::Data(
                 sse::Data::new(data.to_string()).event("stream_closed"),
@@ -3273,7 +3274,10 @@ mod tests {
         let mut body = Box::pin(task_events_sse(
             parked_task_events(),
             limits,
-            probe(distri_core::a2a::IdleCheck::Close(distri_core::a2a::IdleEnd::Idle)),
+            probe(distri_core::a2a::IdleCheck::Close {
+                reason: distri_core::a2a::IdleEnd::Idle,
+                parked: false,
+            }),
         ));
         let mut data = Vec::new();
         let mut keep_alives = 0;
@@ -3347,7 +3351,10 @@ mod tests {
         let mut body = Box::pin(task_events_sse(
             active,
             limits,
-            probe(distri_core::a2a::IdleCheck::Close(distri_core::a2a::IdleEnd::Idle)),
+            probe(distri_core::a2a::IdleCheck::Close {
+                reason: distri_core::a2a::IdleEnd::Idle,
+                parked: false,
+            }),
         ));
         let mut data = 0;
         while let Some(frame) = next_frame(&mut body, Duration::from_secs(5)).await {
