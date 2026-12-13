@@ -853,6 +853,51 @@ async fn s2b_idle_ended_stream_then_late_answer_and_resubscribe() {
     );
 }
 
+/// T5678: an invalid `waits_on_person` on a client tool definition is
+/// refused on the real request path with `Invalid metadata`.
+#[tokio::test]
+async fn an_invalid_waits_on_person_is_invalid_metadata() {
+    let h = harness(
+        ScriptedLlm::new(vec![final_answer("unused")]),
+        Opts::default(),
+    )
+    .await;
+    let mut req = request(
+        "message/stream",
+        &h.thread_id,
+        None,
+        json!([{ "kind": "text", "text": "pick" }]),
+    );
+    req.params["metadata"]["external_tools"][0]["waits_on_person"] = json!("sometimes");
+    let err = match h
+        .service
+        .prepare_streaming_session(service_request(&h, req))
+        .await
+    {
+        Ok(_) => panic!("an invalid waits_on_person was accepted"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("Invalid metadata"), "{err}");
+    assert!(
+        err.to_string().contains("waits_on_person") || err.to_string().contains("sometimes"),
+        "{err}"
+    );
+
+    // The valid value goes through.
+    let mut req = request(
+        "message/stream",
+        &h.thread_id,
+        None,
+        json!([{ "kind": "text", "text": "pick" }]),
+    );
+    req.params["metadata"]["external_tools"][0]["waits_on_person"] = json!("approval");
+    assert!(h
+        .service
+        .prepare_streaming_session(service_request(&h, req))
+        .await
+        .is_ok());
+}
+
 /// S5, S30: nobody answers before the deadline → the call expires, the agent
 /// continues with a timed-out result; a late result is refused (409).
 #[tokio::test]
