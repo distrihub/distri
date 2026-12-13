@@ -23,16 +23,21 @@ pub fn build_object_store(config: &ObjectStorageConfig) -> Result<Arc<dyn Object
             endpoint,
             access_key_id,
             secret_access_key,
-            path_style: _,
+            path_style,
         } => {
+            // Path style (`{endpoint}/{bucket}/…`) unless told otherwise: what R2 and MinIO
+            // expect behind a custom endpoint.
             let mut builder = object_store::aws::AmazonS3Builder::new()
                 .with_bucket_name(bucket)
                 .with_region(region)
                 .with_access_key_id(access_key_id)
-                .with_secret_access_key(secret_access_key);
+                .with_secret_access_key(secret_access_key)
+                .with_virtual_hosted_style_request(path_style == &Some(false));
 
             if let Some(endpoint) = endpoint {
-                builder = builder.with_endpoint(endpoint);
+                builder = builder
+                    .with_endpoint(endpoint)
+                    .with_allow_http(endpoint.starts_with("http://"));
             }
 
             let store = builder
