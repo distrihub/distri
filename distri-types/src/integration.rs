@@ -151,6 +151,10 @@ impl Tool for IntegrationTool {
         self.tool.is_external()
     }
 
+    fn waits_on_person(&self) -> bool {
+        self.tool.waits_on_person()
+    }
+
     fn is_mcp(&self) -> bool {
         self.tool.is_mcp()
     }

@@ -68,6 +68,13 @@ pub trait Tool: Send + Sync + std::fmt::Debug + std::any::Any {
         false // Default to false for built-in tools
     }
 
+    /// Whether a call to this tool waits on a person (an approval, a
+    /// question). The engine's repeated-call guard never refuses such a tool:
+    /// asking again is its job.
+    fn waits_on_person(&self) -> bool {
+        false
+    }
+
     /// Check if this tool is an MCP tool
     fn is_mcp(&self) -> bool {
         false // Default to false for built-in tools

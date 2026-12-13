@@ -24,6 +24,7 @@ pub mod standard;
 pub mod strategy;
 pub mod todos;
 pub mod token_estimator;
+pub mod tool_repeat_guard;
 pub mod tool_lookup;
 pub mod types;
 pub mod workflow_agent;

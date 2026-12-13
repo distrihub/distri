@@ -13,6 +13,7 @@ mod deferred_tools_integration;
 mod definition;
 mod durable_runs;
 mod early_stop;
+mod tool_repeat_guard;
 mod fixture_scenarios;
 pub mod helpers;
 mod invoke_agent_tool;

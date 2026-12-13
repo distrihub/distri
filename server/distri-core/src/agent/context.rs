@@ -224,6 +224,11 @@ pub struct ExecutorContext {
     /// `default_model_settings` instead.
     pub scratchpad_token_limit: Arc<RwLock<Option<usize>>>,
 
+    /// The run's last tool call and how many times in a row it was made
+    /// (across steps), for the repeated-call guard
+    /// ([`crate::agent::tool_repeat_guard`]). A new task starts its own.
+    pub tool_repeat_guard: Arc<StdMutex<crate::agent::tool_repeat_guard::ToolRepeatGuard>>,
+
     /// Skill ids to eagerly load at task start (from
     /// `ExecutorContextMetadata.load_skills`). Inline skills are injected
     /// up-front by `preload_skills` so the run skips the `load_skill`
@@ -316,6 +321,7 @@ impl Default for ExecutorContext {
             span_name: None,
             summary_executor: Arc::new(RwLock::new(None)),
             scratchpad_token_limit: Arc::new(RwLock::new(None)),
+            tool_repeat_guard: Default::default(),
             load_skills: Vec::new(),
             durable: None,
         }
@@ -1377,6 +1383,7 @@ impl ExecutorContext {
             span_name: self.span_name.clone(),
             summary_executor: self.summary_executor.clone(),
             scratchpad_token_limit: self.scratchpad_token_limit.clone(),
+            tool_repeat_guard: self.tool_repeat_guard.clone(),
             // A forked child already had its skills handled at dispatch time;
             // don't re-trigger metadata preload in the inner context.
             load_skills: Vec::new(),
