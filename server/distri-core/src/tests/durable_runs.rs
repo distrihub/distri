@@ -703,6 +703,139 @@ async fn s2_completion_resumes_and_completes() {
         .any(|f| f["result"]["metadata"]["type"] == "run_parked"));
 }
 
+/// T5638: the A2A idle limit does not lose a parked run. The run parks on a
+/// client tool with no deadline; its `message/stream` ends cleanly at the idle
+/// limit, through the same `end_when_idle` wrapper distri-server puts around
+/// every A2A SSE body (here with a short limit; keep-alives are added outside
+/// it and never reset it). The answer comes "later" (no deadline, so how much
+/// later does not matter); it resumes the run, and a new subscribe, as the
+/// client makes after its stream ended, gets the post-resume events and the
+/// terminal Completed status.
+#[tokio::test]
+async fn s2b_idle_ended_stream_then_late_answer_and_resubscribe() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({"q": "colour"})),
+            final_answer("teal"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let idle = Duration::from_millis(300);
+
+    // The first stream, wrapped as the route wraps it, with a short limit.
+    let req = request(
+        "message/stream",
+        &h.thread_id,
+        None,
+        json!([{ "kind": "text", "text": "pick a colour" }]),
+    );
+    let session = h
+        .service
+        .prepare_streaming_session(service_request(&h, req))
+        .await
+        .expect("session");
+    let task_id = session.task_id.clone();
+    let first = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let sink = first.clone();
+    tokio::spawn(async move {
+        let stream = crate::a2a::end_when_idle(A2AService::run_streaming_session(session), idle);
+        futures_util::pin_mut!(stream);
+        while let Some(Ok(frame)) = stream.next().await {
+            let v: serde_json::Value = serde_json::from_str(&frame.data).unwrap_or_default();
+            sink.lock().unwrap().push(v);
+        }
+        sink.lock().unwrap().push(json!({ "stream": "closed" }));
+    });
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+
+    // Parked and silent: the first stream ends at the idle limit, with no
+    // terminal frame, and the run stays parked.
+    wait_for("the first stream to end at the idle limit", || async {
+        first
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["stream"] == "closed")
+    })
+    .await;
+    let first = first.lock().unwrap().clone();
+    assert!(
+        first
+            .iter()
+            .any(|f| f["result"]["metadata"]["type"] == "run_parked"),
+        "the first stream saw the park"
+    );
+    assert!(
+        !first.iter().any(|f| f["result"]["final"] == json!(true)),
+        "the idle end is not a terminal frame: {first:?}"
+    );
+    tokio::time::sleep(idle * 2).await;
+    assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
+    assert_eq!(h.llm.calls(), 1, "nothing ran while parked");
+
+    // A new subscribe (tasks/resubscribe, as the client resumes), wrapped
+    // the same way with the real limit.
+    let session = h
+        .service
+        .prepare_resubscribe(json!({ "id": task_id }), Some(json!("r")))
+        .await
+        .unwrap();
+    let second = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let sink = second.clone();
+    tokio::spawn(async move {
+        let stream = crate::a2a::end_when_idle(
+            A2AService::run_resubscribe_session(session),
+            crate::a2a::A2A_STREAM_MAX_IDLE,
+        );
+        futures_util::pin_mut!(stream);
+        while let Some(Ok(frame)) = stream.next().await {
+            let v: serde_json::Value = serde_json::from_str(&frame.data).unwrap_or_default();
+            sink.lock().unwrap().push(v);
+        }
+        sink.lock().unwrap().push(json!({ "stream": "closed" }));
+    });
+
+    // The late answer resumes the run.
+    let out = h
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "teal"))
+        .await
+        .unwrap();
+    assert_eq!(out, CompleteToolOutcome::Completed);
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+    assert_eq!(h.llm.calls(), 2);
+    assert!(tool_result_text(&h.llm.seen(2), "call_pick").contains("teal"));
+
+    // The new subscribe followed the resumed segment to its end.
+    wait_for("the resubscribe to end", || async {
+        second
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["stream"] == "closed")
+    })
+    .await;
+    let second = second.lock().unwrap().clone();
+    assert!(
+        second
+            .iter()
+            .any(|f| f["result"]["kind"] == "message" && f.to_string().contains("teal")),
+        "the post-resume answer reached the new subscribe: {second:?}"
+    );
+    let finals: Vec<_> = second
+        .iter()
+        .filter(|f| f["result"]["final"] == json!(true))
+        .collect();
+    assert_eq!(finals.len(), 1, "one terminal frame: {second:?}");
+    assert_eq!(
+        finals[0]["result"]["status"]["state"], "completed",
+        "{:?}",
+        finals[0]
+    );
+}
+
 /// S5, S30: nobody answers before the deadline → the call expires, the agent
 /// continues with a timed-out result; a late result is refused (409).
 #[tokio::test]

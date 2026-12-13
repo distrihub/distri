@@ -960,15 +960,9 @@ async fn a2a_handler(
 /// 100 s); a comment keeps it open without an event the client must handle.
 pub const A2A_SSE_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// How long an A2A event stream (`message/stream`, a task's events) stays
-/// open with no data event (keep-alives do not count; every data event resets
-/// it). Access is checked when a stream opens, and with keep-alives a parked
-/// run's stream (an approval with no deadline) would otherwise never end; it
-/// ends cleanly after this much silence, and the client resumes through the
-/// task's event stream (and is checked again). An idle limit, not a lifetime:
-/// an active run is never cut, since distrijs resubscribes at most 3 times
-/// (durable servers) or not at all (non-durable).
-pub const A2A_STREAM_MAX_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// The idle limit of an A2A event stream; see
+/// [`distri_core::a2a::A2A_STREAM_MAX_IDLE`].
+pub use distri_core::a2a::A2A_STREAM_MAX_IDLE;
 
 /// Keep-alive interval and idle limit of an A2A SSE body.
 #[derive(Debug, Clone, Copy)]
@@ -984,22 +978,6 @@ impl A2aStreamLimits {
     };
 }
 
-/// `stream`, ended cleanly once `idle` passes with no item from it.
-fn end_when_idle<S>(
-    stream: S,
-    idle: std::time::Duration,
-) -> impl futures_util::Stream<Item = S::Item>
-where
-    S: futures_util::Stream + 'static,
-{
-    async_stream::stream! {
-        futures_util::pin_mut!(stream);
-        while let Ok(Some(item)) = tokio::time::timeout(idle, stream.next()).await {
-            yield item;
-        }
-    }
-}
-
 /// The SSE body of an A2A event stream: a `: keep-alive` comment after every
 /// `keep_alive` of silence, and a clean end after `max_idle` with no data
 /// event (keep-alives are added outside, so they never reset it). Every A2A
@@ -1012,7 +990,8 @@ where
     S: futures_util::Stream<Item = Result<sse::Event, E>> + 'static,
     E: Into<Box<dyn std::error::Error>> + 'static,
 {
-    Sse::from_stream(end_when_idle(stream, limits.max_idle)).with_keep_alive(limits.keep_alive)
+    Sse::from_stream(distri_core::a2a::end_when_idle(stream, limits.max_idle))
+        .with_keep_alive(limits.keep_alive)
 }
 
 /// The `message/stream` SSE body for the A2A service's stream.
@@ -3235,8 +3214,12 @@ mod tests {
         let mut data = 0;
         while let Some(frame) = next_frame(&mut body, Duration::from_secs(5)).await {
             let bytes = frame.unwrap_or_else(|e| panic!("stream error: {e}"));
-            assert!(bytes.starts_with(b"data: "), "{bytes:?}");
-            data += 1;
+            // The keep-alive timer's first tick comes at once; only data counts.
+            if bytes.starts_with(b"data: ") {
+                data += 1;
+            } else {
+                assert!(bytes.starts_with(b":"), "{bytes:?}");
+            }
         }
         assert_eq!(data, 12, "every event arrived; the stream was not cut");
         assert!(started.elapsed() >= idle * 4, "{:?}", started.elapsed());
