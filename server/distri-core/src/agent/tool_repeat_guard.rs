@@ -5,10 +5,10 @@
 //! steps. The 3rd identical call in a row is not run; its result is a plain
 //! error telling the model to use the result it already has. A 4th identical
 //! call in a row ends the run as failed with [`REPEATED_TOOL_CALL_REASON`].
-//! Tools that wait on a person (approval and question tools, and any tool
-//! whose `waits_on_person` is true) are exempt: asking again is their job.
+//! Server tools that wait on a person (`waits_on_person` is set, as for
+//! `ask_user` and `approval`) are exempt: asking again is their job.
 
-use crate::agent::context_size_manager::PRESERVED_TOOL_NAMES;
+use crate::agent::context_size_manager::is_person_tool;
 use crate::tools::Tool;
 use serde_json::Value;
 use std::sync::Arc;
@@ -27,9 +27,11 @@ pub fn repeated_call_error(tool_name: &str) -> String {
     format!("You already called {tool_name} with these arguments; use the result above")
 }
 
-/// Whether a tool is exempt from the guard: it waits on a person.
-pub fn is_exempt(tool_name: &str, tool: Option<&Arc<dyn Tool>>) -> bool {
-    PRESERVED_TOOL_NAMES.contains(&tool_name) || tool.is_some_and(|t| t.waits_on_person().is_some())
+/// Whether a call is exempt from the guard: its resolved tool is a server
+/// tool that waits on a person ([`is_person_tool`]). Never by name: a client
+/// or MCP tool called `approval` is guarded like any other.
+pub fn is_exempt(tool: Option<&Arc<dyn Tool>>) -> bool {
+    tool.is_some_and(|t| is_person_tool(t.as_ref()))
 }
 
 /// What to do with one tool call.
@@ -82,7 +84,8 @@ mod tests {
     use serde_json::json;
 
     fn run(guard: &mut ToolRepeatGuard, name: &str, args: Value) -> RepeatVerdict {
-        guard.observe(name, &args, is_exempt(name, None))
+        // An unresolved name is never exempt, whatever it is.
+        guard.observe(name, &args, is_exempt(None))
     }
 
     #[test]
@@ -144,17 +147,20 @@ mod tests {
     }
 
     #[test]
-    fn approval_and_question_tools_are_exempt() {
-        for name in PRESERVED_TOOL_NAMES {
-            let mut g = ToolRepeatGuard::default();
-            let args = json!({"question": "send it?"});
-            for i in 0..6 {
-                assert_eq!(
-                    run(&mut g, name, args.clone()),
-                    RepeatVerdict::Run,
-                    "{name} call {i}"
-                );
-            }
+    fn an_exempt_call_is_never_refused_and_a_name_alone_is_not_exempt() {
+        let args = json!({"question": "send it?"});
+        let mut g = ToolRepeatGuard::default();
+        for i in 0..6 {
+            assert_eq!(
+                g.observe("approval", &args, true),
+                RepeatVerdict::Run,
+                "exempt call {i}"
+            );
         }
+        // `approval` with no resolved person tool behind it is guarded.
+        let mut g = ToolRepeatGuard::default();
+        run(&mut g, "approval", args.clone());
+        run(&mut g, "approval", args.clone());
+        assert_eq!(run(&mut g, "approval", args), RepeatVerdict::Refuse);
     }
 }

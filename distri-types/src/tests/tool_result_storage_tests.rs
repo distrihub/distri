@@ -355,7 +355,8 @@ fn a_result_over_the_budget_keeps_a_budget_sized_preview() {
 }
 
 #[test]
-fn approval_and_question_results_are_never_cut() {
+fn person_tool_results_are_kept_past_the_budget_but_capped() {
+    use crate::execution::CompactLimits;
     let answer = json!({"approved": true, "note": "y".repeat(10_000)});
     let result = make_result(vec![
         Part::ToolCall(crate::core::ToolCall {
@@ -364,19 +365,41 @@ fn approval_and_question_results_are_never_cut() {
             input: json!({"question": "q".repeat(10_000)}),
         }),
         tool_result("ask_user", answer.clone()),
+        tool_result("ask_user", json!({"note": "z".repeat(40_000)})),
     ]);
     let keep = |name: &str| name == "ask_user";
-    let stored =
-        result.compact_for_storage_within(crate::execution::CompactLimits::from_tokens(100), &keep);
+    // A 100-token budget (400 chars) would cut them; a person tool keeps
+    // up to PRESERVED_MIN_CHARS.
+    let stored = result.compact_for_storage_within(CompactLimits::from_tokens(100), &keep);
     match &stored.parts[0] {
         Part::ToolCall(c) => assert_eq!(c.input["question"].as_str().unwrap().len(), 10_000),
         other => panic!("{other:?}"),
     }
-    match &stored.parts[1] {
+    assert_eq!(stored_part_data(&stored, 1), &answer, "kept whole");
+    // Never uncapped: 40k chars is cut to a 16k preview.
+    let capped = stored_part_data(&stored, 2);
+    assert_eq!(capped["truncated"], json!(true));
+    let preview = capped["preview"].as_str().unwrap();
+    assert!(
+        preview.len() <= CompactLimits::PRESERVED_MIN_CHARS + 100,
+        "{}",
+        preview.len()
+    );
+
+    // A larger budget raises the cap with it.
+    let roomy = result.compact_for_storage_within(CompactLimits::from_tokens(20_000), &keep);
+    assert_eq!(
+        stored_part_data(&roomy, 2)["note"].as_str().unwrap().len(),
+        40_000
+    );
+}
+
+fn stored_part_data(result: &ExecutionResult, index: usize) -> &serde_json::Value {
+    match &result.parts[index] {
         Part::ToolResult(r) => match &r.parts[0] {
-            Part::Data(d) => assert_eq!(d, &answer),
-            other => panic!("{other:?}"),
+            Part::Data(d) => d,
+            other => panic!("expected data, got {other:?}"),
         },
-        other => panic!("{other:?}"),
+        other => panic!("expected a tool result, got {other:?}"),
     }
 }

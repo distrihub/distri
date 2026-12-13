@@ -36,6 +36,19 @@ pub struct CompactLimits {
 }
 
 impl CompactLimits {
+    /// The floor of a preserved (person-tool) call's or result's limit: it is
+    /// kept up to the larger of the run's budget and this, never uncapped.
+    pub const PRESERVED_MIN_CHARS: usize = 16_000;
+
+    /// These limits, raised to at least `chars` each.
+    pub fn at_least(self, chars: usize) -> Self {
+        Self {
+            max_text_chars: self.max_text_chars.max(chars),
+            max_json_chars: self.max_json_chars.max(chars),
+            json_preview_chars: self.json_preview_chars.max(chars),
+        }
+    }
+
     /// The fixed limits of the prompt-history slice: 2,000-char text, JSON
     /// over 4,000 chars replaced by a 500-char preview.
     pub const HISTORY: Self = Self {
@@ -177,8 +190,9 @@ impl ExecutionResult {
     }
 
     /// Compact with explicit size `limits`. A tool call or result whose tool
-    /// name `keep_whole` accepts is never truncated (an approval, a
-    /// question's answer); inline files follow `strip_inline_files` as usual.
+    /// name `keep_whole` accepts (a person tool: an approval, an answer) gets
+    /// the larger limits of `limits.at_least(CompactLimits::PRESERVED_MIN_CHARS)`;
+    /// inline files follow `strip_inline_files` as usual.
     pub fn compact_with(
         &self,
         strip_inline_files: bool,
@@ -188,6 +202,7 @@ impl ExecutionResult {
         let max_text_chars = limits.max_text_chars;
         let max_json_chars = limits.max_json_chars;
         let preview_chars = limits.json_preview_chars;
+        let kept = limits.at_least(CompactLimits::PRESERVED_MIN_CHARS);
 
         fn truncate(value: &str, max: usize) -> String {
             if value.chars().count() <= max {
@@ -202,7 +217,10 @@ impl ExecutionResult {
             )
         }
 
-        let compact_json = |value: &serde_json::Value, max: usize| -> serde_json::Value {
+        let compact_json_with = |value: &serde_json::Value,
+                                 max: usize,
+                                 preview_chars: usize|
+         -> serde_json::Value {
             match serde_json::to_string(value) {
                 Ok(serialized) if serialized.chars().count() > max => json!({
                     "summary": "JSON payload omitted from history due to size",
@@ -216,6 +234,8 @@ impl ExecutionResult {
                 }
             }
         };
+        let compact_json =
+            |value: &serde_json::Value, max: usize| compact_json_with(value, max, preview_chars);
 
         let compacted_parts = self
             .parts
@@ -224,7 +244,13 @@ impl ExecutionResult {
                 Part::Text(text) => Part::Text(truncate(text, max_text_chars)),
                 Part::Data(data) => Part::Data(compact_json(data, max_json_chars)),
                 Part::ToolCall(tool_call) if keep_whole(&tool_call.tool_name) => {
-                    Part::ToolCall(tool_call.clone())
+                    let mut kept_call = tool_call.clone();
+                    kept_call.input = compact_json_with(
+                        &tool_call.input,
+                        kept.max_json_chars,
+                        kept.json_preview_chars,
+                    );
+                    Part::ToolCall(kept_call)
                 }
                 Part::ToolCall(tool_call) => {
                     let mut compacted_call = tool_call.clone();
@@ -254,8 +280,14 @@ impl ExecutionResult {
                         .parts
                         .iter()
                         .map(|tool_part| match tool_part {
-                            Part::Text(text) if whole => Part::Text(text.clone()),
-                            Part::Data(data) if whole => Part::Data(data.clone()),
+                            Part::Text(text) if whole => {
+                                Part::Text(truncate(text, kept.max_text_chars))
+                            }
+                            Part::Data(data) if whole => Part::Data(compact_json_with(
+                                data,
+                                kept.max_json_chars,
+                                kept.json_preview_chars,
+                            )),
                             Part::Text(text) => Part::Text(truncate(text, max_text_chars)),
                             Part::Data(data) => Part::Data(compact_json(data, max_json_chars)),
                             Part::Image(image) if strip_inline_files => Part::Text(
@@ -317,8 +349,8 @@ impl ExecutionResult {
     }
 
     /// Compact for storage within a run's own `limits` (sized from its
-    /// model's window), never truncating the calls and results of the tools
-    /// `keep_whole` accepts. Keeps inline images and files, as
+    /// model's window); the calls and results of the tools `keep_whole`
+    /// accepts get at least [`CompactLimits::PRESERVED_MIN_CHARS`]. Keeps inline images and files, as
     /// [`Self::compact_for_storage`] does.
     pub fn compact_for_storage_within(
         &self,

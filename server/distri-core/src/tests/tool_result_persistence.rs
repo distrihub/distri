@@ -144,7 +144,8 @@ fn persist_threshold_is_at_least_50k() {
 
 /// A 4.3k-char course plan is stored whole: the budget is a quarter of the
 /// window (5,000 tokens on the 20k fallback), not 4,000 chars. An
-/// `ask_user` answer is never cut, even past a tiny budget.
+/// answer of `ask_user` (a server person tool) is kept past a tiny budget;
+/// a result of `approval`, a name with no person tool behind it, is cut.
 #[tokio::test]
 async fn stored_tool_results_follow_the_window_budget() {
     use crate::agent::context_size_manager::{
@@ -162,6 +163,7 @@ async fn stored_tool_results_follow_the_window_budget() {
     assert_eq!(tool_result_token_budget(200_000), 50_000);
 
     let ctx = make_test_context().await;
+    crate::tests::helpers::add_person_tools(&ctx, &["ask_user"]).await;
     assert_eq!(ctx.get_tool_result_token_budget().await, 5_000);
     let plan = serde_json::json!({
         "ok": true,
@@ -186,6 +188,9 @@ async fn stored_tool_results_follow_the_window_budget() {
     ctx.set_tool_result_token_budget(50).await;
     let answer = serde_json::json!({"answer": "a".repeat(5_000)});
     ctx.store_execution_result(&store("ask_user", answer.clone(), 2))
+        .await
+        .unwrap();
+    ctx.store_execution_result(&store("approval", answer.clone(), 3))
         .await
         .unwrap();
 
@@ -215,5 +220,9 @@ async fn stored_tool_results_follow_the_window_budget() {
     assert!(
         data("ask_user").to_string().contains(&"a".repeat(5_000)),
         "the answer is whole"
+    );
+    assert!(
+        data("approval").to_string().contains("\"truncated\":true"),
+        "a reserved name alone is not kept"
     );
 }

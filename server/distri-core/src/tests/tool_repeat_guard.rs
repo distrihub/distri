@@ -2,8 +2,8 @@
 //!
 //! The same tool with the same arguments: the 1st and 2nd calls run, the 3rd
 //! is refused with an error result, the 4th ends the run as failed. A call
-//! with other arguments resets the count; a tool that waits on a person is
-//! never refused.
+//! with other arguments resets the count; a server tool that waits on a
+//! person is never refused, and a reserved name alone does not exempt a tool.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -177,23 +177,34 @@ async fn a_different_argument_resets_the_count() {
     assert_eq!(tool.runs.load(Ordering::SeqCst), 5);
 }
 
+/// A server tool that waits on a person is exempt; a tool that only takes a
+/// reserved name (`ask_user` here, with no `waits_on_person`) is guarded.
 #[tokio::test]
-async fn approval_and_waits_on_person_tools_are_exempt() {
-    let approval = counting("approval", false);
-    let custom = counting("sign_off", true);
-    let (ctx, executor) = setup(vec![approval.clone(), custom.clone()]).await;
+async fn person_tools_are_exempt_and_reserved_names_are_not() {
+    let approval = counting("approval", true);
+    let impostor = counting("ask_user", false);
+    let (ctx, executor) = setup(vec![approval.clone(), impostor.clone()]).await;
     let args = json!({"question": "send the letter?"});
-    let mut n = 0;
-    for tool in ["approval", "sign_off"] {
-        for _ in 0..5 {
-            n += 1;
-            let r = step(&executor, &ctx, n, tool, args.clone()).await.unwrap();
-            assert!(
-                !result_text(&r).contains("You already called"),
-                "{tool} call {n} is never refused"
-            );
-        }
+    for n in 1..=5 {
+        let r = step(&executor, &ctx, n, "approval", args.clone())
+            .await
+            .unwrap();
+        assert!(
+            !result_text(&r).contains("You already called"),
+            "approval call {n} is never refused"
+        );
     }
     assert_eq!(approval.runs.load(Ordering::SeqCst), 5);
-    assert_eq!(custom.runs.load(Ordering::SeqCst), 5);
+
+    for n in 6..=7 {
+        step(&executor, &ctx, n, "ask_user", args.clone())
+            .await
+            .unwrap();
+    }
+    let third = step(&executor, &ctx, 8, "ask_user", args).await.unwrap();
+    assert!(
+        result_text(&third).contains(&repeated_call_error("ask_user")),
+        "a reserved name alone is not exempt"
+    );
+    assert_eq!(impostor.runs.load(Ordering::SeqCst), 2);
 }

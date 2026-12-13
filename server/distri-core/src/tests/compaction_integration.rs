@@ -651,6 +651,8 @@ async fn approval_survives_every_persisted_compaction_tier() {
     use distri_types::events::CompactionTier;
 
     let ctx = make_test_context().await;
+    // `ask_user` and `approval` are the run's server person tools.
+    crate::tests::helpers::add_person_tools(&ctx, &["ask_user", "approval"]).await;
     *ctx.summary_executor.write().await = Some(Arc::new(AlwaysSummary));
     let limit = 4000usize;
     ctx.set_scratchpad_token_limit(limit).await;

@@ -564,7 +564,7 @@ async fn guard_repeated_calls(
         .unwrap_or_else(|e| e.into_inner());
     for call in tool_calls {
         let tool = tools.iter().find(|t| t.get_name() == call.tool_name);
-        let exempt = is_exempt(&call.tool_name, tool);
+        let exempt = is_exempt(tool);
         match guard.observe(&call.tool_name, &call.input, exempt) {
             RepeatVerdict::Run => guarded.to_run.push(call.clone()),
             RepeatVerdict::Refuse => {
@@ -608,11 +608,7 @@ async fn would_fail_repeated(
     drop(guard);
     tool_calls.iter().any(|call| {
         let tool = tools.iter().find(|t| t.get_name() == call.tool_name);
-        probe.observe(
-            &call.tool_name,
-            &call.input,
-            is_exempt(&call.tool_name, tool),
-        ) == RepeatVerdict::Fail
+        probe.observe(&call.tool_name, &call.input, is_exempt(tool)) == RepeatVerdict::Fail
     })
 }
 

@@ -5,11 +5,31 @@ use distri_types::{
     DEFAULT_CONTEXT_SIZE,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 
-/// Tools whose call and result carry the user's own word (an approval, an
-/// answer, a confirmed plan). Compaction keeps them like the task entry, so a
-/// run that compacts never forgets what the user said and asks again.
-pub const PRESERVED_TOOL_NAMES: &[&str] = &["confirm_plan", "ask_user", "approval"];
+/// Whether `tool` is a server tool that waits on a person
+/// ([`distri_types::Tool::waits_on_person`]): its call and result carry the
+/// user's own word (an approval, an answer). Decided from the resolved tool,
+/// never from its name: a client, external or MCP tool that takes the name
+/// `approval` or `ask_user` is not one.
+pub fn is_person_tool(tool: &dyn distri_types::Tool) -> bool {
+    !tool.is_external() && !tool.is_mcp() && tool.waits_on_person().is_some()
+}
+
+/// The names of the run's person tools ([`is_person_tool`]), resolved as a
+/// call resolves them: the first tool of a name decides. Compaction keeps
+/// their calls and results like the task entry, storage keeps them whole (up
+/// to a cap), and the repeated-call guard never refuses them.
+pub fn preserved_tool_names(tools: &[Arc<dyn distri_types::Tool>]) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    tools
+        .iter()
+        .filter(|t| seen.insert(t.get_name()))
+        .filter(|t| is_person_tool(t.as_ref()))
+        .map(|t| t.get_name())
+        .collect()
+}
 
 /// Tokens of the model's window kept for the system prompt, tool schemas and
 /// skills, outside the scratchpad.
@@ -100,24 +120,51 @@ pub fn tool_result_token_budget_for_agent(agent: &StandardDefinition) -> usize {
     tool_result_token_budget(agent.get_effective_context_size())
 }
 
-/// Whether `entry` holds a call to, or the result of, one of
-/// [`PRESERVED_TOOL_NAMES`].
-pub fn is_preserved_tool_entry(entry: &ScratchpadEntry) -> bool {
-    let preserved = |name: &str| PRESERVED_TOOL_NAMES.contains(&name);
-    match &entry.entry_type {
-        ScratchpadEntryType::Execution(exec) => {
-            exec.execution_result.parts.iter().any(|part| match part {
-                Part::ToolCall(call) => preserved(&call.tool_name),
-                Part::ToolResult(result) => preserved(&result.tool_name),
-                _ => false,
-            })
-        }
-        ScratchpadEntryType::PlanStep(step) => match &step.action {
-            Action::ToolCalls { tool_calls } => tool_calls.iter().any(|c| preserved(&c.tool_name)),
-            Action::Code { .. } => false,
-        },
-        _ => false,
+/// The part of `entry` that compaction must keep: its calls to and results
+/// of the `preserved` tools, and nothing else from the entry (an approval in
+/// the same step as a large fetch must not pin the fetch). `None` when the
+/// entry has none; the entry itself when everything in it is preserved.
+pub fn preserved_part(
+    entry: &ScratchpadEntry,
+    preserved: &HashSet<String>,
+) -> Option<ScratchpadEntry> {
+    if preserved.is_empty() {
+        return None;
     }
+    let keep = |name: &str| preserved.contains(name);
+    let mut reduced = entry.clone();
+    match &mut reduced.entry_type {
+        ScratchpadEntryType::Execution(exec) => {
+            let parts = &mut exec.execution_result.parts;
+            let before = parts.len();
+            parts.retain(|part| match part {
+                Part::ToolCall(call) => keep(&call.tool_name),
+                Part::ToolResult(result) => keep(&result.tool_name),
+                _ => false,
+            });
+            if parts.is_empty() {
+                return None;
+            }
+            if parts.len() < before {
+                exec.execution_result.reason = None;
+            }
+        }
+        ScratchpadEntryType::PlanStep(step) => match &mut step.action {
+            Action::ToolCalls { tool_calls } => {
+                let before = tool_calls.len();
+                tool_calls.retain(|c| keep(&c.tool_name));
+                if tool_calls.is_empty() {
+                    return None;
+                }
+                if tool_calls.len() < before {
+                    step.thought = None;
+                }
+            }
+            Action::Code { .. } => return None,
+        },
+        _ => return None,
+    }
+    Some(reduced)
 }
 
 /// Configuration for context size management
@@ -188,6 +235,9 @@ pub struct CompactionResult {
 #[derive(Debug)]
 pub struct ContextSizeManager {
     config: ContextSizeConfig,
+    /// The run's person tools ([`preserved_tool_names`]); their calls and
+    /// results survive every tier.
+    preserved_tools: HashSet<String>,
 }
 impl Default for ContextSizeManager {
     fn default() -> Self {
@@ -197,21 +247,29 @@ impl Default for ContextSizeManager {
 
 impl ContextSizeManager {
     pub fn new(config: ContextSizeConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            preserved_tools: HashSet::new(),
+        }
     }
 
     pub fn with_max_tokens(max_tokens: usize) -> Self {
-        Self {
-            config: ContextSizeConfig {
-                max_tokens,
-                ..Default::default()
-            },
-        }
+        Self::new(ContextSizeConfig {
+            max_tokens,
+            ..Default::default()
+        })
+    }
+
+    /// Keep the calls and results of these tools (the run's
+    /// [`preserved_tool_names`]) through every tier.
+    pub fn with_preserved_tools(mut self, preserved_tools: HashSet<String>) -> Self {
+        self.preserved_tools = preserved_tools;
+        self
     }
 
     /// Trim scratchpad entries to fit within token limits.
     /// Always keeps the user task at the top if present, every skill context
-    /// entry, and every call and result of a [`PRESERVED_TOOL_NAMES`] tool.
+    /// entry, and the preserved part ([`preserved_part`]) of every entry.
     pub fn trim_scratchpad_entries(&self, entries: &[ScratchpadEntry]) -> Vec<ScratchpadEntry> {
         if entries.is_empty() {
             return Vec::new();
@@ -253,16 +311,21 @@ impl ContextSizeManager {
             return result;
         }
 
-        // Approval and question tools are always kept, like the task.
-        let (mut kept, droppable): (Vec<_>, Vec<_>) = other_entries
-            .into_iter()
-            .partition(|(_, e)| is_preserved_tool_entry(e));
+        // The preserved part of every entry (a person tool's call or result)
+        // is always kept, like the task; the rest of the entry only as room
+        // allows.
+        let mut kept: BTreeMap<usize, ScratchpadEntry> = other_entries
+            .iter()
+            .filter_map(|(index, e)| {
+                preserved_part(e, &self.preserved_tools).map(|part| (*index, part))
+            })
+            .collect();
 
         // Calculate current token count
         let mut current_tokens = self.estimate_scratchpad_tokens(&result)
             + kept
-                .iter()
-                .map(|(_, e)| self.estimate_entry_tokens(e))
+                .values()
+                .map(|e| self.estimate_entry_tokens(e))
                 .sum::<usize>();
 
         // Always include at least min_entries (minus user task if present)
@@ -272,12 +335,17 @@ impl ContextSizeManager {
             self.config.min_entries
         };
 
-        // Add entries from most recent backwards until we hit the token limit
+        // Add whole entries from most recent backwards until we hit the token limit
         let mut included = 0;
-        for (index, entry) in droppable.into_iter().rev() {
-            let entry_tokens = self.estimate_entry_tokens(entry);
+        for (index, entry) in other_entries.into_iter().rev() {
+            let whole = self.estimate_entry_tokens(entry);
+            let already = kept
+                .get(&index)
+                .map(|part| self.estimate_entry_tokens(part))
+                .unwrap_or(0);
+            let entry_tokens = whole.saturating_sub(already);
             if current_tokens + entry_tokens <= self.config.max_tokens || included < min_threshold {
-                kept.push((index, entry));
+                kept.insert(index, entry.clone());
                 current_tokens += entry_tokens;
                 included += 1;
             } else {
@@ -287,8 +355,7 @@ impl ContextSizeManager {
         }
 
         // Back to chronological order
-        kept.sort_by_key(|(index, _)| *index);
-        result.extend(kept.into_iter().map(|(_, e)| e.clone()));
+        result.extend(kept.into_values());
 
         result
     }
@@ -535,8 +602,8 @@ impl ContextSizeManager {
         }
     }
 
-    /// Emergency reset: keep only user task + skill context + the calls and
-    /// results of [`PRESERVED_TOOL_NAMES`] tools + the last 2 other entries
+    /// Emergency reset: keep only user task + skill context + the last 2
+    /// other entries + the preserved part ([`preserved_part`]) of the rest
     fn emergency_reset(&self, entries: &[ScratchpadEntry]) -> Vec<ScratchpadEntry> {
         let mut result = Vec::new();
 
@@ -553,7 +620,7 @@ impl ContextSizeManager {
         // Preserve skill context entries, one per skill
         result.extend(latest_skill_contexts(entries));
 
-        // Of the rest, keep approval/question tool entries and the last 2
+        // Of the rest, keep the last 2 whole and the preserved part of the
         // others, in their original order.
         let rest: Vec<(usize, &ScratchpadEntry)> = entries
             .iter()
@@ -565,16 +632,12 @@ impl ContextSizeManager {
                 )
             })
             .collect();
-        let last_two: Vec<usize> = rest
-            .iter()
-            .filter(|(_, e)| !is_preserved_tool_entry(e))
-            .rev()
-            .take(2)
-            .map(|(i, _)| *i)
-            .collect();
+        let last_two: Vec<usize> = rest.iter().rev().take(2).map(|(i, _)| *i).collect();
         for (index, entry) in rest {
-            if is_preserved_tool_entry(entry) || last_two.contains(&index) {
+            if last_two.contains(&index) {
                 result.push(entry.clone());
+            } else if let Some(part) = preserved_part(entry, &self.preserved_tools) {
+                result.push(part);
             }
         }
 
@@ -1069,25 +1132,165 @@ mod tests {
         assert_eq!(order, PRESERVED_TIMESTAMPS.to_vec(), "{label}: order");
     }
 
+    /// The run's resolved person tools, as `preserved_tool_names` gives them.
+    fn preserved() -> HashSet<String> {
+        ["confirm_plan", "ask_user", "approval"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    }
+
     fn manager_at_ratio(entries: &[ScratchpadEntry], ratio: f64) -> ContextSizeManager {
         let total =
             ContextSizeManager::with_max_tokens(usize::MAX / 2).estimate_scratchpad_tokens(entries);
         ContextSizeManager::with_max_tokens((total as f64 / ratio) as usize)
+            .with_preserved_tools(preserved())
     }
 
+    /// A tool for resolving the preserved set.
+    #[derive(Debug)]
+    struct FakeTool {
+        name: &'static str,
+        external: bool,
+        mcp: bool,
+        waits: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl distri_types::Tool for FakeTool {
+        fn get_name(&self) -> String {
+            self.name.to_string()
+        }
+        fn get_parameters(&self) -> serde_json::Value {
+            serde_json::json!({})
+        }
+        fn get_description(&self) -> String {
+            String::new()
+        }
+        fn is_external(&self) -> bool {
+            self.external
+        }
+        fn is_mcp(&self) -> bool {
+            self.mcp
+        }
+        fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
+            self.waits
+                .then_some(distri_types::PendingCallKind::Approval)
+        }
+        async fn execute(
+            &self,
+            _call: distri_types::ToolCall,
+            _ctx: Arc<distri_types::ToolContext>,
+        ) -> Result<Vec<Part>, anyhow::Error> {
+            Ok(vec![])
+        }
+    }
+
+    fn fake(
+        name: &'static str,
+        external: bool,
+        mcp: bool,
+        waits: bool,
+    ) -> Arc<dyn distri_types::Tool> {
+        Arc::new(FakeTool {
+            name,
+            external,
+            mcp,
+            waits,
+        })
+    }
+
+    /// Review (security): preservation goes by the resolved server tool,
+    /// never by name. A client, external or MCP tool, or a plain server tool,
+    /// that takes a reserved name is not preserved.
     #[test]
-    fn preserved_tool_names_are_one_list() {
-        assert_eq!(
-            PRESERVED_TOOL_NAMES,
-            &["confirm_plan", "ask_user", "approval"]
-        );
+    fn preserved_tools_are_resolved_server_person_tools() {
+        let tools = vec![
+            fake("approval", false, false, true),
+            fake("ask_user", true, false, true),
+            fake("confirm_plan", false, false, false),
+            fake("mcp_question", false, true, true),
+            fake("sign_off", false, false, true),
+            // A later tool of a taken name does not decide.
+            fake("approval", true, false, false),
+            fake("read_course_plan", false, false, true),
+            fake("read_course_plan", false, false, false),
+        ];
+        let set = preserved_tool_names(&tools);
+        let mut names: Vec<_> = set.into_iter().collect();
+        names.sort();
+        assert_eq!(names, vec!["approval", "read_course_plan", "sign_off"]);
+
+        // Names alone pin nothing: with no resolved set, the reset keeps only
+        // the task and the last two entries.
         let entries = scratchpad_with_approvals();
-        for e in &entries {
+        let total = ContextSizeManager::with_max_tokens(usize::MAX / 2)
+            .estimate_scratchpad_tokens(&entries);
+        let by_name_only =
+            ContextSizeManager::with_max_tokens(total / 2).evaluate_and_compact(&entries);
+        let stamps: Vec<i64> = by_name_only.entries.iter().map(|e| e.timestamp).collect();
+        assert_eq!(stamps, vec![1, 48, 49]);
+    }
+
+    /// Review (security): only the preserved parts of an entry are pinned;
+    /// an approval in the same step as a large fetch does not pin the fetch.
+    #[test]
+    fn an_approval_does_not_pin_a_fetch_in_the_same_step() {
+        let fetch = Part::ToolResult(distri_types::ToolResponse::direct(
+            "c-fetch".into(),
+            "fetch".into(),
+            serde_json::json!({"page": "p".repeat(20_000)}),
+        ));
+        let mut entries = vec![
+            create_test_task_entry(),
+            tool_entry(
+                2,
+                vec![
+                    call("c-approval", "approval"),
+                    call("c-fetch", "fetch"),
+                    answer("c-approval", "approval"),
+                    fetch,
+                ],
+            ),
+        ];
+        entries.extend((10..30).map(|i| create_large_execution_entry(i, "task_1")));
+        let total = ContextSizeManager::with_max_tokens(usize::MAX / 2)
+            .estimate_scratchpad_tokens(&entries);
+        for (label, kept) in [
+            (
+                "reset",
+                manager_at_ratio(&entries, 2.0)
+                    .evaluate_and_compact(&entries)
+                    .entries,
+            ),
+            (
+                "trim",
+                ContextSizeManager::with_max_tokens(total / 4)
+                    .with_preserved_tools(preserved())
+                    .trim_scratchpad_entries(&entries),
+            ),
+        ] {
+            let step = kept
+                .iter()
+                .find(|e| e.timestamp == 2)
+                .unwrap_or_else(|| panic!("{label}: the approval's step is kept"));
+            let ScratchpadEntryType::Execution(exec) = &step.entry_type else {
+                panic!("{label}: an execution entry");
+            };
+            let names: Vec<&str> = exec
+                .execution_result
+                .parts
+                .iter()
+                .map(|p| match p {
+                    Part::ToolCall(c) => c.tool_name.as_str(),
+                    Part::ToolResult(r) => r.tool_name.as_str(),
+                    _ => "other",
+                })
+                .collect();
             assert_eq!(
-                is_preserved_tool_entry(e),
-                PRESERVED_TIMESTAMPS.contains(&e.timestamp),
-                "entry {}",
-                e.timestamp
+                names,
+                vec!["approval", "approval"],
+                "{label}: only the approval"
             );
         }
     }

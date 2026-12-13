@@ -1458,20 +1458,12 @@ impl ExecutorContext {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
         // A tool result is kept whole up to the run's budget (a share of
-        // the model's window); an approval's or a question's never is cut.
+        // the model's window); a person tool's call and result up to the
+        // larger of that budget and `CompactLimits::PRESERVED_MIN_CHARS`.
         let limits =
             distri_types::CompactLimits::from_tokens(self.get_tool_result_token_budget().await);
-        let waits_on_person: HashSet<String> = self
-            .get_tools()
-            .await
-            .iter()
-            .filter(|t| t.waits_on_person().is_some())
-            .map(|t| t.get_name())
-            .collect();
-        let keep_whole = |name: &str| {
-            crate::agent::context_size_manager::PRESERVED_TOOL_NAMES.contains(&name)
-                || waits_on_person.contains(name)
-        };
+        let preserved = self.preserved_tool_names().await;
+        let keep_whole = |name: &str| preserved.contains(name);
         let compacted = result.compact_for_storage_within(limits, &keep_whole);
         let exec_entry = ExecutionHistoryEntry {
             thread_id: self.thread_id.clone(),
@@ -1556,7 +1548,8 @@ impl ExecutorContext {
         // Use ContextSizeManager to trim entries based on token count
         let max_tokens = self.get_scratchpad_token_limit().await;
         let context_manager =
-            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens);
+            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
+                .with_preserved_tools(self.preserved_tool_names().await);
         let trimmed_entries = context_manager.trim_scratchpad_entries(&entries);
 
         return Ok(
@@ -1589,6 +1582,14 @@ impl ExecutorContext {
         crate::agent::context_size_manager::tool_result_token_budget_for_model(
             self.default_model_settings.as_ref(),
         )
+    }
+
+    /// The run's person tools
+    /// ([`crate::agent::context_size_manager::preserved_tool_names`]),
+    /// resolved from its tool list: storage, every compaction tier and the
+    /// repeated-call guard go by this one set.
+    pub async fn preserved_tool_names(&self) -> HashSet<String> {
+        crate::agent::context_size_manager::preserved_tool_names(&self.get_tools().await)
     }
 
     /// Record the token budget of one stored tool result for this run's model.
@@ -1665,7 +1666,8 @@ impl ExecutorContext {
 
         let max_tokens = self.get_scratchpad_token_limit().await;
         let manager =
-            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens);
+            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
+                .with_preserved_tools(self.preserved_tool_names().await);
         let mut result = manager.evaluate_and_compact(&entries);
 
         // Force path: if no tier was selected, escalate to Trim so something happens.
@@ -1715,11 +1717,19 @@ impl ExecutorContext {
                     // carried over to `result.entries`. We summarize those
                     // and re-prepend a `Summary` scratchpad entry to the
                     // trimmed tail.
-                    let kept_ids: std::collections::HashSet<i64> =
-                        result.entries.iter().map(|e| e.timestamp).collect();
+                    // An entry kept only in part (its person-tool calls) is
+                    // summarized too, so the rest of it is not lost.
+                    let kept: std::collections::HashMap<i64, String> = result
+                        .entries
+                        .iter()
+                        .map(|e| (e.timestamp, serde_json::to_string(e).unwrap_or_default()))
+                        .collect();
                     let dropped: Vec<distri_types::ScratchpadEntry> = entries
                         .iter()
-                        .filter(|e| !kept_ids.contains(&e.timestamp))
+                        .filter(|e| {
+                            kept.get(&e.timestamp)
+                                .is_none_or(|k| *k != serde_json::to_string(e).unwrap_or_default())
+                        })
                         .cloned()
                         .collect();
 
