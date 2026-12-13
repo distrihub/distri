@@ -942,8 +942,8 @@ async fn a2a_handler(
                 stream.map(|r| match r {
                     Ok(m) => {
                         let mut data = sse::Data::new(m.data);
-                        if m.event.is_some() {
-                            data.set_event(m.event.unwrap());
+                        if let Some(event) = m.event {
+                            data.set_event(event);
                         }
                         Ok(sse::Event::Data(data))
                     }
