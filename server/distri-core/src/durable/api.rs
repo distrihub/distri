@@ -229,12 +229,12 @@ pub fn pending_answer_of(call: &PendingCall, response: &ToolResponse) -> Pending
             }
         }
         PendingCallKind::Approval if answer.approved.is_none() => {
-            let word = text.to_ascii_lowercase();
-            let first = word
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .next()
-                .unwrap_or("");
-            match first {
+            // The whole answer must be a plain yes or no: "Yes, but not
+            // lesson 4" is not an approval.
+            let word = text
+                .trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+                .to_ascii_lowercase();
+            match word.as_str() {
                 "yes" | "y" | "approve" | "approved" | "ok" | "okay" | "true" => {
                     answer.approved = Some(true)
                 }
@@ -550,8 +550,15 @@ mod answer_tests {
         let a = pending_answer_of(&q, &resp(vec![distri_types::Part::Text("chess".into())]));
         assert_eq!(a.text.as_deref(), Some("chess"));
         let ap = call(PendingCallKind::Approval, json!({"summary": "s"}));
-        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "Yes, go"}))]));
+        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "Yes!"}))]));
         assert_eq!(a.approved, Some(true));
+        let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Text("No.".into())]));
+        assert_eq!(a.approved, Some(false));
+        let a = pending_answer_of(
+            &ap,
+            &resp(vec![distri_types::Part::Text("Yes, but not lesson 4".into())]),
+        );
+        assert!(answer_result(&ap, &a).is_err(), "a qualified yes is not an approval");
         let a = pending_answer_of(&ap, &resp(vec![distri_types::Part::Data(json!({"text": "maybe"}))]));
         assert!(answer_result(&ap, &a).is_err(), "an approval needs a yes or a no");
     }
