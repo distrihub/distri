@@ -857,12 +857,20 @@ impl StandardDefinition {
     /// Get the effective context size: agent-level override → model
     /// settings override → the model catalog's advertised window for the
     /// resolved (provider, model) → the conservative 20k fallback.
+    ///
+    /// An agent-level override is clamped like a model-level one
+    /// ([`ModelSettings::clamp_context_size`]).
     pub fn get_effective_context_size(&self) -> u32 {
-        self.context_size.filter(|&s| s > 0).unwrap_or_else(|| {
-            self.model_settings()
+        match self.context_size.filter(|&s| s > 0) {
+            Some(requested) => match self.model_settings() {
+                Some(ms) => ms.clamp_context_size(requested),
+                None => requested.min(MAX_UNKNOWN_CONTEXT_SIZE),
+            },
+            None => self
+                .model_settings()
                 .map(|ms| ms.effective_context_size())
-                .unwrap_or_else(default_context_size)
-        })
+                .unwrap_or_else(default_context_size),
+        }
     }
 
     /// Model settings to use for lightweight browser analysis helpers (e.g., observe_summary commands)
@@ -1983,14 +1991,32 @@ impl ModelSettings {
     /// fallback. LLM clients and the context budget MUST go through this
     /// (or [`StandardDefinition::get_effective_context_size`]) rather than
     /// reading `inner.context_size` directly.
+    ///
+    /// An explicit override is clamped ([`Self::clamp_context_size`]), so it
+    /// cannot make the context budget (and each tool result's share of it)
+    /// effectively unlimited.
     pub fn effective_context_size(&self) -> u32 {
         self.inner
             .context_size
             .filter(|&s| s > 0)
-            .or_else(|| {
-                crate::model_lookup().context_window(self.inner.provider.provider_id(), &self.model)
-            })
+            .map(|requested| self.clamp_context_size(requested))
+            .or_else(|| self.catalog_context_window())
             .unwrap_or_else(default_context_size)
+    }
+
+    /// The model catalog's advertised window for (provider, model), if known.
+    pub fn catalog_context_window(&self) -> Option<u32> {
+        crate::model_lookup().context_window(self.inner.provider.provider_id(), &self.model)
+    }
+
+    /// `requested` (a `context_size` override) clamped to the model's catalog
+    /// window, or to [`MAX_UNKNOWN_CONTEXT_SIZE`] for a model the catalog
+    /// does not know.
+    pub fn clamp_context_size(&self, requested: u32) -> u32 {
+        requested.min(
+            self.catalog_context_window()
+                .unwrap_or(MAX_UNKNOWN_CONTEXT_SIZE),
+        )
     }
 
     /// Fill empty `api_key` and `base_url` fields on this provider by
@@ -2258,10 +2284,16 @@ fn default_model_provider() -> ModelProvider {
     ModelProvider::OpenAI {}
 }
 
-/// Last-resort context window when neither an explicit override nor a
-/// catalog entry for the model exists.
+/// Last-resort context window (tokens) when neither an explicit override nor
+/// a catalog entry for the model exists.
+pub const DEFAULT_CONTEXT_SIZE: u32 = 20000;
+
+/// The most a `context_size` override may claim for a model the catalog does
+/// not know (a known model is clamped to its catalog window).
+pub const MAX_UNKNOWN_CONTEXT_SIZE: u32 = 200_000;
+
 fn default_context_size() -> u32 {
-    20000
+    DEFAULT_CONTEXT_SIZE
 }
 
 /// `context_size` was a plain `u32` with a serde default of 20000 for years,
@@ -3480,6 +3512,44 @@ tool_format = "json_l"
         // Unknown model → conservative fallback.
         let unknown = ModelSettings::new("model-nobody-registered");
         assert_eq!(unknown.effective_context_size(), 20000);
+    }
+
+    /// Review 5: an override cannot claim more than the model has.
+    #[test]
+    fn context_size_override_is_clamped() {
+        let catalog = ModelSettings::new("gpt-4.1")
+            .catalog_context_window()
+            .expect("gpt-4.1 in built-in catalog");
+        let mut huge = ModelSettings::new("gpt-4.1");
+        huge.inner.context_size = Some(50_000_000);
+        assert_eq!(
+            huge.effective_context_size(),
+            catalog,
+            "to the catalog window"
+        );
+
+        let mut unknown = ModelSettings::new("model-nobody-registered");
+        unknown.inner.context_size = Some(50_000_000);
+        assert_eq!(unknown.effective_context_size(), MAX_UNKNOWN_CONTEXT_SIZE);
+        unknown.inner.context_size = Some(64_000);
+        assert_eq!(
+            unknown.effective_context_size(),
+            64_000,
+            "a sane override stands"
+        );
+
+        // The agent-level override too.
+        let agent = StandardDefinition {
+            context_size: Some(50_000_000),
+            model_settings: Some(ModelSettings::new("gpt-4.1")),
+            ..Default::default()
+        };
+        assert_eq!(agent.get_effective_context_size(), catalog);
+        let bare = StandardDefinition {
+            context_size: Some(50_000_000),
+            ..Default::default()
+        };
+        assert_eq!(bare.get_effective_context_size(), MAX_UNKNOWN_CONTEXT_SIZE);
     }
 
     #[test]

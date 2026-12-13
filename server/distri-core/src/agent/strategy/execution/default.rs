@@ -45,6 +45,50 @@ impl AgentExecutor {
             return Err(AgentError::Validation("No tool calls provided".to_string()));
         }
 
+        // The repeated-call guard: a call made for the 3rd time in a row is
+        // not run, and its result says so; the 4th ends the run.
+        let guarded = guard_repeated_calls(tool_calls, &context).await?;
+        if !guarded.refused.is_empty() {
+            let refused: Vec<ToolResultWithSkip> = guarded
+                .refused
+                .iter()
+                .map(|r| ToolResultWithSkip::ToolResult(r.clone()))
+                .collect();
+            if let Some(durable) = context.durable.as_ref().filter(|_| !context.dry_run) {
+                for response in &guarded.refused {
+                    durable.record_result(response).await;
+                }
+            }
+            if guarded.to_run.is_empty() {
+                return self
+                    .handle_tool_responses(&refused, context.clone(), step_id, step)
+                    .await;
+            }
+            let ran = self
+                .run_tool_calls(&guarded.to_run, context.clone(), step_id)
+                .await?;
+            let results = in_call_order(tool_calls, ran.into_iter().chain(refused));
+            return self
+                .handle_tool_responses(&results, context.clone(), step_id, step)
+                .await;
+        }
+
+        let tool_results = self
+            .run_tool_calls(tool_calls, context.clone(), step_id)
+            .await?;
+
+        // Handle tool responses
+        self.handle_tool_responses(&tool_results, context.clone(), step_id, step)
+            .await
+    }
+
+    /// Execute tool calls with the agent's external-tool timeout.
+    async fn run_tool_calls(
+        &self,
+        tool_calls: &[crate::types::ToolCall],
+        context: Arc<ExecutorContext>,
+        step_id: &str,
+    ) -> Result<Vec<ToolResultWithSkip>, AgentError> {
         // Get all available tools from context (including MCP tools)
         let enhanced_tools = context.get_tools().await;
 
@@ -71,7 +115,7 @@ impl AgentExecutor {
         // after retries — server never registered the pending call".
 
         // Execute tool calls with configurable timeout
-        let tool_results = execute_tool_calls_with_timeout(
+        execute_tool_calls_with_timeout(
             self.external_tool_calls_store.clone(),
             tool_calls,
             context.clone(),
@@ -79,11 +123,7 @@ impl AgentExecutor {
             step_id,
             external_tool_timeout_secs,
         )
-        .await?;
-
-        // Handle tool responses
-        self.handle_tool_responses(&tool_results, context.clone(), step_id, step)
-            .await
+        .await
     }
 
     async fn handle_tools_action(
@@ -103,6 +143,13 @@ impl AgentExecutor {
         if !response.tool_calls.is_empty() {
             for tool_call in &response.tool_calls {
                 parts.push(Part::ToolCall(tool_call.clone()));
+            }
+            // A 4th identical call in a row ends the run before anything is
+            // journaled or run (the guard itself runs in `handle_tool_calls`).
+            if would_fail_repeated(&response.tool_calls, &context).await {
+                return Err(AgentError::Execution(
+                    crate::agent::tool_repeat_guard::REPEATED_TOOL_CALL_REASON.to_string(),
+                ));
             }
             // Durable mode: journal the step's tool-call parts before
             // dispatch, so a crash or a park never loses them (S2).
@@ -485,6 +532,111 @@ mod should_continue_tests {
         let parts = vec![tool_result(json!({ "ok": true, "id": "lesson_1" }))];
         assert!(!parts_request_turn_end(&parts));
     }
+}
+
+/// `results` ordered as the `calls` they answer (a refused call's error
+/// stays where the call was); any result matching no call keeps its place
+/// at the end.
+fn in_call_order(
+    calls: &[crate::types::ToolCall],
+    results: impl IntoIterator<Item = ToolResultWithSkip>,
+) -> Vec<ToolResultWithSkip> {
+    fn call_id(r: &ToolResultWithSkip) -> &str {
+        match r {
+            ToolResultWithSkip::ToolResult(t) => &t.tool_call_id,
+            ToolResultWithSkip::Skip { tool_call_id, .. } => tool_call_id,
+        }
+    }
+    let mut pool: Vec<Option<ToolResultWithSkip>> = results.into_iter().map(Some).collect();
+    let mut ordered = Vec::with_capacity(pool.len());
+    for call in calls {
+        if let Some(slot) = pool
+            .iter_mut()
+            .find(|r| r.as_ref().is_some_and(|r| call_id(r) == call.tool_call_id))
+        {
+            ordered.extend(slot.take());
+        }
+    }
+    ordered.extend(pool.into_iter().flatten());
+    ordered
+}
+
+/// The calls of one step, split by the repeated-call guard.
+struct GuardedCalls {
+    /// Calls to run.
+    to_run: Vec<crate::types::ToolCall>,
+    /// Error results of the calls refused as repeats.
+    refused: Vec<ToolResponse>,
+}
+
+/// Record `tool_calls` (in order) with the run's repeated-call guard. A call
+/// refused as a repeat gets an error result instead of running; a call that
+/// reaches the fail count ends the run with
+/// [`crate::agent::tool_repeat_guard::REPEATED_TOOL_CALL_REASON`].
+async fn guard_repeated_calls(
+    tool_calls: &[crate::types::ToolCall],
+    context: &Arc<ExecutorContext>,
+) -> Result<GuardedCalls, AgentError> {
+    use crate::agent::tool_repeat_guard::{
+        is_exempt, repeated_call_error, RepeatVerdict, REPEATED_TOOL_CALL_REASON,
+    };
+    let tools = context.get_tools().await;
+    let mut guarded = GuardedCalls {
+        to_run: Vec::new(),
+        refused: Vec::new(),
+    };
+    let mut guard = context
+        .tool_repeat_guard
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for call in tool_calls {
+        let tool = tools.iter().find(|t| t.get_name() == call.tool_name);
+        let exempt = is_exempt(tool);
+        match guard.observe(&call.tool_name, &call.input, exempt) {
+            RepeatVerdict::Run => guarded.to_run.push(call.clone()),
+            RepeatVerdict::Refuse => {
+                tracing::warn!(
+                    tool = %call.tool_name,
+                    task_id = %context.task_id,
+                    "refused a repeated tool call"
+                );
+                guarded.refused.push(ToolResponse::from_parts(
+                    call.tool_call_id.clone(),
+                    call.tool_name.clone(),
+                    vec![Part::Text(repeated_call_error(&call.tool_name))],
+                ));
+            }
+            RepeatVerdict::Fail => {
+                tracing::warn!(
+                    tool = %call.tool_name,
+                    task_id = %context.task_id,
+                    "ending the run: repeated tool call"
+                );
+                return Err(AgentError::Execution(REPEATED_TOOL_CALL_REASON.to_string()));
+            }
+        }
+    }
+    Ok(guarded)
+}
+
+/// Whether recording `tool_calls` would reach the guard's fail count, without
+/// recording them.
+async fn would_fail_repeated(
+    tool_calls: &[crate::types::ToolCall],
+    context: &Arc<ExecutorContext>,
+) -> bool {
+    use crate::agent::tool_repeat_guard::{is_exempt, RepeatVerdict, ToolRepeatGuard};
+    let tools = context.get_tools().await;
+    let guard = context
+        .tool_repeat_guard
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut probe: ToolRepeatGuard = guard.clone();
+    drop(guard);
+    tool_calls.iter().any(|call| {
+        let tool = tools.iter().find(|t| t.get_name() == call.tool_name);
+        probe.observe(&call.tool_name, &call.input, is_exempt(tool)) == RepeatVerdict::Fail
+    })
 }
 
 pub async fn execute_tool_calls(
@@ -1042,4 +1194,43 @@ async fn execute_executor_context_tool(
 pub struct ToolResultResponse {
     pub tool_responses: Vec<ToolResponse>,
     pub input_required: bool,
+}
+
+#[cfg(test)]
+mod call_order_tests {
+    use super::*;
+
+    fn call(id: &str) -> crate::types::ToolCall {
+        crate::types::ToolCall {
+            tool_call_id: id.into(),
+            tool_name: "t".into(),
+            input: serde_json::json!({}),
+        }
+    }
+
+    fn result(id: &str) -> ToolResultWithSkip {
+        ToolResultWithSkip::ToolResult(ToolResponse::from_parts(id.into(), "t".into(), vec![]))
+    }
+
+    /// Review 6: refused results keep their call's place, not the end.
+    #[test]
+    fn refused_results_stay_in_call_order() {
+        let calls = [call("a"), call("b"), call("c"), call("d")];
+        let ran = vec![
+            result("d"),
+            ToolResultWithSkip::Skip {
+                tool_call_id: "b".into(),
+                reason: "external".into(),
+            },
+        ];
+        let refused = vec![result("a"), result("c")];
+        let ids: Vec<String> = in_call_order(&calls, ran.into_iter().chain(refused))
+            .iter()
+            .map(|r| match r {
+                ToolResultWithSkip::ToolResult(t) => t.tool_call_id.clone(),
+                ToolResultWithSkip::Skip { tool_call_id, .. } => tool_call_id.clone(),
+            })
+            .collect();
+        assert_eq!(ids, vec!["a", "b", "c", "d"]);
+    }
 }

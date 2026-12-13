@@ -221,6 +221,24 @@ pub struct ExecutorContext {
     /// back to mechanical trim for Summarize-tier hits.
     pub summary_executor: Arc<RwLock<Option<Arc<dyn crate::llm::LLMExecutorTrait>>>>,
 
+    /// The scratchpad's token limit for this run's model, set by the agent
+    /// loop from the agent's effective context window
+    /// ([`crate::agent::context_size_manager::scratchpad_token_limit_for_agent`]).
+    /// `None` on contexts built outside the loop; they size it from
+    /// `default_model_settings` instead.
+    pub scratchpad_token_limit: Arc<RwLock<Option<usize>>>,
+
+    /// The token budget of one stored tool result for this run's model, set
+    /// by the agent loop
+    /// ([`crate::agent::context_size_manager::tool_result_token_budget_for_agent`]).
+    /// `None` outside the loop; sized from `default_model_settings` instead.
+    pub tool_result_token_budget: Arc<RwLock<Option<usize>>>,
+
+    /// The run's last tool call and how many times in a row it was made
+    /// (across steps), for the repeated-call guard
+    /// ([`crate::agent::tool_repeat_guard`]). A new task starts its own.
+    pub tool_repeat_guard: Arc<StdMutex<crate::agent::tool_repeat_guard::ToolRepeatGuard>>,
+
     /// Skill ids to eagerly load at task start (from
     /// `ExecutorContextMetadata.load_skills`). Inline skills are injected
     /// up-front by `preload_skills` so the run skips the `load_skill`
@@ -313,6 +331,9 @@ impl Default for ExecutorContext {
             trace_context: None,
             span_name: None,
             summary_executor: Arc::new(RwLock::new(None)),
+            scratchpad_token_limit: Arc::new(RwLock::new(None)),
+            tool_result_token_budget: Arc::new(RwLock::new(None)),
+            tool_repeat_guard: Default::default(),
             load_skills: Vec::new(),
             durable: None,
         }
@@ -1376,6 +1397,9 @@ impl ExecutorContext {
             trace_context: self.trace_context.clone(),
             span_name: self.span_name.clone(),
             summary_executor: self.summary_executor.clone(),
+            scratchpad_token_limit: self.scratchpad_token_limit.clone(),
+            tool_result_token_budget: self.tool_result_token_budget.clone(),
+            tool_repeat_guard: self.tool_repeat_guard.clone(),
             // A forked child already had its skills handled at dispatch time;
             // don't re-trigger metadata preload in the inner context.
             load_skills: Vec::new(),
@@ -1441,7 +1465,14 @@ impl ExecutorContext {
     pub async fn store_execution_result(&self, result: &ExecutionResult) -> Result<(), AgentError> {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
-        let compacted = result.compact_for_storage();
+        // A tool result is kept whole up to the run's budget (a share of
+        // the model's window); a person tool's call and result up to the
+        // larger of that budget and `CompactLimits::PRESERVED_MIN_CHARS`.
+        let limits =
+            distri_types::CompactLimits::from_tokens(self.get_tool_result_token_budget().await);
+        let preserved = self.preserved_tool_names().await;
+        let keep_whole = |name: &str| preserved.contains(name);
+        let compacted = result.compact_for_storage_within(limits, &keep_whole);
         let exec_entry = ExecutionHistoryEntry {
             thread_id: self.thread_id.clone(),
             task_id: self.task_id.clone(),
@@ -1523,9 +1554,10 @@ impl ExecutorContext {
             .unwrap_or_default();
 
         // Use ContextSizeManager to trim entries based on token count
-        let max_tokens = self.get_scratchpad_token_limit();
+        let max_tokens = self.get_scratchpad_token_limit().await;
         let context_manager =
-            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens);
+            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
+                .with_preserved_tools(self.preserved_tool_names().await);
         let trimmed_entries = context_manager.trim_scratchpad_entries(&entries);
 
         return Ok(
@@ -1537,11 +1569,45 @@ impl ExecutorContext {
         );
     }
 
-    /// Get appropriate token limit for scratchpad based on model capabilities
-    fn get_scratchpad_token_limit(&self) -> usize {
-        // TODO Make this configurable based on model type
-        // For now, use conservative defaults that work for most models
-        8000
+    /// The scratchpad's token limit, from this run's model window: the one the
+    /// agent loop recorded, else the default model's, else the fallback for an
+    /// unknown window. Trimming and compaction both measure against it.
+    pub async fn get_scratchpad_token_limit(&self) -> usize {
+        if let Some(limit) = *self.scratchpad_token_limit.read().await {
+            return limit;
+        }
+        crate::agent::context_size_manager::scratchpad_token_limit_for_model(
+            self.default_model_settings.as_ref(),
+        )
+    }
+
+    /// The token budget of one stored tool result: the one the agent loop
+    /// recorded, else the default model's, else the fallback window's.
+    pub async fn get_tool_result_token_budget(&self) -> usize {
+        if let Some(budget) = *self.tool_result_token_budget.read().await {
+            return budget;
+        }
+        crate::agent::context_size_manager::tool_result_token_budget_for_model(
+            self.default_model_settings.as_ref(),
+        )
+    }
+
+    /// The run's person tools
+    /// ([`crate::agent::context_size_manager::preserved_tool_names`]),
+    /// resolved from its tool list: storage, every compaction tier and the
+    /// repeated-call guard go by this one set.
+    pub async fn preserved_tool_names(&self) -> HashSet<String> {
+        crate::agent::context_size_manager::preserved_tool_names(&self.get_tools().await)
+    }
+
+    /// Record the token budget of one stored tool result for this run's model.
+    pub async fn set_tool_result_token_budget(&self, budget: usize) {
+        *self.tool_result_token_budget.write().await = Some(budget);
+    }
+
+    /// Record the scratchpad's token limit for this run's model.
+    pub async fn set_scratchpad_token_limit(&self, limit: usize) {
+        *self.scratchpad_token_limit.write().await = Some(limit);
     }
 
     /// Get/set current message/step ID - temporary no-ops for compatibility
@@ -1606,9 +1672,10 @@ impl ExecutorContext {
             return Ok(None);
         }
 
-        let max_tokens = self.get_scratchpad_token_limit();
+        let max_tokens = self.get_scratchpad_token_limit().await;
         let manager =
-            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens);
+            crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
+                .with_preserved_tools(self.preserved_tool_names().await);
         let mut result = manager.evaluate_and_compact(&entries);
 
         // Force path: if no tier was selected, escalate to Trim so something happens.
@@ -1658,19 +1725,17 @@ impl ExecutorContext {
                     // carried over to `result.entries`. We summarize those
                     // and re-prepend a `Summary` scratchpad entry to the
                     // trimmed tail.
-                    let kept_ids: std::collections::HashSet<i64> =
-                        result.entries.iter().map(|e| e.timestamp).collect();
-                    let dropped: Vec<distri_types::ScratchpadEntry> = entries
-                        .iter()
-                        .filter(|e| !kept_ids.contains(&e.timestamp))
-                        .cloned()
-                        .collect();
+                    // An entry kept only in part (its person-tool calls) is
+                    // summarized too, so the rest of it is not lost.
+                    let dropped = crate::agent::context_size_manager::dropped_entries(
+                        &entries,
+                        &result.entries,
+                    );
 
-                    let cfg = crate::agent::context_size_manager::ContextSizeConfig::default();
                     match crate::agent::compaction::perform_tier2_summarization(
                         &dropped,
                         executor.as_ref(),
-                        &cfg,
+                        manager.config(),
                     )
                     .await
                     {
@@ -1679,10 +1744,15 @@ impl ExecutorContext {
                             // so build_native_history_messages renders the
                             // `[Context summary — N earlier entries compacted]` line.
                             let summary_entry = distri_types::ScratchpadEntry {
-                                timestamp: dropped
-                                    .first()
-                                    .map(|e| e.timestamp)
-                                    .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                                // Where the dropped entries were, on a
+                                // timestamp no other entry has.
+                                timestamp: crate::agent::context_size_manager::unique_timestamp(
+                                    dropped
+                                        .first()
+                                        .map(|e| e.timestamp)
+                                        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
+                                    entries.iter().chain(final_entries.iter()),
+                                ),
                                 entry_type: distri_types::ScratchpadEntryType::Summary(
                                     summary.clone(),
                                 ),
@@ -1843,9 +1913,6 @@ impl ExecutorContext {
         Ok(())
     }
 
-    /// Re-inject tracked skill content as SkillContext scratchpad entries.
-    /// Called after compaction to ensure skill content survives.
-    /// Returns the list of skill IDs that were re-injected.
     /// Inject a skill body (an `Inline` skill's rendered body, a reinjection
     /// candidate, or a forked skill's gist) into THIS task's scratchpad as a
     /// `SkillContext` entry. The single place that entry shape is built — keeps
@@ -1880,6 +1947,11 @@ impl ExecutorContext {
         Ok(())
     }
 
+    /// Re-inject tracked skill content as SkillContext scratchpad entries.
+    /// Called after compaction to ensure skill content survives. A skill that
+    /// already has a SkillContext entry in the scratchpad (compaction keeps
+    /// them) is not injected again: each skill is in the scratchpad once.
+    /// Returns the list of skill IDs that were re-injected.
     pub async fn reinject_skills(&self) -> Result<Vec<String>, AgentError> {
         let tracker = self.skill_tracker.read().await;
         let candidates = tracker.get_reinjection_candidates();
@@ -1888,10 +1960,20 @@ impl ExecutorContext {
             return Ok(vec![]);
         }
 
+        let present: HashSet<String> = self
+            .get_scratchpad_entries()
+            .await?
+            .into_iter()
+            .filter_map(|e| match e.entry_type {
+                ScratchpadEntryType::SkillContext(skill) => Some(skill.skill_id),
+                _ => None,
+            })
+            .collect();
+
         let mut reinjected_ids = vec![];
         let now = chrono::Utc::now().timestamp_millis();
 
-        for candidate in &candidates {
+        for candidate in candidates.iter().filter(|c| !present.contains(&c.skill_id)) {
             self.inject_skill_context(&candidate.skill_id, &candidate.content, now)
                 .await?;
             reinjected_ids.push(candidate.skill_id.clone());

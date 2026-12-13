@@ -212,6 +212,10 @@ impl Tool for DynExecutorTool {
         self.inner.is_external()
     }
 
+    fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
+        self.inner.waits_on_person()
+    }
+
     fn get_auth_metadata(&self) -> Option<Box<dyn distri_types::auth::AuthMetadata>> {
         self.inner.get_auth_metadata()
     }

@@ -95,3 +95,73 @@ pub fn make_mock_llm_and_executor(scenario: MockLLMScenario) -> (Arc<MockLLM>, M
     let executor = MockLLMExecutor::new(mock_llm.clone());
     (mock_llm, executor)
 }
+
+// ── Person tools (T5638) ─────────────────────────────────────────────────────
+
+/// A server tool that waits on a person (`waits_on_person` is set), as
+/// `ask_user` and `approval` are: compaction, storage and the repeated-call
+/// guard treat its calls and results as the user's own word.
+#[derive(Debug)]
+pub struct PersonTool(pub &'static str);
+
+#[async_trait::async_trait]
+impl distri_types::Tool for PersonTool {
+    fn get_name(&self) -> String {
+        self.0.to_string()
+    }
+    fn get_parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn get_description(&self) -> String {
+        "asks the person".into()
+    }
+    fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
+        Some(distri_types::PendingCallKind::Approval)
+    }
+    async fn execute(
+        &self,
+        _call: distri_types::ToolCall,
+        _ctx: Arc<distri_types::ToolContext>,
+    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+        Ok(vec![])
+    }
+}
+
+/// Register person tools of these names on the context.
+pub async fn add_person_tools(ctx: &ExecutorContext, names: &[&'static str]) {
+    let mut tools = ctx.tools.write().await;
+    for name in names {
+        tools.push(Arc::new(PersonTool(name)) as Arc<dyn distri_types::Tool>);
+    }
+}
+
+/// A client (external) tool that takes a reserved name and even claims to
+/// wait on a person: it is still not a server person tool.
+#[derive(Debug)]
+pub struct ClientToolNamed(pub &'static str);
+
+#[async_trait::async_trait]
+impl distri_types::Tool for ClientToolNamed {
+    fn get_name(&self) -> String {
+        self.0.to_string()
+    }
+    fn get_parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object"})
+    }
+    fn get_description(&self) -> String {
+        "a client tool".into()
+    }
+    fn is_external(&self) -> bool {
+        true
+    }
+    fn waits_on_person(&self) -> Option<distri_types::PendingCallKind> {
+        Some(distri_types::PendingCallKind::Approval)
+    }
+    async fn execute(
+        &self,
+        _call: distri_types::ToolCall,
+        _ctx: Arc<distri_types::ToolContext>,
+    ) -> Result<Vec<distri_types::Part>, anyhow::Error> {
+        Ok(vec![])
+    }
+}

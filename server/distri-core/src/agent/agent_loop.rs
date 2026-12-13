@@ -16,6 +16,10 @@ use crate::{
 };
 use std::sync::Arc;
 
+/// The `RunError` code of a run that stopped at `max_iterations` without a
+/// final answer.
+pub const MAX_ITERATIONS_ERROR_CODE: &str = "MAX_ITERATIONS";
+
 /// What resuming a parked step found.
 enum FoldOutcome {
     /// No journaled step.
@@ -191,6 +195,23 @@ impl AgentLoop {
             .update_status(crate::types::TaskStatus::Running)
             .await;
 
+        // Size the scratchpad and a stored tool result from this agent's
+        // model window, before anything is stored or compacted.
+        context
+            .set_scratchpad_token_limit(
+                crate::agent::context_size_manager::scratchpad_token_limit_for_agent(
+                    &self.agent_def,
+                ),
+            )
+            .await;
+        context
+            .set_tool_result_token_budget(
+                crate::agent::context_size_manager::tool_result_token_budget_for_agent(
+                    &self.agent_def,
+                ),
+            )
+            .await;
+
         let durable = context.durable.clone();
         let mut end_turn_after_fold = false;
         match durable.as_ref().map(|d| d.kind) {
@@ -248,6 +269,9 @@ impl AgentLoop {
         let max_iterations = self.agent_def.max_iterations.unwrap_or(MAX_ITERATIONS);
 
         let mut error_iterations = 0;
+        // Set when the loop stops at max_iterations; with no final answer
+        // that is a failed run, not a completed one.
+        let mut hit_max_iterations = false;
         let mut last_planning_error: Option<AgentError> = None;
         let mut step_index = 0;
         let mut plan_cycle: usize = 0;
@@ -321,17 +345,19 @@ impl AgentLoop {
                 break;
             }
 
-            // Durable runs count steps across segments, so a resumed task
-            // cannot loop past its limit.
-            if durable.is_some()
-                && context.get_usage().await.current_iteration >= max_iterations
+            // The run's steps count across plans (and, in durable runs,
+            // across segments), so replanning one step at a time cannot loop
+            // past the limit; the in-plan `step_index` check below resets on
+            // every replan.
+            if context.get_usage().await.current_iteration >= max_iterations
                 && context.get_final_result().await.is_none()
             {
                 verbose_log!(
                     context.verbose,
-                    "Max iterations ({}) reached across segments, stopping",
+                    "Max iterations ({}) reached across the run, stopping",
                     max_iterations
                 );
+                hit_max_iterations = true;
                 break;
             }
 
@@ -475,6 +501,7 @@ impl AgentLoop {
                         max_iterations,
                         step_index
                     );
+                    hit_max_iterations = true;
                     break;
                 }
             }
@@ -715,6 +742,35 @@ impl AgentLoop {
                 break;
             }
             step_index += 1;
+        }
+
+        // Stopped at max_iterations with no final answer: the task did not
+        // get done, so it ends failed (it used to end `completed`, success).
+        if hit_max_iterations
+            && context.get_final_result().await.is_none()
+            && !matches!(
+                context.get_status().await,
+                Some(crate::types::TaskStatus::InputRequired)
+            )
+        {
+            let message = format!(
+                "max_iterations ({}) reached without a final answer",
+                max_iterations
+            );
+            tracing::warn!(task_id = %context.task_id, "{message}");
+            context
+                .update_status(crate::types::TaskStatus::Failed)
+                .await;
+            // Only RunError: the A2A stream ends at the run's first terminal
+            // event, so a RunFinished before it would hide the reason.
+            context
+                .emit(AgentEventType::RunError {
+                    message: message.clone(),
+                    code: Some(MAX_ITERATIONS_ERROR_CODE.to_string()),
+                    usage: Some(context.get_step_usage().await),
+                })
+                .await;
+            return Err(AgentError::Execution(message));
         }
 
         // Reload execution history from context to include any results stored during planning failures

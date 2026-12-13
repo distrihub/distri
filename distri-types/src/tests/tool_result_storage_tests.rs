@@ -285,3 +285,121 @@ fn tool_result_inner_image_stripped_at_history() {
         _ => panic!("expected tool result"),
     }
 }
+
+// ── T5638 (a): storage keeps a tool result whole up to the run's budget ──
+
+fn tool_result(name: &str, data: serde_json::Value) -> Part {
+    Part::ToolResult(ToolResponse {
+        tool_call_id: "c1".into(),
+        tool_name: name.into(),
+        parts: vec![Part::Data(data)],
+        parts_metadata: None,
+    })
+}
+
+fn stored_data(result: &ExecutionResult) -> &serde_json::Value {
+    match &result.parts[0] {
+        Part::ToolResult(r) => match &r.parts[0] {
+            Part::Data(d) => d,
+            other => panic!("expected data, got {other:?}"),
+        },
+        other => panic!("expected a tool result, got {other:?}"),
+    }
+}
+
+/// A course plan of about 4.3k JSON chars, like staging's read_course_plan.
+fn course_plan() -> serde_json::Value {
+    let lessons: Vec<_> = (0..8)
+        .map(|i| json!({"id": i, "title": format!("Lesson {i}: fractions and decimals"), "status": "queued", "notes": "x".repeat(480)}))
+        .collect();
+    json!({"ok": true, "units": 4, "queued_lessons": lessons})
+}
+
+#[test]
+fn a_plan_under_the_budget_is_stored_whole() {
+    let plan = course_plan();
+    let chars = serde_json::to_string(&plan).unwrap().len();
+    assert!(
+        chars > 4_000,
+        "the plan is past the old 4,000-char cut ({chars})"
+    );
+    let result = make_result(vec![tool_result("read_course_plan", plan.clone())]);
+
+    // The old storage cut it to a 500-char preview.
+    let old = result.compact_for_storage();
+    assert_eq!(stored_data(&old)["truncated"], json!(true));
+
+    // 5,000 tokens: a quarter of the 20k fallback window.
+    let stored = result
+        .compact_for_storage_within(crate::execution::CompactLimits::from_tokens(5_000), &|_| {
+            false
+        });
+    assert_eq!(stored_data(&stored), &plan, "stored whole");
+}
+
+#[test]
+fn a_result_over_the_budget_keeps_a_budget_sized_preview() {
+    let plan = course_plan();
+    let result = make_result(vec![tool_result("read_course_plan", plan)]);
+    let stored = result
+        .compact_for_storage_within(crate::execution::CompactLimits::from_tokens(500), &|_| {
+            false
+        });
+    let data = stored_data(&stored);
+    assert_eq!(data["truncated"], json!(true));
+    let preview = data["preview"].as_str().unwrap();
+    assert!(
+        preview.len() >= 2_000,
+        "the preview is the budget, not 500 chars"
+    );
+}
+
+#[test]
+fn person_tool_results_are_kept_past_the_budget_but_capped() {
+    use crate::execution::CompactLimits;
+    let answer = json!({"approved": true, "note": "y".repeat(10_000)});
+    let result = make_result(vec![
+        Part::ToolCall(crate::core::ToolCall {
+            tool_call_id: "c1".into(),
+            tool_name: "ask_user".into(),
+            input: json!({"question": "q".repeat(10_000)}),
+        }),
+        tool_result("ask_user", answer.clone()),
+        tool_result("ask_user", json!({"note": "z".repeat(40_000)})),
+    ]);
+    let keep = |name: &str| name == "ask_user";
+    // A 100-token budget (400 chars) would cut them; a person tool keeps
+    // up to PRESERVED_MIN_CHARS.
+    let stored = result.compact_for_storage_within(CompactLimits::from_tokens(100), &keep);
+    match &stored.parts[0] {
+        Part::ToolCall(c) => assert_eq!(c.input["question"].as_str().unwrap().len(), 10_000),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(stored_part_data(&stored, 1), &answer, "kept whole");
+    // Never uncapped: 40k chars is cut to a 16k preview.
+    let capped = stored_part_data(&stored, 2);
+    assert_eq!(capped["truncated"], json!(true));
+    let preview = capped["preview"].as_str().unwrap();
+    assert!(
+        preview.len() <= CompactLimits::PRESERVED_MIN_CHARS + 100,
+        "{}",
+        preview.len()
+    );
+
+    // A larger budget raises the cap with it.
+    let roomy = result.compact_for_storage_within(CompactLimits::from_tokens(20_000), &keep);
+    assert_eq!(
+        stored_part_data(&roomy, 2)["note"].as_str().unwrap().len(),
+        40_000
+    );
+}
+
+fn stored_part_data(result: &ExecutionResult, index: usize) -> &serde_json::Value {
+    match &result.parts[index] {
+        Part::ToolResult(r) => match &r.parts[0] {
+            Part::Data(d) => d,
+            other => panic!("expected data, got {other:?}"),
+        },
+        other => panic!("expected a tool result, got {other:?}"),
+    }
+}

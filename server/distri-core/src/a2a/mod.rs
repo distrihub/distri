@@ -13,6 +13,37 @@ use thiserror::Error;
 pub mod mapper;
 pub mod messages;
 
+/// How long an A2A event stream (`message/stream`, a task's events) stays
+/// open with no data event (keep-alives do not count; every data event resets
+/// it). Access is checked when a stream opens, and with keep-alives a parked
+/// run's stream (an approval with no deadline) would otherwise never end; it
+/// ends cleanly after this much silence, and the client resumes through the
+/// task's event stream (and is checked again). An idle limit, not a lifetime:
+/// an active run is never cut, since distrijs resubscribes at most 3 times
+/// (durable servers) or not at all (non-durable).
+pub const A2A_STREAM_MAX_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// `stream`, ended cleanly once `idle` passes with no item from it; every
+/// item resets the timer. distri-server wraps every A2A SSE body in it (with
+/// [`A2A_STREAM_MAX_IDLE`]), and adds keep-alives outside, so they never
+/// reset it.
+pub fn end_when_idle<S>(
+    stream: S,
+    idle: std::time::Duration,
+) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream,
+{
+    async_stream::stream! {
+        futures_util::pin_mut!(stream);
+        while let Ok(Some(item)) =
+            tokio::time::timeout(idle, futures_util::StreamExt::next(&mut stream)).await
+        {
+            yield item;
+        }
+    }
+}
+
 /// Validate that a `Message` is well-formed before dispatching to an agent.
 ///
 /// Shared by `A2AService::send_message`, `A2AService::prepare_streaming_session`

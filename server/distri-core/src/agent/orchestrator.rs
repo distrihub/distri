@@ -2546,6 +2546,13 @@ impl AgentOrchestrator {
             }
         });
 
+        // The task does not name its agent, so the scratchpad is sized from
+        // the default model's window (or the fallback when there is none).
+        let default_model_settings = self
+            .effective_default_model_settings(None)
+            .await
+            .ok()
+            .flatten();
         let ctx = ExecutorContext {
             task_id: task.id.clone(),
             thread_id: task.thread_id.clone(),
@@ -2553,6 +2560,7 @@ impl AgentOrchestrator {
             orchestrator: Some(Arc::new(self.clone())),
             stores: Some(self.stores.clone()),
             event_tx: Some(Arc::new(tx)),
+            default_model_settings,
             ..Default::default()
         };
 

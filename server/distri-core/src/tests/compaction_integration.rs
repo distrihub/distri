@@ -553,7 +553,7 @@ async fn e3_memory_and_rules_survive_every_compaction_tier() {
     ctx.store_task(&message.parts).await;
 
     let planner = UnifiedPlanner::new(def.clone(), def.strategy.clone().unwrap_or_default());
-    let window = 8000usize; // the scratchpad limit `run_compaction` uses
+    let window = ctx.get_scratchpad_token_limit().await; // the limit `run_compaction` uses
     let manager = ContextSizeManager::with_max_tokens(window);
     let check_prompt = |label: String| {
         let planner = &planner;
@@ -641,4 +641,143 @@ async fn e3_memory_and_rules_survive_every_compaction_tier() {
             .as_deref()
             .unwrap_or_default()
             .starts_with("compaction:")));
+}
+
+/// T5638: the user's approval (an `ask_user` call and its answer, an
+/// `approval` result) survives every compaction tier `evaluate_compaction`
+/// runs and persists, so the agent never asks again.
+#[tokio::test]
+async fn approval_survives_every_persisted_compaction_tier() {
+    use distri_types::events::CompactionTier;
+
+    let ctx = make_test_context().await;
+    // `ask_user` and `approval` are the run's server person tools.
+    crate::tests::helpers::add_person_tools(&ctx, &["ask_user", "approval"]).await;
+    *ctx.summary_executor.write().await = Some(Arc::new(AlwaysSummary));
+    let limit = 4000usize;
+    ctx.set_scratchpad_token_limit(limit).await;
+    assert_eq!(ctx.get_scratchpad_token_limit().await, limit);
+
+    ctx.store_task(&vec![Part::Text("send the parents' letter".into())])
+        .await;
+    let ask = ExecutionResult {
+        step_id: "ask".into(),
+        parts: vec![
+            Part::ToolCall(distri_types::ToolCall {
+                tool_call_id: "c-ask".into(),
+                tool_name: "ask_user".into(),
+                input: serde_json::json!({"question": "send it?"}),
+            }),
+            Part::ToolResult(distri_types::ToolResponse::direct(
+                "c-ask".into(),
+                "ask_user".into(),
+                serde_json::json!({"answer": "TEACHER-APPROVED"}),
+            )),
+        ],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 2,
+    };
+    ctx.store_execution_result(&ask).await.unwrap();
+    let approval = ExecutionResult {
+        step_id: "approval".into(),
+        parts: vec![Part::ToolResult(distri_types::ToolResponse::direct(
+            "c-approval".into(),
+            "approval".into(),
+            serde_json::json!({"approved": true}),
+        ))],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 3,
+    };
+    ctx.store_execution_result(&approval).await.unwrap();
+
+    let has = |entries: &[ScratchpadEntry], tool: &str| {
+        entries.iter().any(|e| match &e.entry_type {
+            ScratchpadEntryType::Execution(x) => x
+                .execution_result
+                .parts
+                .iter()
+                .any(|p| matches!(p, Part::ToolResult(r) if r.tool_name == tool)),
+            _ => false,
+        })
+    };
+
+    let mut seen: Vec<CompactionTier> = Vec::new();
+    let mut ts = 1_000i64;
+    for turn in 0..40usize {
+        // Turn 30 pastes a tool output bigger than the whole limit.
+        let tokens = if turn == 30 { limit * 2 } else { 180 };
+        ts += 10;
+        store_execution(&ctx, ts, &turn_text(turn, tokens)).await;
+        if let Some(result) = ctx.evaluate_compaction().await.unwrap() {
+            let tier = result.tier.clone().expect("a tier");
+            let entries = ctx.get_scratchpad_entries().await.unwrap();
+            assert!(
+                has(&entries, "ask_user"),
+                "turn {turn} {tier:?}: ask_user lost"
+            );
+            assert!(
+                has(&entries, "approval"),
+                "turn {turn} {tier:?}: approval lost"
+            );
+            assert!(
+                crate::agent::strategy::planning::scratchpad::format_scratchpad_with_task_filter(
+                    &entries, None, None
+                )
+                .contains("TEACHER-APPROVED"),
+                "turn {turn} {tier:?}: the answer is in the prompt"
+            );
+            seen.push(tier);
+        }
+    }
+    assert!(seen.contains(&CompactionTier::Summarize), "{seen:?}");
+    assert!(seen.contains(&CompactionTier::Reset), "{seen:?}");
+}
+
+/// T5638 (b): each compaction used to append fresh copies of every tracked
+/// skill while the reset kept the old ones, so the scratchpad grew by the
+/// skills' size every cycle (7.45k tokens on staging). Each skill is now in
+/// the scratchpad once, however many compactions run.
+#[tokio::test]
+async fn skills_are_injected_once_across_compactions() {
+    let ctx = make_test_context().await;
+    let limit = 3000usize;
+    ctx.set_scratchpad_token_limit(limit).await;
+    let skill = "# Course plan skill\n".to_string() + &"how to plan a lesson. ".repeat(120);
+    track_skill(&ctx, "course_plan", &skill).await;
+    ctx.store_task(&vec![Part::Text("plan week 3".into())])
+        .await;
+    assert_eq!(ctx.reinject_skills().await.unwrap(), vec!["course_plan"]);
+    assert!(
+        ctx.reinject_skills().await.unwrap().is_empty(),
+        "a skill already in the scratchpad is not injected again"
+    );
+
+    let copies = |entries: &[ScratchpadEntry]| {
+        entries
+            .iter()
+            .filter(|e| matches!(&e.entry_type, ScratchpadEntryType::SkillContext(s) if s.skill_id == "course_plan"))
+            .count()
+    };
+    let manager = ContextSizeManager::with_max_tokens(limit);
+    let mut compactions = 0;
+    let mut after_sizes = vec![];
+    let mut ts = 1_000i64;
+    for turn in 0..30usize {
+        ts += 10;
+        store_execution(&ctx, ts, &turn_text(turn, 400)).await;
+        if ctx.evaluate_compaction().await.unwrap().is_some() {
+            compactions += 1;
+            let entries = ctx.get_scratchpad_entries().await.unwrap();
+            assert_eq!(copies(&entries), 1, "turn {turn}: one copy of the skill");
+            after_sizes.push(manager.estimate_scratchpad_tokens(&entries));
+        }
+    }
+    assert!(compactions >= 3, "compacted {compactions} times");
+    let first = after_sizes[0];
+    assert!(
+        after_sizes.iter().all(|&s| s <= first + 1000),
+        "the scratchpad does not grow by a skill each cycle: {after_sizes:?}"
+    );
 }
