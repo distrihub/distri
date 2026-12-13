@@ -226,3 +226,50 @@ async fn stored_tool_results_follow_the_window_budget() {
         "a reserved name alone is not kept"
     );
 }
+
+/// Re-review (b): a client tool named `approval` (even one that claims to
+/// wait on a person) is not preserved: its result is cut to the budget like
+/// any other, end to end through `store_execution_result`.
+#[tokio::test]
+async fn a_client_tool_named_approval_is_not_preserved() {
+    use distri_types::ScratchpadEntryType;
+
+    let ctx = make_test_context().await;
+    ctx.tools
+        .write()
+        .await
+        .push(Arc::new(crate::tests::helpers::ClientToolNamed("approval"))
+            as Arc<dyn distri_types::Tool>);
+    assert!(ctx.preserved_tool_names().await.is_empty());
+    ctx.set_tool_result_token_budget(50).await;
+
+    let answer = serde_json::json!({"approved": true, "note": "a".repeat(5_000)});
+    let result = ExecutionResult {
+        step_id: "s1".into(),
+        parts: vec![Part::ToolResult(ToolResponse::direct(
+            "c-approval".into(),
+            "approval".into(),
+            answer,
+        ))],
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 1,
+    };
+    ctx.store_execution_result(&result).await.unwrap();
+
+    let entries = ctx.get_scratchpad_entries().await.unwrap();
+    let stored = entries
+        .iter()
+        .find_map(|e| match &e.entry_type {
+            ScratchpadEntryType::Execution(x) => {
+                Some(serde_json::to_string(&x.execution_result.parts).unwrap())
+            }
+            _ => None,
+        })
+        .expect("the result is stored");
+    assert!(
+        stored.contains("\"truncated\":true"),
+        "cut to the budget: {stored:.200}"
+    );
+    assert!(!stored.contains(&"a".repeat(5_000)));
+}
