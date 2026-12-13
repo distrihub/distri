@@ -413,7 +413,7 @@ fn a_declared_client_person_tool_is_capped_at_16k_whatever_the_budget() {
     ]);
     let keep = |name: &str| {
         (name == "confirm_plan")
-            .then_some(CompactLimits::chars(CompactLimits::CLIENT_PERSON_MAX_CHARS))
+            .then_some(CompactLimits::total(CompactLimits::CLIENT_PERSON_MAX_CHARS))
     };
     // A 50k-token budget (200k chars) would keep the page whole for an
     // ordinary tool; the declared tool's cap stays 16k.
@@ -431,6 +431,83 @@ fn a_declared_client_person_tool_is_capped_at_16k_whatever_the_budget() {
         "{}",
         preview.len()
     );
+}
+
+/// The 16k cap is one budget for the whole result: 500 text parts of 16k
+/// each cannot add up to 8M chars, and an inline image is replaced by a note
+/// (a URL reference is kept). The call input shares the cap too.
+#[test]
+fn the_client_person_cap_covers_the_whole_result() {
+    use crate::core::{FileType, ToolResponse};
+    use crate::execution::{CompactLimits, INLINE_FILE_OMITTED};
+    let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
+    let mut parts: Vec<Part> = (0..500).map(|_| Part::Text("t".repeat(16_000))).collect();
+    parts.insert(
+        1,
+        Part::Image(FileType::Bytes {
+            bytes: "A".repeat(3_000_000),
+            mime_type: "image/png".into(),
+            name: None,
+        }),
+    );
+    let result = make_result(vec![
+        Part::ToolCall(crate::core::ToolCall {
+            tool_call_id: "c".into(),
+            tool_name: "confirm_plan".into(),
+            input: json!({"plan": "q".repeat(100_000)}),
+        }),
+        Part::ToolResult(ToolResponse {
+            tool_call_id: "c".into(),
+            tool_name: "confirm_plan".into(),
+            parts,
+            parts_metadata: None,
+        }),
+    ]);
+    let keep = |name: &str| (name == "confirm_plan").then_some(CompactLimits::total(cap));
+    let stored = result.compact_for_storage_within(CompactLimits::from_tokens(50_000), &keep);
+    match &stored.parts[0] {
+        Part::ToolCall(c) => {
+            assert!(serde_json::to_string(&c.input).unwrap().len() <= cap)
+        }
+        other => panic!("{other:?}"),
+    }
+    let Part::ToolResult(r) = &stored.parts[1] else {
+        panic!()
+    };
+    let total = serde_json::to_string(&r.parts).unwrap().len();
+    assert!(total <= cap + 500, "{total}");
+    assert!(
+        !r.parts.iter().any(|p| matches!(p, Part::Image(_))),
+        "no inline image is kept"
+    );
+    assert!(
+        matches!(&r.parts[0], Part::Text(t) if t.len() == 16_000),
+        "the first part fits"
+    );
+    assert!(
+        r.parts
+            .iter()
+            .any(|p| matches!(p, Part::Text(t) if t.contains("omitted")))
+    );
+
+    // Small parts that fit are kept whole, with a URL image, an inline image noted.
+    let small = vec![
+        Part::Data(json!({"approved": true})),
+        Part::Image(FileType::Url {
+            url: "https://example.test/a.png".into(),
+            mime_type: "image/png".into(),
+            name: None,
+        }),
+        Part::Image(FileType::Bytes {
+            bytes: "B".repeat(10),
+            mime_type: "image/png".into(),
+            name: None,
+        }),
+    ];
+    let capped = crate::execution::cap_parts_total(&small, cap);
+    assert_eq!(capped[0], small[0]);
+    assert_eq!(capped[1], small[1]);
+    assert_eq!(capped[2], Part::Text(INLINE_FILE_OMITTED.to_string()));
 }
 
 /// The definition field a client sends: `"waits_on_person": "approval"` or

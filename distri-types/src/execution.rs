@@ -33,6 +33,108 @@ pub struct CompactLimits {
     pub max_json_chars: usize,
     /// How much of an over-limit JSON value the preview keeps.
     pub json_preview_chars: usize,
+    /// One budget for the whole call input or result instead of one per
+    /// part ([`cap_parts_total`]): every part shares it, and inline images
+    /// and files are replaced by a note. For a declared client person tool.
+    pub total_chars: Option<usize>,
+}
+
+/// The note that replaces an inline image or file in a capped result.
+pub const INLINE_FILE_OMITTED: &str = "[Inline file omitted: this result is capped]";
+
+/// Room a preview's wrapper and a cut note take, so a capped value stays
+/// within its cap.
+const CAP_OVERHEAD_CHARS: usize = 200;
+
+fn truncate_with_note(value: &str, max: usize) -> String {
+    let count = value.chars().count();
+    if count <= max {
+        return value.to_string();
+    }
+    let kept: String = value.chars().take(max).collect();
+    format!(
+        "{kept}\n...[truncated {} chars for history]",
+        count.saturating_sub(max)
+    )
+}
+
+/// `value` whole when its JSON is at most `max_chars`; else a preview that
+/// stays within `max_chars` in all.
+pub fn cap_json_chars(value: &serde_json::Value, max_chars: usize) -> serde_json::Value {
+    let serialized = match serde_json::to_string(value) {
+        Ok(s) => s,
+        Err(_) => {
+            return json!({ "summary": "JSON payload omitted from history (serialization failed)" });
+        }
+    };
+    let count = serialized.chars().count();
+    if count <= max_chars {
+        return value.clone();
+    }
+    let preview: String = serialized
+        .chars()
+        .take(max_chars.saturating_sub(CAP_OVERHEAD_CHARS))
+        .collect();
+    json!({
+        "summary": "JSON payload omitted from history due to size",
+        "preview": preview,
+        "truncated": true,
+        "original_chars": count
+    })
+}
+
+/// `parts` within one budget of `max_chars` in all (each part's text, or its
+/// JSON): parts are kept in order while they fit, the one that does not fit
+/// is cut to what is left, and the rest are replaced by one note. Inline
+/// images and files are replaced by [`INLINE_FILE_OMITTED`]; URL references
+/// count like any part. Many small parts cannot add up past the cap.
+pub fn cap_parts_total(parts: &[Part], max_chars: usize) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    let mut omitted = 0usize;
+    for part in parts {
+        let part = match part {
+            Part::Image(crate::FileType::Bytes { .. })
+            | Part::File(crate::FileType::Bytes { .. }) => {
+                Part::Text(INLINE_FILE_OMITTED.to_string())
+            }
+            other => other.clone(),
+        };
+        let size = match &part {
+            Part::Text(t) => t.chars().count(),
+            other => serde_json::to_string(other)
+                .map(|s| s.chars().count())
+                .unwrap_or(usize::MAX),
+        };
+        let left = max_chars.saturating_sub(used);
+        if omitted == 0 && size <= left {
+            used += size;
+            out.push(part);
+            continue;
+        }
+        if omitted == 0 && left > CAP_OVERHEAD_CHARS * 2 {
+            match &part {
+                Part::Text(t) => {
+                    out.push(Part::Text(truncate_with_note(t, left - CAP_OVERHEAD_CHARS)));
+                    used = max_chars;
+                    continue;
+                }
+                Part::Data(d) => {
+                    out.push(Part::Data(cap_json_chars(d, left)));
+                    used = max_chars;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        omitted += 1;
+    }
+    if omitted > 0 {
+        out.push(Part::Text(format!(
+            "[{omitted} more part(s) omitted: this result is capped at {max_chars} chars]"
+        )));
+    }
+    out
 }
 
 impl CompactLimits {
@@ -51,6 +153,16 @@ impl CompactLimits {
             max_text_chars: chars,
             max_json_chars: chars,
             json_preview_chars: chars,
+            total_chars: None,
+        }
+    }
+
+    /// One budget of `chars` for a whole call input or result
+    /// ([`Self::total_chars`]).
+    pub fn total(chars: usize) -> Self {
+        Self {
+            total_chars: Some(chars),
+            ..Self::chars(chars)
         }
     }
 
@@ -60,6 +172,7 @@ impl CompactLimits {
             max_text_chars: self.max_text_chars.max(chars),
             max_json_chars: self.max_json_chars.max(chars),
             json_preview_chars: self.json_preview_chars.max(chars),
+            total_chars: self.total_chars.map(|t| t.max(chars)),
         }
     }
 
@@ -69,6 +182,7 @@ impl CompactLimits {
         max_text_chars: 2_000,
         max_json_chars: 4_000,
         json_preview_chars: 500,
+        total_chars: None,
     };
 
     /// Limits for a budget of `tokens` (about 4 chars a token): a text or
@@ -255,11 +369,14 @@ impl ExecutionResult {
                 Part::ToolCall(tool_call) => {
                     let call_limits = limits_for(&tool_call.tool_name);
                     let mut compacted_call = tool_call.clone();
-                    compacted_call.input = compact_json_with(
-                        &tool_call.input,
-                        call_limits.max_json_chars,
-                        call_limits.json_preview_chars,
-                    );
+                    compacted_call.input = match call_limits.total_chars {
+                        Some(total) => cap_json_chars(&tool_call.input, total),
+                        None => compact_json_with(
+                            &tool_call.input,
+                            call_limits.max_json_chars,
+                            call_limits.json_preview_chars,
+                        ),
+                    };
                     Part::ToolCall(compacted_call)
                 }
                 Part::ToolResult(tool_result) => {
@@ -281,10 +398,14 @@ impl ExecutionResult {
                     // persistence filters off the ORIGINAL message's metadata
                     // (add_message_to_task), not this compacted copy. Keeping the
                     // usize-keyed map here also broke scratchpad de/serialization.
-                    let compacted_tool_parts = tool_result
-                        .parts
-                        .iter()
-                        .map(|tool_part| match tool_part {
+                    let compacted_tool_parts = if let Some(total) = kept.total_chars {
+                        cap_parts_total(&tool_result.parts, total)
+                    } else {
+                        tool_result
+                            .parts
+                            .iter()
+                            .map(|tool_part| {
+                                match tool_part {
                             Part::Text(text) => Part::Text(truncate(text, kept.max_text_chars)),
                             Part::Data(data) => Part::Data(compact_json_with(
                                 data,
@@ -297,8 +418,10 @@ impl ExecutionResult {
                             ),
                             Part::Image(image) => Part::Image(image.clone()),
                             other => other.clone(),
-                        })
-                        .collect();
+                        }
+                            })
+                            .collect()
+                    };
 
                     Part::ToolResult(ToolResponse {
                         tool_call_id: tool_result.tool_call_id.clone(),
