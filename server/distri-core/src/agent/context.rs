@@ -1481,8 +1481,7 @@ impl ExecutorContext {
         // own limits (`PersonTool::storage_limits`).
         let limits =
             distri_types::CompactLimits::from_tokens(self.get_tool_result_token_budget().await);
-        let preserved =
-            crate::agent::context_size_manager::preserved_tools(&self.get_tools().await);
+        let preserved = self.preserved_tools().await;
         let preserved_limits =
             |name: &str| preserved.get(name).map(|kind| kind.storage_limits(limits));
         let compacted = result.compact_for_storage_within(limits, &preserved_limits);
@@ -1570,7 +1569,7 @@ impl ExecutorContext {
         let max_tokens = self.get_scratchpad_token_limit().await;
         let context_manager =
             crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
-                .with_preserved_tools(self.preserved_tool_names().await);
+                .with_preserved_tools(self.preserved_tools().await);
         let trimmed_entries = context_manager.trim_scratchpad_entries(&entries);
 
         return Ok(
@@ -1605,10 +1604,20 @@ impl ExecutorContext {
         )
     }
 
-    /// The run's person tools
-    /// ([`crate::agent::context_size_manager::preserved_tool_names`]),
-    /// resolved from its tool list: storage, every compaction tier and the
-    /// repeated-call guard go by this one set.
+    /// The run's person tools and their kind
+    /// ([`crate::agent::context_size_manager::preserved_tools`]), resolved
+    /// from its tool list: storage, every compaction tier and the
+    /// repeated-call guard go by this one set. A sub-agent shares the
+    /// parent's client tools (`dynamic_tools`), so a client tool's
+    /// declaration holds in the sub-agents of the request that sent it too:
+    /// the same client answers them.
+    pub async fn preserved_tools(
+        &self,
+    ) -> std::collections::HashMap<String, crate::agent::context_size_manager::PersonTool> {
+        crate::agent::context_size_manager::preserved_tools(&self.get_tools().await)
+    }
+
+    /// The names of the run's person tools ([`Self::preserved_tools`]).
     pub async fn preserved_tool_names(&self) -> HashSet<String> {
         crate::agent::context_size_manager::preserved_tool_names(&self.get_tools().await)
     }
@@ -1688,7 +1697,7 @@ impl ExecutorContext {
         let max_tokens = self.get_scratchpad_token_limit().await;
         let manager =
             crate::agent::context_size_manager::ContextSizeManager::with_max_tokens(max_tokens)
-                .with_preserved_tools(self.preserved_tool_names().await);
+                .with_preserved_tools(self.preserved_tools().await);
         let mut result = manager.evaluate_and_compact(&entries);
 
         // Force path: if no tier was selected, escalate to Trim so something happens.

@@ -277,3 +277,76 @@ async fn the_declaration_survives_a_resume() {
     assert!(names.contains("confirm_plan"));
     assert!(!names.contains("pick"));
 }
+
+/// A tool sent undeclared on one turn and declared on a later turn of the
+/// same task: its old entry was stored under the run's (larger) budget, but
+/// compaction pins at most 16k of it.
+#[tokio::test]
+async fn a_later_declaration_pins_at_most_16k_of_an_old_entry() {
+    use crate::agent::context_size_manager::{preserved_part, ContextSizeManager};
+
+    let ctx = with_tools(vec![arc(client_tool("confirm_plan", None))]).await;
+    ctx.set_tool_result_token_budget(50_000).await;
+    ctx.store_execution_result(&result_of(
+        "confirm_plan",
+        json!({"page": "x".repeat(120_000)}),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        stored_data(&ctx).await.get("truncated").is_none(),
+        "stored whole while undeclared"
+    );
+
+    // A later turn declares it.
+    {
+        let mut tools = ctx.tools.write().await;
+        tools.clear();
+        tools.push(arc(client_tool(
+            "confirm_plan",
+            Some(ClientPersonWait::Approval),
+        )));
+    }
+    let preserved = ctx.preserved_tools().await;
+    assert_eq!(
+        preserved.get("confirm_plan"),
+        Some(&PersonTool::DeclaredClient)
+    );
+    for i in 0..6 {
+        ctx.store_execution_result(&result_of("fetch", json!({"n": i})))
+            .await
+            .unwrap();
+    }
+    let entries = ctx.get_scratchpad_entries().await.unwrap();
+    let pin_size = |e: &distri_types::ScratchpadEntry| match &e.entry_type {
+        ScratchpadEntryType::Execution(x) => x
+            .execution_result
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::ToolResult(r) if r.tool_name == "confirm_plan" => {
+                    Some(serde_json::to_string(&r.parts).unwrap().len())
+                }
+                _ => None,
+            })
+            .sum::<usize>(),
+        _ => 0,
+    };
+    let old = entries.iter().find(|e| pin_size(e) > 0).unwrap();
+    assert!(pin_size(old) > 120_000);
+    let pinned = preserved_part(old, &preserved).unwrap();
+    assert!(pin_size(&pinned) <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 500);
+
+    // Through trimming: a 20k-token scratchpad, too small for the old entry
+    // (~30k tokens), keeps only its capped pin (~4k tokens, within the 5k
+    // pin budget).
+    let trimmed = ContextSizeManager::with_max_tokens(20_000)
+        .with_preserved_tools(preserved)
+        .trim_scratchpad_entries(&entries);
+    let kept: usize = trimmed.iter().map(pin_size).sum();
+    assert!(kept > 0, "the declared answer is kept");
+    assert!(
+        kept <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 500,
+        "{kept}"
+    );
+}

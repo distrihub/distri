@@ -37,7 +37,9 @@ pub struct ExternalTool {
     /// `"question"`), e.g. a `confirm_plan` the user answers. The run keeps
     /// its call and result through compaction (capped) and never refuses it
     /// as a repeated call. It changes nothing else: the client still answers
-    /// the call, and the run parks as for any client tool.
+    /// the call, and the run parks as for any client tool. It holds for the
+    /// request that sends it, and for that request's sub-agents, which share
+    /// its client tools (the same client answers them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waits_on_person: Option<ClientPersonWait>,
 }
