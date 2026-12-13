@@ -213,10 +213,19 @@ impl ImageStyle {
 }
 
 /// Credentials resolved from the secret/provider store for the call.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ImageCredentials {
     pub base_url: Option<String>,
     pub api_key: String,
+}
+
+impl std::fmt::Debug for ImageCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageCredentials")
+            .field("base_url", &self.base_url)
+            .field("api_key", &distri_types::redact::Redacted)
+            .finish()
+    }
 }
 
 /// Provider-agnostic image-generation response.

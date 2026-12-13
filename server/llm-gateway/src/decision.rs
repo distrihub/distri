@@ -17,11 +17,24 @@ pub trait DecisionProvider: Send + Sync {
 
 /// A resolved System One endpoint: full URL, optional bearer token, and how
 /// the response is wrapped.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DecisionEndpoint {
     pub url: String,
     pub api_key: Option<String>,
     pub wire: DecisionWire,
+}
+
+impl std::fmt::Debug for DecisionEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecisionEndpoint")
+            .field("url", &self.url)
+            .field(
+                "api_key",
+                &distri_types::redact::RedactedOpt::of(&self.api_key),
+            )
+            .field("wire", &self.wire)
+            .finish()
+    }
 }
 
 /// [`DecisionProvider`] for any System One HTTP endpoint.

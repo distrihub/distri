@@ -1147,7 +1147,8 @@ pub enum McpServerType {
     Agent,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+/// `Debug` is hand-written (below): it never prints `api_key`.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "lowercase", tag = "name")]
 pub enum ModelProvider {
     #[serde(rename = "openai")]
@@ -1218,6 +1219,83 @@ pub enum ModelProvider {
     /// `https://fal.run/<model_id>` with `Authorization: Key <api_key>`.
     #[serde(rename = "fal_ai")]
     FalAi { api_key: Option<String> },
+}
+
+/// Every variant shows its non-secret fields; `api_key` shows only whether it
+/// is set. Log lines format providers with `{:?}`, so this must never print a key.
+impl std::fmt::Debug for ModelProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::RedactedOpt;
+        match self {
+            ModelProvider::OpenAI {} => f.write_str("OpenAI"),
+            ModelProvider::OpenAICompatible {
+                base_url,
+                api_key,
+                project_id,
+            } => f
+                .debug_struct("OpenAICompatible")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .field("project_id", project_id)
+                .finish(),
+            ModelProvider::AzureOpenAI {
+                base_url,
+                api_key,
+                deployment,
+                api_version,
+            } => f
+                .debug_struct("AzureOpenAI")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .field("deployment", deployment)
+                .field("api_version", api_version)
+                .finish(),
+            ModelProvider::Anthropic { base_url, api_key } => f
+                .debug_struct("Anthropic")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+            ModelProvider::ZAi { base_url, api_key } => f
+                .debug_struct("ZAi")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+            ModelProvider::Gemini { base_url, api_key } => f
+                .debug_struct("Gemini")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+            ModelProvider::AzureAiFoundry { resource, api_key } => f
+                .debug_struct("AzureAiFoundry")
+                .field("resource", resource)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+            ModelProvider::AwsBedrock { base_url, api_key } => f
+                .debug_struct("AwsBedrock")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+            ModelProvider::GoogleVertex {
+                base_url,
+                api_key,
+                project_id,
+            } => f
+                .debug_struct("GoogleVertex")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .field("project_id", project_id)
+                .finish(),
+            ModelProvider::AlibabaCloud { base_url, api_key } => f
+                .debug_struct("AlibabaCloud")
+                .field("base_url", base_url)
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+            ModelProvider::FalAi { api_key } => f
+                .debug_struct("FalAi")
+                .field("api_key", &RedactedOpt::of(api_key))
+                .finish(),
+        }
+    }
 }
 /// Defines the secret requirements for a provider
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2492,6 +2570,96 @@ pub fn validate_plugin_name(name: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::ModelProvider;
+
+    /// One provider of every variant, each holding `key`. The match below has
+    /// no `_` arm, so a new variant does not compile until it is listed here.
+    fn every_provider(key: &str) -> Vec<ModelProvider> {
+        let k = || Some(key.to_string());
+        let all = vec![
+            ModelProvider::OpenAI {},
+            ModelProvider::OpenAICompatible {
+                base_url: "https://x".into(),
+                api_key: k(),
+                project_id: None,
+            },
+            ModelProvider::AzureOpenAI {
+                base_url: "https://x".into(),
+                api_key: k(),
+                deployment: "d".into(),
+                api_version: "v".into(),
+            },
+            ModelProvider::Anthropic {
+                base_url: None,
+                api_key: k(),
+            },
+            ModelProvider::ZAi {
+                base_url: "https://x".into(),
+                api_key: k(),
+            },
+            ModelProvider::Gemini {
+                base_url: "https://x".into(),
+                api_key: k(),
+            },
+            ModelProvider::AzureAiFoundry {
+                resource: "res".into(),
+                api_key: k(),
+            },
+            ModelProvider::AwsBedrock {
+                base_url: "https://x".into(),
+                api_key: k(),
+            },
+            ModelProvider::GoogleVertex {
+                base_url: "https://x".into(),
+                api_key: k(),
+                project_id: Some("p".into()),
+            },
+            ModelProvider::AlibabaCloud {
+                base_url: "https://x".into(),
+                api_key: k(),
+            },
+            ModelProvider::FalAi { api_key: k() },
+        ];
+        for p in &all {
+            match p {
+                ModelProvider::OpenAI {}
+                | ModelProvider::OpenAICompatible { .. }
+                | ModelProvider::AzureOpenAI { .. }
+                | ModelProvider::Anthropic { .. }
+                | ModelProvider::ZAi { .. }
+                | ModelProvider::Gemini { .. }
+                | ModelProvider::AzureAiFoundry { .. }
+                | ModelProvider::AwsBedrock { .. }
+                | ModelProvider::GoogleVertex { .. }
+                | ModelProvider::AlibabaCloud { .. }
+                | ModelProvider::FalAi { .. } => {}
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn model_provider_debug_never_prints_api_key() {
+        let key = "sk-SENTINEL-must-not-appear-0123456789";
+        for p in every_provider(key) {
+            for out in [format!("{:?}", p), format!("{:#?}", p)] {
+                assert!(!out.contains(key), "api_key printed: {out}");
+                assert!(!out.contains("SENTINEL"), "api_key printed: {out}");
+            }
+            if !matches!(p, ModelProvider::OpenAI {}) {
+                assert!(format!("{:?}", p).contains("api_key: Some(\"[redacted]\")"));
+            }
+        }
+        let foundry = ModelProvider::AzureAiFoundry {
+            resource: "distri-tts-resource".into(),
+            api_key: None,
+        };
+        assert_eq!(
+            format!("{:?}", foundry),
+            "AzureAiFoundry { resource: \"distri-tts-resource\", api_key: None }"
+        );
+    }
+
     use super::*;
 
     #[test]
