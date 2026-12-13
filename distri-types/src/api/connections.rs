@@ -39,12 +39,25 @@ pub struct ConnectionConfig {
 }
 
 /// Response body for `GET /v1/connections/{id}/token`.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema, JsonSchema)]
 pub struct TokenResponse {
     pub access_token: String,
     pub token_type: String,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub scopes: Vec<String>,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::Redacted;
+        f.debug_struct("TokenResponse")
+            .field("access_token", &Redacted)
+            .field("token_type", &self.token_type)
+            .field("expires_at", &self.expires_at)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 /// Response body for `POST /v1/connections/oauth/callback`.

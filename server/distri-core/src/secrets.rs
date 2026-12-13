@@ -10,7 +10,7 @@ use distri_types::{stores::SecretStore, ModelProvider};
 use std::sync::Arc;
 
 /// Result of secret resolution
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResolvedSecret {
     /// The secret key name
     pub key: String,
@@ -18,6 +18,18 @@ pub struct ResolvedSecret {
     pub value: String,
     /// Source of the secret (for logging/debugging)
     pub source: SecretSource,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for ResolvedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use distri_types::redact::Redacted;
+        f.debug_struct("ResolvedSecret")
+            .field("key", &self.key)
+            .field("value", &Redacted)
+            .field("source", &self.source)
+            .finish()
+    }
 }
 
 /// Where the secret was loaded from

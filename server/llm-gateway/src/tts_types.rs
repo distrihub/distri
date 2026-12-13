@@ -82,11 +82,21 @@ fn default_provider() -> ProviderType {
 }
 
 /// Resolved credentials for a TTS provider.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TtsCredentials {
     pub api_key: String,
     pub base_url: Option<String>,
     pub region: Option<String>,
+}
+
+impl std::fmt::Debug for TtsCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TtsCredentials")
+            .field("api_key", &distri_types::redact::Redacted)
+            .field("base_url", &self.base_url)
+            .field("region", &self.region)
+            .finish()
+    }
 }
 
 /// Result from a TTS call: audio bytes + content type.

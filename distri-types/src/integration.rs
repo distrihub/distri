@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::{AuthMetadata, Tool};
 
 /// OAuth provider configuration for dynamic registration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct OAuthProviderConfig {
     pub provider: String,
     pub client_id: Option<String>,
@@ -16,6 +16,23 @@ pub struct OAuthProviderConfig {
     pub refresh_url: Option<String>,
     pub scopes: Vec<String>,
     pub redirect_uri: Option<String>,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for OAuthProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::RedactedOpt;
+        f.debug_struct("OAuthProviderConfig")
+            .field("provider", &self.provider)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &RedactedOpt::of(&self.client_secret))
+            .field("authorization_url", &self.authorization_url)
+            .field("token_url", &self.token_url)
+            .field("refresh_url", &self.refresh_url)
+            .field("scopes", &self.scopes)
+            .field("redirect_uri", &self.redirect_uri)
+            .finish()
+    }
 }
 
 /// Secret provider configuration

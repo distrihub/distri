@@ -59,7 +59,7 @@ pub enum OAuth2FlowType {
 }
 
 /// OAuth2 authentication session - only contains OAuth tokens
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AuthSession {
     /// Access token
     pub access_token: String,
@@ -71,6 +71,20 @@ pub struct AuthSession {
     pub token_type: String,
     /// Granted scopes
     pub scopes: Vec<String>,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for AuthSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::{Redacted, RedactedOpt};
+        f.debug_struct("AuthSession")
+            .field("access_token", &Redacted)
+            .field("refresh_token", &RedactedOpt::of(&self.refresh_token))
+            .field("expires_at", &self.expires_at)
+            .field("token_type", &self.token_type)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
 }
 
 /// Usage limits that can be embedded in tokens
@@ -99,7 +113,7 @@ pub struct TokenLimits {
 /// field via its own response wrapper if it needs to surface authz metadata
 /// (granted permissions, scope, role) to the caller. This base type stays
 /// auth-agnostic so OSS consumers don't pull in cloud's authz model.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub struct TokenResponse {
     pub access_token: String,
     pub refresh_token: String,
@@ -112,13 +126,38 @@ pub struct TokenResponse {
     pub limits: Option<TokenLimits>,
 }
 
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::Redacted;
+        f.debug_struct("TokenResponse")
+            .field("access_token", &Redacted)
+            .field("refresh_token", &Redacted)
+            .field("expires_at", &self.expires_at)
+            .field("identifier_id", &self.identifier_id)
+            .field("limits", &self.limits)
+            .finish()
+    }
+}
+
 /// Secret storage for API keys and other non-OAuth authentication
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AuthSecret {
     /// The secret value (API key, token, etc.)
     pub secret: String,
     /// Key name for this secret
     pub key: String,
+}
+
+/// Hand-written so the secret never reaches a log line.
+impl std::fmt::Debug for AuthSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redact::Redacted;
+        f.debug_struct("AuthSecret")
+            .field("secret", &Redacted)
+            .field("key", &self.key)
+            .finish()
+    }
 }
 impl From<AuthSession> for McpSession {
     fn from(val: AuthSession) -> Self {

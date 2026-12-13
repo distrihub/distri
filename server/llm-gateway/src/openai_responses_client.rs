@@ -296,12 +296,26 @@ pub enum TypedStreamEvent {
 
 // ─── Client ──────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OpenAIResponsesClient {
     client: reqwest::Client,
     base_url: String,
     api_key: String,
     additional_headers: HashMap<String, String>,
+}
+
+/// Shows header names only: a header can carry a credential.
+impl std::fmt::Debug for OpenAIResponsesClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAIResponsesClient")
+            .field("base_url", &self.base_url)
+            .field("api_key", &distri_types::redact::Redacted)
+            .field(
+                "additional_headers",
+                &distri_types::redact::HeaderNames(&self.additional_headers),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenAIResponsesClient {
