@@ -201,11 +201,27 @@ where
 
 pub struct A2AService {
     pub orchestrator: Arc<AgentOrchestrator>,
+    /// The idle limit of the streams `handle` returns (`message/stream`,
+    /// `tasks/resubscribe`); `None` (the default) for none. The HTTP route
+    /// sets [`crate::a2a::A2A_STREAM_MAX_IDLE`]; an in-process caller (a
+    /// bot gateway following a run to its end) keeps none.
+    pub stream_idle: Option<std::time::Duration>,
 }
 
 impl A2AService {
     pub fn new(orchestrator: Arc<AgentOrchestrator>) -> Self {
-        Self { orchestrator }
+        Self {
+            orchestrator,
+            stream_idle: None,
+        }
+    }
+
+    /// Streams from [`Self::handle`] end after `idle` with no frame, unless
+    /// the run is going or waits on this stream's client (see
+    /// [`waiting_on_client`]).
+    pub fn with_stream_idle(mut self, idle: std::time::Duration) -> Self {
+        self.stream_idle = Some(idle);
+        self
     }
 
     // ── High-level JSON-RPC entry ──────────────────────────────────────
@@ -253,7 +269,10 @@ impl A2AService {
                     None => self.initialize_task_inner(input, false).await,
                 };
                 match session {
-                    Ok(session) => Either::Left(Self::run_streaming_session(session)),
+                    Ok(session) => Either::Left(match self.stream_idle {
+                        Some(idle) => self.run_streaming_session_with_idle(session, idle),
+                        None => Self::run_streaming_session(session),
+                    }),
                     Err(e) => stream_err(agent_error_to_jsonrpc(e)),
                 }
             }
@@ -305,7 +324,10 @@ impl A2AService {
                     .prepare_resubscribe_with(input.req.params, req_id.clone(), active)
                     .await
                 {
-                    Ok(session) => Either::Left(Self::run_resubscribe_session(session)),
+                    Ok(session) => Either::Left(match self.stream_idle {
+                        Some(idle) => self.run_resubscribe_session_with_idle(session, idle),
+                        None => Self::run_resubscribe_session(session),
+                    }),
                     Err(e) => stream_err(agent_error_to_jsonrpc(e)),
                 }
             }
@@ -1057,6 +1079,52 @@ impl A2AService {
         self.initialize_task(input).await
     }
 
+    /// [`Self::run_streaming_session`] with its idle limit: it ends after `idle`
+    /// with no frame, with a last `stream_closed` frame, unless the run waits
+    /// on this stream's client (see [`waiting_on_client`]). `message/stream`
+    /// is served this way, with [`crate::a2a::A2A_STREAM_MAX_IDLE`].
+    pub fn run_streaming_session_with_idle(
+        &self,
+        session: StreamingSession,
+        idle: std::time::Duration,
+    ) -> BoxedSseStream {
+        let closing = stream_closed_frame(
+            session.req_id.clone(),
+            session.extensions.is_legacy(),
+            session.task_id.clone(),
+            session.thread_id.clone(),
+        );
+        let probe = client_wait_probe(self.orchestrator.clone(), session.task_id.clone());
+        Box::pin(crate::a2a::end_when_idle_unless_waiting(
+            Self::run_streaming_session(session),
+            idle,
+            probe,
+            closing,
+        ))
+    }
+
+    /// [`Self::run_resubscribe_session`] with the same idle limit as
+    /// [`Self::run_streaming_session_with_idle`].
+    pub fn run_resubscribe_session_with_idle(
+        &self,
+        session: ResubscribeSession,
+        idle: std::time::Duration,
+    ) -> BoxedSseStream {
+        let closing = stream_closed_frame(
+            session.req_id.clone(),
+            session.extensions.is_legacy(),
+            session.task_id.clone(),
+            session.context_id.clone(),
+        );
+        let probe = client_wait_probe(self.orchestrator.clone(), session.task_id.clone());
+        Box::pin(crate::a2a::end_when_idle_unless_waiting(
+            Self::run_resubscribe_session(session),
+            idle,
+            probe,
+            closing,
+        ))
+    }
+
     pub fn run_streaming_session(session: StreamingSession) -> BoxedSseStream {
         let StreamingSession {
             req_id,
@@ -1638,6 +1706,138 @@ impl A2AService {
         tracing::debug!("Executor context in A2AService: {:?}", context);
 
         Ok(context)
+    }
+}
+
+/// The longest an idle stream is held for one client tool call, from when it
+/// was made, whatever its deadline (`external_tool_timeout_secs` has no cap,
+/// and a call may have none): the stream is checked again only when it opens.
+pub const A2A_STREAM_MAX_HOLD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether an idle stream of `task_id` stays open:
+/// - the run waits on its client: a durable pending `ClientTool` call before
+///   its deadline (at most [`A2A_STREAM_MAX_HOLD`] after it was made);
+/// - or the run is going: its queue entry is ready (an answer just woke it,
+///   before the resumed segment's first event) or held by a worker (a silent
+///   tool). On a server without durable runs, a running task, or a step
+///   waiting on its client (G2).
+///
+/// Questions and approvals are answered elsewhere (`/pending-calls/{id}/answer`),
+/// so they do not hold a stream. A lookup that fails holds (the next idle
+/// limit asks again). Access was checked when the stream opened; this only
+/// decides whether it stays open, and tells the client nothing else.
+pub async fn waiting_on_client(
+    orchestrator: &AgentOrchestrator,
+    task_id: &str,
+) -> crate::a2a::IdleCheck {
+    use crate::a2a::{IdleCheck, IdleEnd};
+    let now = chrono::Utc::now();
+    let Some(durable) = &orchestrator.durable else {
+        return non_durable_wait(orchestrator, task_id).await;
+    };
+    let Ok(calls) = durable.pending_calls.list_pending(task_id).await else {
+        return IdleCheck::Hold;
+    };
+    let open: Vec<_> = calls
+        .iter()
+        .filter(|c| c.status == distri_types::PendingStatus::Pending)
+        .collect();
+    let client: Vec<_> = open
+        .iter()
+        .filter(|c| c.kind == distri_types::PendingCallKind::ClientTool)
+        .collect();
+    let hold_until = |c: &distri_types::PendingCall| {
+        let cap = c.created_at
+            + chrono::Duration::from_std(A2A_STREAM_MAX_HOLD).unwrap_or(chrono::Duration::hours(1));
+        c.deadline.map_or(cap, |d| d.min(cap))
+    };
+    if client.iter().any(|c| hold_until(c) > now) {
+        return IdleCheck::Hold;
+    }
+    match durable.run_queue.get_entry(task_id).await {
+        Ok(Some(e)) => {
+            let leased = e.lease_owner.is_some() && e.lease_until.is_some_and(|u| u > now);
+            if e.ready_at.is_some() || leased {
+                return IdleCheck::Hold;
+            }
+        }
+        Ok(None) => {}
+        Err(_) => return IdleCheck::Hold,
+    }
+    IdleCheck::Close {
+        reason: if client.is_empty() {
+            IdleEnd::Idle
+        } else {
+            IdleEnd::Deadline
+        },
+        parked: !open.is_empty(),
+    }
+}
+
+/// [`waiting_on_client`] on a server without durable runs: the task is
+/// running in this process, or a step of it waits on its client (G2).
+async fn non_durable_wait(orchestrator: &AgentOrchestrator, task_id: &str) -> crate::a2a::IdleCheck {
+    use crate::a2a::{IdleCheck, IdleEnd};
+    let status = match orchestrator.stores.task_store.get_task(task_id).await {
+        Ok(Some(t)) => t.status,
+        Ok(None) => return IdleCheck::Close { reason: IdleEnd::Idle, parked: false },
+        Err(_) => return IdleCheck::Hold,
+    };
+    match status {
+        distri_types::TaskStatus::Running => IdleCheck::Hold,
+        distri_types::TaskStatus::InputRequired => {
+            let store = &orchestrator.stores.external_tool_calls_store;
+            if let Ok(ids) = store.list_pending_tool_calls().await {
+                for id in ids {
+                    if let Ok(Some(t)) = store.pending_task_id(&id).await {
+                        if t == task_id {
+                            return IdleCheck::Hold;
+                        }
+                    }
+                }
+            }
+            IdleCheck::Close { reason: IdleEnd::Idle, parked: true }
+        }
+        _ => IdleCheck::Close { reason: IdleEnd::Idle, parked: false },
+    }
+}
+
+fn client_wait_probe(orchestrator: Arc<AgentOrchestrator>, task_id: String) -> crate::a2a::IdleProbe {
+    Arc::new(move || {
+        let orchestrator = orchestrator.clone();
+        let task_id = task_id.clone();
+        Box::pin(async move { waiting_on_client(&orchestrator, &task_id).await })
+    })
+}
+
+/// The last frame of a stream that ended at its idle limit: a status update
+/// (`metadata.type: "stream_closed"`, `reason: "idle" | "deadline"`, not
+/// final; `input-required` when the run is parked, else `working`) saying the
+/// stream ended, not the run. The client follows the run
+/// again through `tasks/resubscribe`.
+fn stream_closed_frame(
+    req_id: Option<serde_json::Value>,
+    legacy: bool,
+    task_id: String,
+    context_id: String,
+) -> impl FnOnce(crate::a2a::IdleEnd, bool) -> Option<Result<SseMessage, std::convert::Infallible>> {
+    move |reason, parked| {
+        let state = if parked {
+            distri_a2a::TaskState::InputRequired
+        } else {
+            distri_a2a::TaskState::Working
+        };
+        let mut update =
+            crate::a2a::mapper::create_task_status_update(task_id, context_id, state, None);
+        let mut meta = distri_a2a::Metadata::new();
+        meta.insert("type".into(), serde_json::json!("stream_closed"));
+        meta.insert("reason".into(), serde_json::json!(reason.as_str()));
+        meta.insert("final".into(), serde_json::Value::Bool(false));
+        update.metadata = Some(meta);
+        Some(Ok(SseMessage::success_frame(
+            req_id,
+            encode(&StreamResponse::StatusUpdate(update), legacy),
+        )))
     }
 }
 

@@ -936,6 +936,7 @@ async fn a2a_handler(
         .unwrap_or_default();
 
     let result = distri_core::a2a::A2AService::new(executor.clone())
+        .with_stream_idle(A2A_STREAM_MAX_IDLE)
         .handle(distri_core::a2a::ServiceRequest {
             agent_id,
             user_id,
@@ -992,9 +993,10 @@ impl A2aStreamLimits {
 }
 
 /// The SSE body of an A2A event stream: a `: keep-alive` comment after every
-/// `keep_alive` of silence, and a clean end after `max_idle` with no data
-/// event (keep-alives are added outside, so they never reset it). Every A2A
-/// SSE response is built here.
+/// `keep_alive` of silence. Every A2A SSE response is built here. The idle
+/// limit is applied to the stream before (keep-alives are added outside it,
+/// so they never reset it): by the A2A service for `message/stream` and
+/// `tasks/resubscribe`, by [`task_events_sse`] for a task's events.
 fn a2a_sse<S, E>(
     stream: S,
     limits: A2aStreamLimits,
@@ -1003,11 +1005,38 @@ where
     S: futures_util::Stream<Item = Result<sse::Event, E>> + 'static,
     E: Into<Box<dyn std::error::Error>> + 'static,
 {
-    Sse::from_stream(distri_core::a2a::end_when_idle(stream, limits.max_idle))
-        .with_keep_alive(limits.keep_alive)
+    Sse::from_stream(stream).with_keep_alive(limits.keep_alive)
 }
 
-/// The `message/stream` SSE body for the A2A service's stream.
+/// A task's event stream: ends after `limits.max_idle` with no event, with a
+/// last `event: stream_closed` frame (`{"type": "stream_closed", "reason"}`),
+/// unless `probe` says the run waits on its client (a parked client tool
+/// call before its deadline), when it stays open.
+fn task_events_sse<S, E>(
+    stream: S,
+    limits: A2aStreamLimits,
+    probe: distri_core::a2a::IdleProbe,
+) -> Sse<impl futures_util::Stream<Item = Result<sse::Event, E>>>
+where
+    S: futures_util::Stream<Item = Result<sse::Event, E>> + 'static,
+    E: Into<Box<dyn std::error::Error>> + 'static,
+{
+    let held = distri_core::a2a::end_when_idle_unless_waiting(
+        stream,
+        limits.max_idle,
+        probe,
+        |reason: distri_core::a2a::IdleEnd, _parked: bool| {
+            let data = json!({ "type": "stream_closed", "reason": reason.as_str() });
+            Some(Ok(sse::Event::Data(
+                sse::Data::new(data.to_string()).event("stream_closed"),
+            )))
+        },
+    );
+    a2a_sse(held, limits)
+}
+
+/// The `message/stream` SSE body for the A2A service's stream (whose idle
+/// limit the service applies: see `A2AService::run_streaming_session_with_idle`).
 fn message_stream_sse<S, E>(
     stream: S,
     limits: A2aStreamLimits,
@@ -1934,7 +1963,18 @@ async fn task_events_handler(
                         serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
                     Ok(sse::Event::Data(sse::Data::new(payload)))
                 });
-            let mut sse = a2a_sse(stream, A2aStreamLimits::DEFAULT).customize();
+            let probe = {
+                let orchestrator = executor.get_ref().clone();
+                let task_id = task_id.clone();
+                std::sync::Arc::new(move || {
+                    let orchestrator = orchestrator.clone();
+                    let task_id = task_id.clone();
+                    Box::pin(async move {
+                        distri_core::a2a::service::waiting_on_client(&orchestrator, &task_id).await
+                    }) as futures_util::future::BoxFuture<'static, _>
+                }) as distri_core::a2a::IdleProbe
+            };
+            let mut sse = task_events_sse(stream, A2aStreamLimits::DEFAULT, probe).customize();
             if !echo.is_empty() {
                 sse = sse.insert_header((distri_a2a::EXTENSIONS_HEADER, echo.join(", ")));
             }
@@ -3203,11 +3243,26 @@ mod tests {
         assert_eq!(A2aStreamLimits::DEFAULT.keep_alive, Duration::from_secs(15));
     }
 
-    /// A parked `message/stream` (and a task's event stream) ends cleanly
-    /// after its idle limit with no data event; keep-alives do not count. The
-    /// client resumes through the task's event stream and is checked again.
+    /// A task's event stream as the route builds its body: the run's events
+    /// as SSE data.
+    fn parked_task_events() -> impl futures_util::Stream<Item = Result<sse::Event, std::convert::Infallible>> {
+        futures_util::stream::once(async {
+            Ok(sse::Event::Data(sse::Data::new("{\"working\":true}")))
+        })
+        .chain(futures_util::stream::pending())
+    }
+
+    fn probe(check: distri_core::a2a::IdleCheck) -> distri_core::a2a::IdleProbe {
+        std::sync::Arc::new(move || {
+            Box::pin(async move { check }) as futures_util::future::BoxFuture<'static, _>
+        })
+    }
+
+    /// A task's event stream whose run waits on nothing ends cleanly after its
+    /// idle limit with no data event (keep-alives do not count), with a last
+    /// `stream_closed` frame. The client resumes and is checked again.
     #[actix_web::test]
-    async fn parked_message_stream_ends_after_its_idle_limit() {
+    async fn an_idle_task_event_stream_ends_with_stream_closed() {
         use std::time::{Duration, Instant};
 
         let idle = Duration::from_millis(150);
@@ -3216,19 +3271,31 @@ mod tests {
             max_idle: idle,
         };
         let started = Instant::now();
-        let mut body = Box::pin(message_stream_sse(parked_message_stream(), limits));
-        let mut data = 0;
+        let mut body = Box::pin(task_events_sse(
+            parked_task_events(),
+            limits,
+            probe(distri_core::a2a::IdleCheck::Close {
+                reason: distri_core::a2a::IdleEnd::Idle,
+                parked: false,
+            }),
+        ));
+        let mut data = Vec::new();
         let mut keep_alives = 0;
         loop {
             match next_frame(&mut body, Duration::from_secs(5)).await {
-                Some(Ok(b)) if b.starts_with(b"data: ") => data += 1,
-                Some(Ok(_)) => keep_alives += 1,
+                Some(Ok(b)) if b.starts_with(b":") => keep_alives += 1,
+                Some(Ok(b)) => data.push(String::from_utf8_lossy(&b).to_string()),
                 Some(Err(e)) => panic!("stream error: {e}"),
                 None => break,
             }
         }
         assert!(started.elapsed() >= idle, "{:?}", started.elapsed());
-        assert_eq!(data, 1);
+        assert_eq!(data.len(), 2, "{data:?}");
+        assert!(
+            data[1].starts_with("event: stream_closed\n")
+                && data[1].contains("\"reason\":\"idle\""),
+            "the last frame says the stream closed: {data:?}"
+        );
         assert!(
             keep_alives >= 2,
             "kept alive until then, and keep-alives did not reset the limit ({keep_alives})"
@@ -3236,9 +3303,34 @@ mod tests {
         assert_eq!(A2aStreamLimits::DEFAULT.max_idle, Duration::from_secs(300));
     }
 
+    /// A task's event stream whose run is parked on its client's tool stays
+    /// open across many idle limits, with keep-alives.
+    #[actix_web::test]
+    async fn a_task_event_stream_waiting_on_its_client_stays_open() {
+        use std::time::Duration;
+
+        let idle = Duration::from_millis(50);
+        let limits = A2aStreamLimits {
+            keep_alive: Duration::from_millis(20),
+            max_idle: idle,
+        };
+        let mut body = Box::pin(task_events_sse(
+            parked_task_events(),
+            limits,
+            probe(distri_core::a2a::IdleCheck::Hold),
+        ));
+        let started = std::time::Instant::now();
+        while started.elapsed() < idle * 8 {
+            match next_frame(&mut body, Duration::from_secs(2)).await {
+                Some(Ok(_)) => {}
+                other => panic!("the stream ended or failed while held: {other:?}"),
+            }
+        }
+    }
+
     /// An active run is never cut: a stream that keeps sending data events
     /// well past the idle limit (each sooner than the limit) stays open until
-    /// the run's own stream ends.
+    /// the run's own stream ends, and the probe is never asked.
     #[actix_web::test]
     async fn an_active_stream_is_not_ended_by_the_idle_limit() {
         use std::time::{Duration, Instant};
@@ -3251,13 +3343,19 @@ mod tests {
         // 12 events 40 ms apart: about 480 ms, nearly five idle limits.
         let active = futures_util::stream::iter(0..12).then(|i| async move {
             tokio::time::sleep(Duration::from_millis(40)).await;
-            Ok::<_, std::convert::Infallible>(distri_core::a2a::SseMessage::new(
-                None,
-                format!("{{\"event\":{i}}}"),
-            ))
+            Ok::<_, std::convert::Infallible>(sse::Event::Data(sse::Data::new(format!(
+                "{{\"event\":{i}}}"
+            ))))
         });
         let started = Instant::now();
-        let mut body = Box::pin(message_stream_sse(active, limits));
+        let mut body = Box::pin(task_events_sse(
+            active,
+            limits,
+            probe(distri_core::a2a::IdleCheck::Close {
+                reason: distri_core::a2a::IdleEnd::Idle,
+                parked: false,
+            }),
+        ));
         let mut data = 0;
         while let Some(frame) = next_frame(&mut body, Duration::from_secs(5)).await {
             let bytes = frame.unwrap_or_else(|e| panic!("stream error: {e}"));
