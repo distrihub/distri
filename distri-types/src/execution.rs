@@ -40,6 +40,20 @@ impl CompactLimits {
     /// kept up to the larger of the run's budget and this, never uncapped.
     pub const PRESERVED_MIN_CHARS: usize = 16_000;
 
+    /// The cap of a client tool's call or result when its definition says it
+    /// waits on a person: the run pins it through compaction, so a big page
+    /// returned by such a tool never pins more than this, whatever the budget.
+    pub const CLIENT_PERSON_MAX_CHARS: usize = 16_000;
+
+    /// `chars` for text and JSON alike, as [`Self::from_tokens`] does.
+    pub fn chars(chars: usize) -> Self {
+        Self {
+            max_text_chars: chars,
+            max_json_chars: chars,
+            json_preview_chars: chars,
+        }
+    }
+
     /// These limits, raised to at least `chars` each.
     pub fn at_least(self, chars: usize) -> Self {
         Self {
@@ -61,12 +75,7 @@ impl CompactLimits {
     /// JSON part up to the budget is kept whole; past it, a preview of the
     /// budget's size.
     pub fn from_tokens(tokens: usize) -> Self {
-        let chars = tokens.saturating_mul(4);
-        Self {
-            max_text_chars: chars,
-            max_json_chars: chars,
-            json_preview_chars: chars,
-        }
+        Self::chars(tokens.saturating_mul(4))
     }
 }
 
@@ -186,23 +195,23 @@ impl ExecutionResult {
     }
 
     pub fn compact_for_history_with(&self, strip_inline_files: bool) -> Self {
-        self.compact_with(strip_inline_files, CompactLimits::HISTORY, &|_| false)
+        self.compact_with(strip_inline_files, CompactLimits::HISTORY, &|_| None)
     }
 
-    /// Compact with explicit size `limits`. A tool call or result whose tool
-    /// name `keep_whole` accepts (a person tool: an approval, an answer) gets
-    /// the larger limits of `limits.at_least(CompactLimits::PRESERVED_MIN_CHARS)`;
-    /// inline files follow `strip_inline_files` as usual.
+    /// Compact with explicit size `limits`. A tool call or result for which
+    /// `preserved` returns limits (a person tool: an approval, an answer) is
+    /// compacted with those instead; inline files follow `strip_inline_files`
+    /// as usual.
     pub fn compact_with(
         &self,
         strip_inline_files: bool,
         limits: CompactLimits,
-        keep_whole: &dyn Fn(&str) -> bool,
+        preserved: &dyn Fn(&str) -> Option<CompactLimits>,
     ) -> Self {
         let max_text_chars = limits.max_text_chars;
         let max_json_chars = limits.max_json_chars;
         let preview_chars = limits.json_preview_chars;
-        let kept = limits.at_least(CompactLimits::PRESERVED_MIN_CHARS);
+        let limits_for = |tool_name: &str| preserved(tool_name).unwrap_or(limits);
 
         fn truncate(value: &str, max: usize) -> String {
             if value.chars().count() <= max {
@@ -243,22 +252,18 @@ impl ExecutionResult {
             .map(|part| match part {
                 Part::Text(text) => Part::Text(truncate(text, max_text_chars)),
                 Part::Data(data) => Part::Data(compact_json(data, max_json_chars)),
-                Part::ToolCall(tool_call) if keep_whole(&tool_call.tool_name) => {
-                    let mut kept_call = tool_call.clone();
-                    kept_call.input = compact_json_with(
-                        &tool_call.input,
-                        kept.max_json_chars,
-                        kept.json_preview_chars,
-                    );
-                    Part::ToolCall(kept_call)
-                }
                 Part::ToolCall(tool_call) => {
+                    let call_limits = limits_for(&tool_call.tool_name);
                     let mut compacted_call = tool_call.clone();
-                    compacted_call.input = compact_json(&tool_call.input, max_json_chars);
+                    compacted_call.input = compact_json_with(
+                        &tool_call.input,
+                        call_limits.max_json_chars,
+                        call_limits.json_preview_chars,
+                    );
                     Part::ToolCall(compacted_call)
                 }
                 Part::ToolResult(tool_result) => {
-                    let whole = keep_whole(&tool_result.tool_name);
+                    let kept = limits_for(&tool_result.tool_name);
                     // Do NOT `filter_for_save()` here. This history is the agent's
                     // OWN working memory — it's re-read in the SAME turn (via
                     // `get_execution_history`) so the agent can act on a tool's
@@ -280,16 +285,12 @@ impl ExecutionResult {
                         .parts
                         .iter()
                         .map(|tool_part| match tool_part {
-                            Part::Text(text) if whole => {
-                                Part::Text(truncate(text, kept.max_text_chars))
-                            }
-                            Part::Data(data) if whole => Part::Data(compact_json_with(
+                            Part::Text(text) => Part::Text(truncate(text, kept.max_text_chars)),
+                            Part::Data(data) => Part::Data(compact_json_with(
                                 data,
                                 kept.max_json_chars,
                                 kept.json_preview_chars,
                             )),
-                            Part::Text(text) => Part::Text(truncate(text, max_text_chars)),
-                            Part::Data(data) => Part::Data(compact_json(data, max_json_chars)),
                             Part::Image(image) if strip_inline_files => Part::Text(
                                 "[Image omitted from history; use artifact/reference if needed]"
                                     .to_string(),
@@ -349,15 +350,15 @@ impl ExecutionResult {
     }
 
     /// Compact for storage within a run's own `limits` (sized from its
-    /// model's window); the calls and results of the tools `keep_whole`
-    /// accepts get at least [`CompactLimits::PRESERVED_MIN_CHARS`]. Keeps inline images and files, as
-    /// [`Self::compact_for_storage`] does.
+    /// model's window); the calls and results of the tools `preserved`
+    /// returns limits for (person tools) are compacted with those. Keeps
+    /// inline images and files, as [`Self::compact_for_storage`] does.
     pub fn compact_for_storage_within(
         &self,
         limits: CompactLimits,
-        keep_whole: &dyn Fn(&str) -> bool,
+        preserved: &dyn Fn(&str) -> Option<CompactLimits>,
     ) -> Self {
-        self.compact_with(false, limits, keep_whole)
+        self.compact_with(false, limits, preserved)
             .with_empty_guard()
     }
 }

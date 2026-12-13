@@ -41,6 +41,7 @@ impl From<ToolExport> for ExternalTool {
             parameters: t.parameters,
             is_final: false,
             prompt: None,
+            waits_on_person: None,
         }
     }
 }

@@ -33,6 +33,24 @@ pub struct ExternalTool {
     /// Detailed usage instructions injected into the system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The client says this tool waits on a person (`"approval"` or
+    /// `"question"`), e.g. a `confirm_plan` the user answers. The run keeps
+    /// its call and result through compaction (capped) and never refuses it
+    /// as a repeated call. It changes nothing else: the client still answers
+    /// the call, and the run parks as for any client tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits_on_person: Option<ClientPersonWait>,
+}
+
+/// What a client tool waits on, when its definition says it waits on a
+/// person ([`ExternalTool::waits_on_person`]).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientPersonWait {
+    /// The person approves or rejects (e.g. a plan).
+    Approval,
+    /// The person answers a question.
+    Question,
 }
 
 #[async_trait::async_trait]
@@ -59,6 +77,10 @@ impl crate::Tool for ExternalTool {
 
     fn prompt(&self) -> Option<String> {
         self.prompt.clone()
+    }
+
+    fn client_waits_on_person(&self) -> Option<ClientPersonWait> {
+        self.waits_on_person
     }
 
     async fn execute(

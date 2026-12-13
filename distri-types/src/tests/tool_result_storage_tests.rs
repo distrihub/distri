@@ -332,7 +332,7 @@ fn a_plan_under_the_budget_is_stored_whole() {
     // 5,000 tokens: a quarter of the 20k fallback window.
     let stored = result
         .compact_for_storage_within(crate::execution::CompactLimits::from_tokens(5_000), &|_| {
-            false
+            None
         });
     assert_eq!(stored_data(&stored), &plan, "stored whole");
 }
@@ -342,9 +342,7 @@ fn a_result_over_the_budget_keeps_a_budget_sized_preview() {
     let plan = course_plan();
     let result = make_result(vec![tool_result("read_course_plan", plan)]);
     let stored = result
-        .compact_for_storage_within(crate::execution::CompactLimits::from_tokens(500), &|_| {
-            false
-        });
+        .compact_for_storage_within(crate::execution::CompactLimits::from_tokens(500), &|_| None);
     let data = stored_data(&stored);
     assert_eq!(data["truncated"], json!(true));
     let preview = data["preview"].as_str().unwrap();
@@ -367,10 +365,16 @@ fn person_tool_results_are_kept_past_the_budget_but_capped() {
         tool_result("ask_user", answer.clone()),
         tool_result("ask_user", json!({"note": "z".repeat(40_000)})),
     ]);
-    let keep = |name: &str| name == "ask_user";
+    // A server person tool: the larger of the budget and PRESERVED_MIN_CHARS.
+    let keep_for = |budget: CompactLimits| {
+        move |name: &str| {
+            (name == "ask_user").then(|| budget.at_least(CompactLimits::PRESERVED_MIN_CHARS))
+        }
+    };
     // A 100-token budget (400 chars) would cut them; a person tool keeps
     // up to PRESERVED_MIN_CHARS.
-    let stored = result.compact_for_storage_within(CompactLimits::from_tokens(100), &keep);
+    let small = CompactLimits::from_tokens(100);
+    let stored = result.compact_for_storage_within(small, &keep_for(small));
     match &stored.parts[0] {
         Part::ToolCall(c) => assert_eq!(c.input["question"].as_str().unwrap().len(), 10_000),
         other => panic!("{other:?}"),
@@ -387,10 +391,80 @@ fn person_tool_results_are_kept_past_the_budget_but_capped() {
     );
 
     // A larger budget raises the cap with it.
-    let roomy = result.compact_for_storage_within(CompactLimits::from_tokens(20_000), &keep);
+    let large = CompactLimits::from_tokens(20_000);
+    let roomy = result.compact_for_storage_within(large, &keep_for(large));
     assert_eq!(
         stored_part_data(&roomy, 2)["note"].as_str().unwrap().len(),
         40_000
+    );
+}
+
+/// T5678: a client tool that declares it waits on a person is capped at
+/// CLIENT_PERSON_MAX_CHARS whatever the budget, so a page it returns cannot
+/// pin more; its small answer is kept whole.
+#[test]
+fn a_declared_client_person_tool_is_capped_at_16k_whatever_the_budget() {
+    use crate::execution::CompactLimits;
+    let answer = json!({"approved": true, "plan": "p".repeat(6_000)});
+    let page = json!({"page": "x".repeat(60_000)});
+    let result = make_result(vec![
+        tool_result("confirm_plan", answer.clone()),
+        tool_result("confirm_plan", page),
+    ]);
+    let keep = |name: &str| {
+        (name == "confirm_plan")
+            .then_some(CompactLimits::chars(CompactLimits::CLIENT_PERSON_MAX_CHARS))
+    };
+    // A 50k-token budget (200k chars) would keep the page whole for an
+    // ordinary tool; the declared tool's cap stays 16k.
+    let stored = result.compact_for_storage_within(CompactLimits::from_tokens(50_000), &keep);
+    assert_eq!(
+        stored_part_data(&stored, 0),
+        &answer,
+        "the answer is kept whole"
+    );
+    let capped = stored_part_data(&stored, 1);
+    assert_eq!(capped["truncated"], json!(true));
+    let preview = capped["preview"].as_str().unwrap();
+    assert!(
+        preview.chars().count() <= CompactLimits::CLIENT_PERSON_MAX_CHARS + 100,
+        "{}",
+        preview.len()
+    );
+}
+
+/// The definition field a client sends: `"waits_on_person": "approval"` or
+/// `"question"`; absent means none, and any other value is refused.
+#[test]
+fn client_tool_definition_parses_waits_on_person() {
+    use crate::{ClientPersonWait, ExternalTool};
+    let tool: ExternalTool = serde_json::from_value(json!({
+        "name": "confirm_plan",
+        "description": "the user confirms the plan",
+        "parameters": {"type": "object"},
+        "waits_on_person": "approval"
+    }))
+    .unwrap();
+    assert_eq!(tool.waits_on_person, Some(ClientPersonWait::Approval));
+    let tool: ExternalTool = serde_json::from_value(json!({
+        "name": "pick", "description": "", "waits_on_person": "question"
+    }))
+    .unwrap();
+    assert_eq!(tool.waits_on_person, Some(ClientPersonWait::Question));
+    let tool: ExternalTool =
+        serde_json::from_value(json!({ "name": "pick", "description": "" })).unwrap();
+    assert_eq!(tool.waits_on_person, None);
+    assert!(
+        serde_json::to_value(&tool)
+            .unwrap()
+            .get("waits_on_person")
+            .is_none()
+    );
+    assert!(
+        serde_json::from_value::<ExternalTool>(json!({
+            "name": "pick", "description": "", "waits_on_person": "anything"
+        }))
+        .is_err()
     );
 }
 

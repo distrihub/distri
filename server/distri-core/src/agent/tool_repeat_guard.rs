@@ -27,9 +27,10 @@ pub fn repeated_call_error(tool_name: &str) -> String {
     format!("You already called {tool_name} with these arguments; use the result above")
 }
 
-/// Whether a call is exempt from the guard: its resolved tool is a server
-/// tool that waits on a person ([`is_person_tool`]). Never by name: a client
-/// or MCP tool called `approval` is guarded like any other.
+/// Whether a call is exempt from the guard: its resolved tool is a person
+/// tool ([`is_person_tool`]): a server tool that waits on a person, or a
+/// client tool whose definition declares it. Never by name: an undeclared
+/// client tool or an MCP tool called `approval` is guarded like any other.
 pub fn is_exempt(tool: Option<&Arc<dyn Tool>>) -> bool {
     tool.is_some_and(|t| is_person_tool(t.as_ref()))
 }

@@ -1477,13 +1477,15 @@ impl ExecutorContext {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
         // A tool result is kept whole up to the run's budget (a share of
-        // the model's window); a person tool's call and result up to the
-        // larger of that budget and `CompactLimits::PRESERVED_MIN_CHARS`.
+        // the model's window); a person tool's call and result up to its
+        // own limits (`PersonTool::storage_limits`).
         let limits =
             distri_types::CompactLimits::from_tokens(self.get_tool_result_token_budget().await);
-        let preserved = self.preserved_tool_names().await;
-        let keep_whole = |name: &str| preserved.contains(name);
-        let compacted = result.compact_for_storage_within(limits, &keep_whole);
+        let preserved =
+            crate::agent::context_size_manager::preserved_tools(&self.get_tools().await);
+        let preserved_limits =
+            |name: &str| preserved.get(name).map(|kind| kind.storage_limits(limits));
+        let compacted = result.compact_for_storage_within(limits, &preserved_limits);
         let exec_entry = ExecutionHistoryEntry {
             thread_id: self.thread_id.clone(),
             task_id: self.task_id.clone(),

@@ -5,30 +5,80 @@ use distri_types::{
     DEFAULT_CONTEXT_SIZE,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-/// Whether `tool` is a server tool that waits on a person
-/// ([`distri_types::Tool::waits_on_person`]): its call and result carry the
-/// user's own word (an approval, an answer). Decided from the resolved tool,
-/// never from its name: a client, external or MCP tool that takes the name
-/// `approval` or `ask_user` is not one.
-pub fn is_person_tool(tool: &dyn distri_types::Tool) -> bool {
-    !tool.is_external() && !tool.is_mcp() && tool.waits_on_person().is_some()
+/// A tool whose call and result carry the user's own word (an approval, an
+/// answer). Decided from the resolved tool, never from its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersonTool {
+    /// A server tool that waits on a person
+    /// ([`distri_types::Tool::waits_on_person`]: `ask_user`, `approval`).
+    Server,
+    /// A client tool whose definition says it waits on a person
+    /// ([`distri_types::ExternalTool::waits_on_person`], e.g. `confirm_plan`).
+    DeclaredClient,
 }
 
-/// The names of the run's person tools ([`is_person_tool`]), resolved as a
-/// call resolves them: the first tool of a name decides. Compaction keeps
-/// their calls and results like the task entry, storage keeps them whole (up
-/// to a cap), and the repeated-call guard never refuses them.
-pub fn preserved_tool_names(tools: &[Arc<dyn distri_types::Tool>]) -> HashSet<String> {
+impl PersonTool {
+    /// The storage limits of this tool's calls and results, for a run whose
+    /// tool results get `budget`: a server person tool the larger of the
+    /// budget and [`distri_types::CompactLimits::PRESERVED_MIN_CHARS`]; a
+    /// declared client tool [`distri_types::CompactLimits::CLIENT_PERSON_MAX_CHARS`]
+    /// whatever the budget, so what the client returns never pins more.
+    pub fn storage_limits(
+        self,
+        budget: distri_types::CompactLimits,
+    ) -> distri_types::CompactLimits {
+        use distri_types::CompactLimits;
+        match self {
+            PersonTool::Server => budget.at_least(CompactLimits::PRESERVED_MIN_CHARS),
+            PersonTool::DeclaredClient => {
+                CompactLimits::chars(CompactLimits::CLIENT_PERSON_MAX_CHARS)
+            }
+        }
+    }
+}
+
+/// Whether `tool` is a person tool, and which: a server tool (not external,
+/// not MCP) whose `waits_on_person` is set, or a client tool whose definition
+/// declares it (`client_waits_on_person`). MCP and integration tools are never
+/// one; a client tool that only takes the name `approval` or `ask_user` is not
+/// one.
+pub fn person_tool(tool: &dyn distri_types::Tool) -> Option<PersonTool> {
+    if tool.is_mcp() {
+        return None;
+    }
+    if tool.is_external() {
+        tool.client_waits_on_person()
+            .map(|_| PersonTool::DeclaredClient)
+    } else {
+        tool.waits_on_person().map(|_| PersonTool::Server)
+    }
+}
+
+/// Whether `tool` is a person tool ([`person_tool`]).
+pub fn is_person_tool(tool: &dyn distri_types::Tool) -> bool {
+    person_tool(tool).is_some()
+}
+
+/// The run's person tools ([`person_tool`]) by name, resolved as a call
+/// resolves them: the first tool of a name decides, so a server tool keeps
+/// its name over a client tool's declaration.
+pub fn preserved_tools(tools: &[Arc<dyn distri_types::Tool>]) -> HashMap<String, PersonTool> {
     let mut seen = HashSet::new();
     tools
         .iter()
         .filter(|t| seen.insert(t.get_name()))
-        .filter(|t| is_person_tool(t.as_ref()))
-        .map(|t| t.get_name())
+        .filter_map(|t| person_tool(t.as_ref()).map(|kind| (t.get_name(), kind)))
         .collect()
+}
+
+/// The names of the run's person tools ([`preserved_tools`]). Compaction
+/// keeps their calls and results like the task entry, storage keeps them
+/// whole (up to a cap), and the repeated-call guard never refuses them.
+pub fn preserved_tool_names(tools: &[Arc<dyn distri_types::Tool>]) -> HashSet<String> {
+    preserved_tools(tools).into_keys().collect()
 }
 
 /// Tokens of the model's window kept for the system prompt, tool schemas and
