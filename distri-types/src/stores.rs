@@ -49,6 +49,9 @@ pub struct CreateTaskInput {
     /// `Executor` and any `RunnerConfig`. Stored as JSONB in Pg /
     /// TEXT in sqlite. Default is `{}` until invoke() is wired.
     pub invocation: serde_json::Value,
+    /// Title, kind, agent, tags, who started it and how. When `agent_id` is
+    /// `None` the store takes the invocation's first target's agent.
+    pub fields: crate::TaskFields,
 }
 
 impl CreateTaskInput {
@@ -63,7 +66,23 @@ impl CreateTaskInput {
             remote: false,
             inner_task_id: None,
             invocation: serde_json::Value::Object(Default::default()),
+            fields: crate::TaskFields::default(),
         }
+    }
+
+    pub fn with_fields(mut self, fields: crate::TaskFields) -> Self {
+        self.fields = fields;
+        self
+    }
+
+    /// The agent the task row records: the given one, else the invocation's
+    /// first target's.
+    pub fn resolved_agent_id(&self) -> Option<String> {
+        self.fields.agent_id.clone().or_else(|| {
+            crate::invocation::Invocation::deserialize(&self.invocation)
+                .ok()
+                .and_then(|i| i.primary_agent_id().map(str::to_string))
+        })
     }
 
     pub fn with_id(mut self, task_id: impl Into<String>) -> Self {
@@ -97,6 +116,86 @@ impl CreateTaskInput {
 }
 
 // Redis and PostgreSQL stores moved to distri-stores crate
+
+/// What `GET /v1/tasks` asks of the store; every filter runs in the database.
+/// All set filters must hold (tags: every one of them).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TaskListFilter {
+    pub thread_id: Option<String>,
+    /// Only these ids (a sub-tree's tasks, resolved by the caller).
+    pub task_ids: Option<Vec<String>>,
+    /// Only these statuses (empty: none match).
+    pub statuses: Option<Vec<crate::TaskStatus>>,
+    pub kind: Option<String>,
+    pub agent_id: Option<String>,
+    /// Only tasks this starter started (`Task::started_by`, as stored).
+    pub started_by: Option<String>,
+    /// Each one `key:value`; a task must carry all of them.
+    pub tags: Vec<String>,
+    /// The record API's `metadata.to`.
+    pub to: Option<String>,
+    /// Only tasks with no parent.
+    pub roots_only: bool,
+    /// Only tasks started as tasks (a kind or a starter), not chat or agent runs.
+    pub started_only: bool,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+impl TaskListFilter {
+    /// Whether `task` (with its stored `invocation`) passes the filter; the
+    /// fallback for stores without SQL, and the reference for those with it.
+    pub fn matches(&self, task: &crate::Task, invocation: &Value) -> bool {
+        if invocation
+            .get("thread_messages")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        if self.thread_id.as_ref().is_some_and(|t| *t != task.thread_id) {
+            return false;
+        }
+        if self.roots_only && task.parent_task_id.is_some() {
+            return false;
+        }
+        if self.started_only && task.kind.is_none() && task.started_by.is_none() {
+            return false;
+        }
+        if self.task_ids.as_ref().is_some_and(|ids| !ids.contains(&task.id)) {
+            return false;
+        }
+        if self
+            .statuses
+            .as_ref()
+            .is_some_and(|s| !s.contains(&task.status))
+        {
+            return false;
+        }
+        if self.kind.is_some() && self.kind != task.kind {
+            return false;
+        }
+        if self.agent_id.is_some() && self.agent_id != task.agent_id {
+            return false;
+        }
+        if self.started_by.is_some() && self.started_by != task.started_by {
+            return false;
+        }
+        if !self.tags.iter().all(|t| task.tags.contains(t)) {
+            return false;
+        }
+        if let Some(to) = self.to.as_deref() {
+            let stored = invocation
+                .get(crate::invocation::RECORD_METADATA_KEY)
+                .and_then(|m| m.get("to"))
+                .and_then(Value::as_str);
+            if stored != Some(to) {
+                return false;
+            }
+        }
+        true
+    }
+}
 
 /// Filter for listing threads
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, JsonSchema)]
@@ -333,6 +432,14 @@ pub trait TaskStore: Send + Sync {
             updated_at: chrono::Utc::now().timestamp_millis(),
             thread_id: input.thread_id.clone(),
             parent_task_id: input.parent_task_id.clone(),
+            title: input.fields.title.clone(),
+            kind: input.fields.kind.clone(),
+            agent_id: input.resolved_agent_id(),
+            tags: input.fields.tags.clone(),
+            started_by: input.fields.started_by.clone(),
+            via: input.fields.via.clone(),
+            n: None,
+            outputs: Vec::new(),
         }
     }
 
@@ -418,6 +525,37 @@ pub trait TaskStore: Send + Sync {
             .collect())
     }
 
+    /// Add `outputs` to the task's (an output with the same kind and id is
+    /// replaced). Default: kept nowhere.
+    async fn append_task_outputs(
+        &self,
+        _task_id: &str,
+        _outputs: &[crate::TaskOutput],
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    /// One page of tasks matching `filter`, newest `updated_at` first, each
+    /// with its stored invocation. Stores with a database override this so
+    /// the filters run there; this fallback filters in memory.
+    async fn list_tasks_filtered(
+        &self,
+        filter: &TaskListFilter,
+    ) -> anyhow::Result<Vec<(Task, serde_json::Value)>> {
+        let mut rows: Vec<_> = self
+            .list_tasks_with_invocation(filter.thread_id.as_deref())
+            .await?
+            .into_iter()
+            .filter(|(t, inv)| filter.matches(t, inv))
+            .collect();
+        rows.sort_by_key(|(t, _)| std::cmp::Reverse(t.updated_at));
+        Ok(rows
+            .into_iter()
+            .skip(filter.offset as usize)
+            .take(filter.limit as usize)
+            .collect())
+    }
+
     /// One page of runs (`GET /v1/runs`): the root tasks matching `query`,
     /// newest activity anywhere in the run first, `limit + 1` of them so the
     /// caller can set `has_more`, plus every descendant of each. Each row
@@ -472,6 +610,23 @@ pub struct TaskWithActivity {
     pub activity: TaskActivity,
 }
 
+impl TaskWithActivity {
+    /// One `agent_id` and one `title` on the wire: the task's own columns
+    /// win, the invocation's fill in (both flatten to the same keys).
+    pub fn settle(&mut self) {
+        if self.task.agent_id.is_none() {
+            self.task.agent_id = self.activity.agent_id.take();
+        } else {
+            self.activity.agent_id = None;
+        }
+        if self.task.title.is_none() {
+            self.task.title = self.activity.title.take();
+        } else {
+            self.activity.title = None;
+        }
+    }
+}
+
 /// See [`TaskStore::task_activity`].
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TaskActivity {
@@ -484,11 +639,11 @@ pub struct TaskActivity {
     /// The agent that ran this task: the registered name for a named target,
     /// `_adhoc_base` for an ad-hoc worker. Read from the task's stored
     /// invocation, so `None` for root tasks (no invocation) and old rows.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     /// The caller's label for a helper (`invoke_agent`'s `title`), also from
     /// the stored invocation. `None` when the caller gave none.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Caller-supplied metadata of a task written through the record API
     /// (`POST /v1/threads/{thread_id}/tasks`), from the stored invocation.

@@ -454,6 +454,7 @@ async fn register_workflow(orch: &AgentOrchestrator, name: &str, def: serde_json
             scope: Some("{input.account}".into()),
             ..Default::default()
         }),
+        task: None,
     };
     orch.stores
         .agent_store

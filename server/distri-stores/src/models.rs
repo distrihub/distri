@@ -98,6 +98,16 @@ pub struct TaskModel {
     pub inner_task_id: Option<String>,
     pub ended_at: Option<i64>,
     pub invocation: String,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub agent_id: Option<String>,
+    /// JSON array of strings.
+    pub tags: String,
+    pub started_by: Option<String>,
+    pub via: Option<String>,
+    pub n: Option<i64>,
+    /// JSON array of `TaskOutput`.
+    pub outputs: String,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -112,6 +122,14 @@ pub struct NewTaskModel<'a> {
     pub remote: bool,
     pub inner_task_id: Option<&'a str>,
     pub invocation: &'a str,
+    pub title: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub agent_id: Option<&'a str>,
+    pub tags: &'a str,
+    pub started_by: Option<&'a str>,
+    pub via: Option<&'a str>,
+    pub n: Option<i64>,
+    pub outputs: &'a str,
 }
 
 #[derive(Debug, Clone, AsChangeset)]

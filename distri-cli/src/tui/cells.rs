@@ -304,6 +304,7 @@ fn log_line(level: LogLevel, line: &str, w: u16) -> Vec<Line<'static>> {
 fn state_badge(state: RunState) -> (&'static str, Color) {
     match state {
         RunState::NeedsInput => ("● needs you", Color::Yellow),
+        RunState::Queued => ("○ queued", Color::Gray),
         RunState::Working => ("◐ working", Color::Cyan),
         RunState::Done => ("✓ done", Color::Green),
         RunState::Failed => ("✗ failed", Color::LightRed),

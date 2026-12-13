@@ -7,6 +7,8 @@ mod provider_store_test;
 #[cfg(test)]
 mod record_task_test;
 #[cfg(test)]
+mod task_fields_test;
+#[cfg(test)]
 mod thread_tokens_test;
 use std::{collections::HashMap, fmt::Display, sync::Arc};
 
@@ -161,7 +163,27 @@ fn to_task(model: TaskModel) -> Task {
         status: task_status_from_str(&model.status),
         created_at: model.created_at,
         updated_at: model.updated_at,
+        title: model.title,
+        kind: model.kind,
+        agent_id: model.agent_id,
+        tags: serde_json::from_str(&model.tags).unwrap_or_default(),
+        started_by: model.started_by,
+        via: model.via,
+        n: model.n,
+        outputs: serde_json::from_str(&model.outputs).unwrap_or_default(),
     }
+}
+
+/// `value` with LIKE's wildcards and the escape character escaped (`\\`).
+fn like_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn to_thread(model: ThreadModel) -> Thread {
@@ -1829,10 +1851,13 @@ where
             .task_id
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let status = input.status.unwrap_or(TaskStatus::Pending);
+        let status = input.status.clone().unwrap_or(TaskStatus::Pending);
         let now = Utc::now().timestamp_millis();
         let invocation_text =
             serde_json::to_string(&input.invocation).context("failed to serialize invocation")?;
+        let agent_id = input.resolved_agent_id();
+        let tags_text =
+            serde_json::to_string(&input.fields.tags).context("failed to serialize tags")?;
 
         let new_task = NewTaskModel {
             id: &task_id,
@@ -1844,6 +1869,14 @@ where
             remote: input.remote,
             inner_task_id: input.inner_task_id.as_deref(),
             invocation: &invocation_text,
+            title: input.fields.title.as_deref(),
+            kind: input.fields.kind.as_deref(),
+            agent_id: agent_id.as_deref(),
+            tags: &tags_text,
+            started_by: input.fields.started_by.as_deref(),
+            via: input.fields.via.as_deref(),
+            n: None,
+            outputs: "[]",
         };
 
         diesel::insert_into(tasks::table)
@@ -1851,6 +1884,22 @@ where
             .execute(&mut connection)
             .await
             .context("failed to insert task")?;
+        // The short number: one more than the largest so far, given in one
+        // statement so two inserts never take the same one.
+        diesel::sql_query(
+            "UPDATE tasks SET n = (SELECT COALESCE(MAX(n), 0) + 1 FROM tasks) WHERE id = ?",
+        )
+        .bind::<diesel::sql_types::Text, _>(&task_id)
+        .execute(&mut connection)
+        .await
+        .context("failed to number the task")?;
+        let n: Option<i64> = tasks::table
+            .find(&task_id)
+            .select(tasks::n)
+            .first(&mut connection)
+            .await
+            .context("failed to read the task number")?;
+        let n = n.unwrap_or_default();
 
         Ok(Task {
             id: task_id,
@@ -1859,6 +1908,14 @@ where
             status,
             created_at: now,
             updated_at: now,
+            title: input.fields.title,
+            kind: input.fields.kind,
+            agent_id,
+            tags: input.fields.tags,
+            started_by: input.fields.started_by,
+            via: input.fields.via,
+            n: Some(n),
+            outputs: Vec::new(),
         })
     }
 
@@ -1994,6 +2051,7 @@ where
                 status: TaskStatus::Canceled,
                 created_at: r.created_at,
                 updated_at: r.updated_at,
+                ..Default::default()
             })
             .collect())
     }
@@ -2087,6 +2145,106 @@ where
             .collect())
     }
 
+    async fn append_task_outputs(
+        &self,
+        task_id: &str,
+        outputs: &[distri_types::TaskOutput],
+    ) -> Result<()> {
+        let mut connection = self.conn().await?;
+        let current: Option<String> = tasks::table
+            .find(task_id)
+            .select(tasks::outputs)
+            .first(&mut connection)
+            .await
+            .optional()
+            .context("failed to read task outputs")?;
+        let Some(current) = current else {
+            return Ok(());
+        };
+        let merged = distri_types::TaskOutput::merge(
+            serde_json::from_str(&current).unwrap_or_default(),
+            outputs.to_vec(),
+        );
+        diesel::update(tasks::table.find(task_id))
+            .set(tasks::outputs.eq(serde_json::to_string(&merged)?))
+            .execute(&mut connection)
+            .await
+            .context("failed to keep task outputs")?;
+        Ok(())
+    }
+
+    async fn list_tasks_filtered(
+        &self,
+        filter: &distri_types::stores::TaskListFilter,
+    ) -> Result<Vec<(Task, JsonValue)>> {
+        let mut connection = self.conn().await?;
+        let mut query = tasks::table.into_boxed();
+        // JSON is stored as compact text, so a key/value pair has one exact
+        // spelling; LIKE keeps the query the same on either backend.
+        query = query.filter(tasks::invocation.not_like("%\"thread_messages\":true%"));
+        if let Some(thread_id) = filter.thread_id.as_deref() {
+            query = query.filter(tasks::thread_id.eq(thread_id.to_string()));
+        }
+        if let Some(ids) = filter.task_ids.as_ref() {
+            query = query.filter(tasks::id.eq_any(ids.clone()));
+        }
+        if filter.roots_only {
+            query = query.filter(tasks::parent_task_id.is_null());
+        }
+        if filter.started_only {
+            query = query.filter(tasks::kind.is_not_null().or(tasks::started_by.is_not_null()));
+        }
+        if let Some(statuses) = filter.statuses.as_ref() {
+            let names: Vec<&str> = statuses.iter().map(task_status_to_str).collect();
+            query = query.filter(tasks::status.eq_any(names));
+        }
+        if let Some(kind) = filter.kind.as_deref() {
+            query = query.filter(tasks::kind.eq(kind.to_string()));
+        }
+        if let Some(started_by) = filter.started_by.as_deref() {
+            query = query.filter(tasks::started_by.eq(started_by.to_string()));
+        }
+        if let Some(agent_id) = filter.agent_id.as_deref() {
+            query = query.filter(tasks::agent_id.eq(agent_id.to_string()));
+        }
+        // sqlite's LIKE ignores ASCII case: it narrows, the exact check below decides.
+        for tag in &filter.tags {
+            let quoted = serde_json::to_string(tag).context("failed to encode tag")?;
+            query = query.filter(
+                tasks::tags
+                    .like(format!("%{}%", like_escape(&quoted)))
+                    .escape('\\'),
+            );
+        }
+        if let Some(to) = filter.to.as_deref() {
+            let pair = format!("\"to\":{}", serde_json::to_string(to)?);
+            query = query.filter(
+                tasks::invocation
+                    .like(format!("%{}%", like_escape(&pair)))
+                    .escape('\\'),
+            );
+        }
+        let rows = query
+            .order((tasks::updated_at.desc(), tasks::id.asc()))
+            .offset(filter.offset as i64)
+            .limit(filter.limit as i64)
+            .load::<TaskModel>(&mut connection)
+            .await
+            .context("failed to list tasks")?;
+        Ok(rows
+            .into_iter()
+            .map(|m| {
+                let invocation = invocation_value(&m.invocation);
+                (to_task(m), invocation)
+            })
+            // LIKE may also hit a nested `to` or a tag in another case; the
+            // exact check drops those.
+            .filter(|(t, inv)| {
+                (filter.to.is_none() && filter.tags.is_empty()) || filter.matches(t, inv)
+            })
+            .collect())
+    }
+
     async fn list_run_tasks(
         &self,
         query: &distri_types::RunListQuery,
@@ -2151,6 +2309,7 @@ where
                 status: task_status_from_str(&r.status),
                 created_at: r.created_at,
                 updated_at: r.updated_at,
+                ..Default::default()
             })
             .collect())
     }

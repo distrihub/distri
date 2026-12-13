@@ -39,6 +39,7 @@ async fn register(orch: &Arc<AgentOrchestrator>, name: &str, definition: serde_j
         connections: vec![],
         tools: None,
         memory: None,
+        task: None,
     };
     orch.stores
         .agent_store

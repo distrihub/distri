@@ -662,6 +662,135 @@ pub struct Task {
     pub status: TaskStatus,
     pub created_at: i64,
     pub updated_at: i64,
+    /// What the task is, in plain words ("Create lessons: unit 3, 1A").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The kind it was started as: the agent file's `[task] kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The agent that runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// Labels, each `key:value` (or a bare word).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Who started it: the member's user id or the end user's key, set from
+    /// the token by the start route, never from a parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// How it was started (`api`, `batch`, `chat`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    /// Short number, rising per workspace (per store in the standalone server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<i64>,
+    /// What the task made elsewhere: each tool result's top-level `outputs`. A cache of
+    /// those tool results (merged by kind+id as they come), stored so a list need not
+    /// rebuild it from the thread's events.
+    #[serde(default)]
+    pub outputs: Vec<TaskOutput>,
+}
+
+/// One thing a task made, named by a tool result's top-level `outputs`
+/// (`{"outputs": [{"kind": "lesson", "id": "42", "title": "…", "url": "…"}]}`).
+#[derive(Debug, Serialize, Deserialize, Clone, JsonSchema, Default, ToSchema, PartialEq)]
+pub struct TaskOutput {
+    pub kind: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl TaskOutput {
+    /// The `outputs` a tool result names: a data part's `outputs`, or a text
+    /// part's when the text is a JSON object. An entry without a `kind` and an
+    /// `id` is skipped; a numeric id is kept as text. At most [`Self::MAX_OUTPUTS`].
+    pub fn in_parts(parts: &[Part]) -> Vec<TaskOutput> {
+        let mut found = Vec::new();
+        for part in parts {
+            let value = match part {
+                Part::Data(v) => Some(v.clone()),
+                Part::Text(t) if t.trim_start().starts_with('{') => serde_json::from_str(t).ok(),
+                _ => None,
+            };
+            if let Some(list) = value
+                .as_ref()
+                .and_then(|v| v.get("outputs"))
+                .and_then(Value::as_array)
+            {
+                found.extend(list.iter().filter_map(Self::from_value));
+            }
+        }
+        found.truncate(Self::MAX_OUTPUTS);
+        found
+    }
+
+    /// An entry a tool result names, when it is well formed: `kind` and `id` of at most
+    /// [`Self::MAX_FIELD`] characters, a `title` cut to that length, and a `url` only when
+    /// it is `https:` or `http:` (a tool result is not trusted: clients render the url as
+    /// a link, so a `javascript:` url is dropped).
+    fn from_value(v: &Value) -> Option<TaskOutput> {
+        let text = |k: &str| match v.get(k)? {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        };
+        let short = |s: String| (s.chars().count() <= Self::MAX_FIELD).then_some(s);
+        let url = text("url").filter(|u| {
+            let lower = u.trim().to_ascii_lowercase();
+            u.len() <= Self::MAX_URL && (lower.starts_with("https://") || lower.starts_with("http://"))
+        });
+        Some(TaskOutput {
+            kind: short(text("kind")?)?,
+            id: short(text("id")?)?,
+            title: text("title").map(|t| t.chars().take(Self::MAX_FIELD).collect()),
+            url,
+        })
+    }
+
+    /// Longest `kind`, `id` and `title`.
+    pub const MAX_FIELD: usize = 200;
+    /// Longest `url`.
+    pub const MAX_URL: usize = 2048;
+    /// Most outputs one task keeps.
+    pub const MAX_OUTPUTS: usize = 100;
+
+    /// `existing` with `new` added; an output already there (same kind and id)
+    /// is replaced in place. At most [`Self::MAX_OUTPUTS`] are kept: new ones past
+    /// that are dropped.
+    pub fn merge(mut existing: Vec<TaskOutput>, new: Vec<TaskOutput>) -> Vec<TaskOutput> {
+        for out in new {
+            match existing
+                .iter()
+                .position(|e| e.kind == out.kind && e.id == out.id)
+            {
+                Some(i) => existing[i] = out,
+                None if existing.len() < Self::MAX_OUTPUTS => existing.push(out),
+                None => {}
+            }
+        }
+        existing
+    }
+}
+
+/// The descriptive fields a task is created with ([`Task::title`] …
+/// [`Task::via`]); the store assigns [`Task::n`].
+#[derive(Debug, Serialize, Deserialize, Clone, JsonSchema, Default, ToSchema, PartialEq)]
+pub struct TaskFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// Lifecycle state of a task. Snake-case in JSON to match the
