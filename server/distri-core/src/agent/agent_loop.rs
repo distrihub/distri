@@ -761,16 +761,8 @@ impl AgentLoop {
             context
                 .update_status(crate::types::TaskStatus::Failed)
                 .await;
-            let history = context.get_execution_history().await;
-            context
-                .emit(AgentEventType::RunFinished {
-                    success: false,
-                    total_steps: history.len(),
-                    failed_steps: history.iter().filter(|r| r.is_failed()).count(),
-                    usage: Some(context.get_total_usage().await),
-                    context_budget: Some(context.get_usage().await.context_budget.clone()),
-                })
-                .await;
+            // Only RunError: the A2A stream ends at the run's first terminal
+            // event, so a RunFinished before it would hide the reason.
             context
                 .emit(AgentEventType::RunError {
                     message: message.clone(),
