@@ -1,6 +1,6 @@
 -- Task fields (sqlite): a task's title, kind, agent, labels, who started it,
 -- how, a short number and its outputs. Tags are a JSON array of "key:value" strings.
--- Postgres twin: distri-cloud pg_migrations/20261212000000_task_fields.
+-- Postgres twin: distri-cloud pg_migrations/20261212100000_task_fields.
 
 ALTER TABLE tasks ADD COLUMN title TEXT;
 ALTER TABLE tasks ADD COLUMN kind TEXT;
