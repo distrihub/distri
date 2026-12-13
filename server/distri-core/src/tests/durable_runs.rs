@@ -739,7 +739,10 @@ async fn s2b_idle_ended_stream_then_late_answer_and_resubscribe() {
         Opts::default(),
     )
     .await;
-    let idle = Duration::from_millis(300);
+    // Long enough that the turn before the park (a scripted LLM call) never takes
+    // it under a full parallel test run: at 300 ms the stream sometimes ended
+    // idle before the park frame, and the test failed on a loaded runner.
+    let idle = Duration::from_secs(2);
 
     // The first stream, wrapped as the route wraps it, with a short limit.
     let req = request(
@@ -782,13 +785,13 @@ async fn s2b_idle_ended_stream_then_late_answer_and_resubscribe() {
         first
             .iter()
             .any(|f| f["result"]["metadata"]["type"] == "run_parked"),
-        "the first stream saw the park"
+        "the first stream saw the park: {first:?}"
     );
     assert!(
         !first.iter().any(|f| f["result"]["final"] == json!(true)),
         "the idle end is not a terminal frame: {first:?}"
     );
-    tokio::time::sleep(idle * 2).await;
+    tokio::time::sleep(idle).await;
     assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
     assert_eq!(h.llm.calls(), 1, "nothing ran while parked");
 
