@@ -778,9 +778,7 @@ pub(crate) async fn run_agent_child(
     }
     let sub_ctx = Arc::new(child);
 
-    let result = orchestrator
-        .execute_stream(agent_id, sub_message, sub_ctx, None)
-        .await;
+    let result = execute_child_boxed(orchestrator, agent_id, sub_message, sub_ctx).await;
 
     match result {
         Ok(invoke_result) => {
@@ -797,6 +795,26 @@ pub(crate) async fn run_agent_child(
             agent_id, e
         ))),
     }
+}
+
+/// The child run on the heap. `execute_stream`'s future is large (about 1 MiB in a
+/// debug build); awaited inline it lands in this step's future, and in every future
+/// that awaits it, which nearly overflowed a tokio worker's stack (cloud's
+/// test_bots_lane_s). Kept out of line so the caller only holds the box.
+#[inline(never)]
+fn execute_child_boxed<'a>(
+    orchestrator: &'a Arc<crate::agent::AgentOrchestrator>,
+    agent_id: &'a str,
+    message: crate::types::Message,
+    context: Arc<ExecutorContext>,
+) -> std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<crate::agent::InvokeResult, crate::AgentError>>
+            + Send
+            + 'a,
+    >,
+> {
+    Box::pin(orchestrator.execute_stream(agent_id, message, context, None))
 }
 
 /// A nested workflow's summary as the step's output (`{workflow, status, steps: {id: result}}`),
@@ -1093,5 +1111,21 @@ mod llm_json_tests {
         assert_eq!(e, "workflow nesting: a → b → a is a cycle");
         let deep: Vec<String> = (0..=MAX_WORKFLOW_NESTING).map(|i| format!("w{i}")).collect();
         assert!(nesting_error(&deep, "x").unwrap().contains("deeper than 5"));
+    }
+}
+
+#[cfg(test)]
+mod agent_child_stack_tests {
+    use super::*;
+
+    /// T5736: the child run is boxed, so an agent step's future stays small and a
+    /// workflow nested in a bot's run doesn't overflow a tokio worker's stack.
+    /// Unboxed, `execute_stream` alone made this future about 1 MiB in debug.
+    #[test]
+    fn an_agent_steps_future_is_small() {
+        let context = Arc::new(ExecutorContext::default());
+        let fut = run_agent_child(&context, "agent", "hi".to_string(), None, "step");
+        let size = std::mem::size_of_val(&fut);
+        assert!(size < 16 * 1024, "run_agent_child's future is {size} bytes");
     }
 }
