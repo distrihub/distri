@@ -222,6 +222,15 @@ pub fn pending_answer_of(call: &PendingCall, response: &ToolResponse) -> Pending
             _ => {}
         }
     }
+    resolve_answer(call, answer)
+}
+
+/// The same reading on every path (`/answer`, complete-tool, A2A): a text
+/// that is one of the question's choices is that choice; a plain yes/no text
+/// answers an approval.
+pub fn resolve_answer(call: &PendingCall, mut answer: PendingAnswer) -> PendingAnswer {
+    use distri_types::PendingCallKind;
+    use serde_json::Value;
     let text = answer.text.as_deref().map(str::trim).unwrap_or("");
     match call.kind {
         PendingCallKind::Question if answer.choice.is_none() && !text.is_empty() => {
@@ -405,7 +414,8 @@ impl AgentOrchestrator {
                 id.to_string(),
             )));
         }
-        let result = answer_result(&call, answer)?;
+        let answer = resolve_answer(&call, answer.clone());
+        let result = answer_result(&call, &answer)?;
         let tool_name = call.tool_name.clone().unwrap_or_default();
         let response = ToolResponse::from_parts(
             id.to_string(),
@@ -518,6 +528,18 @@ impl AgentOrchestrator {
 
 #[cfg(test)]
 mod answer_tests {
+    #[test]
+    fn a_choice_typed_as_text_is_the_choice_on_every_path() {
+        let call = call(
+            PendingCallKind::Question,
+            serde_json::json!({"question": "Which?", "choices": ["quiz", "memory"], "allow_text": false}),
+        );
+        let a = super::resolve_answer(&call, a(Some(" quiz "), None, None));
+        assert_eq!(a.choice.as_deref(), Some("quiz"));
+        assert!(a.text.is_none());
+        assert!(super::answer_result(&call, &a).is_ok());
+    }
+
     use super::*;
     use distri_types::{PendingCallKind, PendingStatus};
     use serde_json::json;
