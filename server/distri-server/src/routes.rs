@@ -2475,10 +2475,10 @@ async fn complete_tool_handler(
             }))
         }
         Err(e) => {
-            let mut builder = if e.http_status() == 409 {
-                HttpResponse::Conflict()
-            } else {
-                HttpResponse::BadRequest()
+            let mut builder = match e.http_status() {
+                409 => HttpResponse::Conflict(),
+                403 => HttpResponse::Forbidden(),
+                _ => HttpResponse::BadRequest(),
             };
             builder.json(json!({
                 "success": false,
