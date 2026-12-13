@@ -1472,6 +1472,55 @@ impl ExecutorContext {
         }
     }
 
+    /// Store the tool results a client sends in a message (not through
+    /// `complete_tool_call`). Only the answer to an open call of this task is
+    /// stored: a call the model made here that has no result yet, once, under
+    /// the call's own name. Any other result (an id no call has, a call
+    /// already answered, such as a server question's) is dropped, never
+    /// stored as sent. Returns how many were stored.
+    pub async fn store_client_tool_results(
+        &self,
+        step_id: &str,
+        parts: Vec<Part>,
+    ) -> Result<usize, AgentError> {
+        let entries = self.get_scratchpad_entries().await.unwrap_or_default();
+        let mut open = crate::agent::context_size_manager::open_calls(&entries);
+        let accepted: Vec<Part> = parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::ToolResult(mut r) => match open.remove(&r.tool_call_id) {
+                    Some(name) => {
+                        r.tool_name = name;
+                        Some(Part::ToolResult(r))
+                    }
+                    None => {
+                        tracing::warn!(
+                            task_id = %self.task_id,
+                            tool_call_id = %r.tool_call_id,
+                            tool_name = %r.tool_name,
+                            "client tool result for no open call of this task dropped"
+                        );
+                        None
+                    }
+                },
+                _ => None,
+            })
+            .collect();
+        if accepted.is_empty() {
+            return Ok(0);
+        }
+        let stored = accepted.len();
+        self.store_execution_result(&ExecutionResult {
+            step_id: step_id.to_string(),
+            status: distri_types::ExecutionStatus::Success,
+            parts: accepted,
+            timestamp: chrono::Utc::now().timestamp_millis(),
+            reason: None,
+        })
+        .await?;
+        Ok(stored)
+    }
+
     /// Store execution result compacted in the scratchpad.
     pub async fn store_execution_result(&self, result: &ExecutionResult) -> Result<(), AgentError> {
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);

@@ -227,11 +227,13 @@ type Slot = (usize, usize);
 /// The parts of `entries` (by entry index) that compaction must keep, each
 /// entry reduced to them:
 ///
-/// - A call is known by its id from the calls the model made (a `ToolCall`
-///   part or a plan step's call); its kind comes from that call's tool name
-///   in `preserved`. A result is pinned only for a known call, and under the
-///   call's name: the name and id a client puts on its result decide
-///   nothing (a result labelled `ask_user` is not a server answer).
+/// - A call's kind comes from its tool name in `preserved` (calls are the
+///   model's: a `ToolCall` part or a plan step's call). A result is pinned
+///   only in the same entry as its call (the engine writes a step's calls
+///   and results together, inline and on a durable fold), under the call's
+///   name: the name and id a client puts on a result decide nothing (a
+///   result labelled `ask_user` is not a server answer, and a result sent
+///   later reusing a call's id is not that call's answer).
 /// - Per call id, only the newest copy of the call (a plan step's call and
 ///   the step's `ToolCall` part are the same input) and the newest result
 ///   are kept: a reused id takes one slot and one copy.
@@ -253,33 +255,19 @@ pub fn pinned_parts(
     }
     let cap = CompactLimits::CLIENT_PERSON_MAX_CHARS;
 
-    // The model's calls: id -> tool name (the newest call of an id wins).
-    let mut call_names: HashMap<&str, &str> = HashMap::new();
-    for (_, entry) in entries {
-        match &entry.entry_type {
-            ScratchpadEntryType::Execution(exec) => {
-                for part in &exec.execution_result.parts {
-                    if let Part::ToolCall(c) = part {
-                        call_names.insert(&c.tool_call_id, &c.tool_name);
-                    }
-                }
-            }
-            ScratchpadEntryType::PlanStep(step) => {
-                if let Action::ToolCalls { tool_calls } = &step.action {
-                    for c in tool_calls {
-                        call_names.insert(&c.tool_call_id, &c.tool_name);
-                    }
-                }
-            }
-            _ => {}
-        }
+    let kind_of_tool = |name: &str| preserved.get(name).copied();
+    // The calls the model made in one execution entry: id -> tool name. The
+    // engine writes a step's calls and their results in one entry (inline
+    // and on a durable fold), so a result counts only next to its call.
+    fn entry_calls(parts: &[Part]) -> HashMap<String, String> {
+        parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::ToolCall(c) => Some((c.tool_call_id.clone(), c.tool_name.clone())),
+                _ => None,
+            })
+            .collect()
     }
-    let kind_of = |id: &str| {
-        call_names
-            .get(id)
-            .and_then(|name| preserved.get(*name))
-            .copied()
-    };
 
     // Newest first: pick the call and result copies to keep.
     let mut kept_call: HashMap<&str, Slot> = HashMap::new();
@@ -303,13 +291,22 @@ pub fn pinned_parts(
     for (position, (_, entry)) in entries.iter().enumerate().rev() {
         match &entry.entry_type {
             ScratchpadEntryType::Execution(exec) => {
+                let calls_here = entry_calls(&exec.execution_result.parts);
                 for (i, part) in exec.execution_result.parts.iter().enumerate().rev() {
-                    let (id, is_call) = match part {
-                        Part::ToolCall(c) => (c.tool_call_id.as_str(), true),
-                        Part::ToolResult(r) => (r.tool_call_id.as_str(), false),
+                    let (id, kind, is_call) = match part {
+                        Part::ToolCall(c) => {
+                            (c.tool_call_id.as_str(), kind_of_tool(&c.tool_name), true)
+                        }
+                        Part::ToolResult(r) => (
+                            r.tool_call_id.as_str(),
+                            calls_here
+                                .get(&r.tool_call_id)
+                                .and_then(|name| kind_of_tool(name)),
+                            false,
+                        ),
                         _ => continue,
                     };
-                    let Some(kind) = kind_of(id) else { continue };
+                    let Some(kind) = kind else { continue };
                     let slots = if is_call {
                         &mut kept_call
                     } else {
@@ -324,7 +321,9 @@ pub fn pinned_parts(
                 if let Action::ToolCalls { tool_calls } = &step.action {
                     for (i, c) in tool_calls.iter().enumerate().rev() {
                         let id = c.tool_call_id.as_str();
-                        let Some(kind) = kind_of(id) else { continue };
+                        let Some(kind) = kind_of_tool(&c.tool_name) else {
+                            continue;
+                        };
                         if !kept_call.contains_key(id) && admit(id, kind, &mut declared_ids) {
                             kept_call.insert(id, (position, i));
                         }
@@ -375,6 +374,7 @@ pub fn pinned_parts(
             ScratchpadEntryType::Execution(exec) => {
                 let before = exec.execution_result.parts.len();
                 let parts = std::mem::take(&mut exec.execution_result.parts);
+                let calls_here = entry_calls(&parts);
                 for (i, part) in parts.into_iter().enumerate() {
                     match part {
                         Part::ToolCall(mut c) if calls.contains(&(position, i)) => {
@@ -384,8 +384,8 @@ pub fn pinned_parts(
                             exec.execution_result.parts.push(Part::ToolCall(c));
                         }
                         Part::ToolResult(mut r) if results.contains(&(position, i)) => {
-                            if let Some(name) = call_names.get(r.tool_call_id.as_str()) {
-                                r.tool_name = name.to_string();
+                            if let Some(name) = calls_here.get(&r.tool_call_id) {
+                                r.tool_name = name.clone();
                             }
                             if let Some(budget) = result_budget.get(&r.tool_call_id) {
                                 r.parts = cap_parts_total(&r.parts, *budget);
@@ -426,6 +426,40 @@ pub fn pinned_parts(
         }
     }
     pins
+}
+
+/// The open calls in `entries`: calls the model made (`ToolCall` parts and
+/// plan-step calls) with no result for their id yet, by id -> tool name.
+pub fn open_calls(entries: &[ScratchpadEntry]) -> HashMap<String, String> {
+    let mut calls: HashMap<String, String> = HashMap::new();
+    let mut answered: HashSet<String> = HashSet::new();
+    for entry in entries {
+        match &entry.entry_type {
+            ScratchpadEntryType::Execution(exec) => {
+                for part in &exec.execution_result.parts {
+                    match part {
+                        Part::ToolCall(c) => {
+                            calls.insert(c.tool_call_id.clone(), c.tool_name.clone());
+                        }
+                        Part::ToolResult(r) => {
+                            answered.insert(r.tool_call_id.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ScratchpadEntryType::PlanStep(step) => {
+                if let Action::ToolCalls { tool_calls } = &step.action {
+                    for c in tool_calls {
+                        calls.insert(c.tool_call_id.clone(), c.tool_name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    calls.retain(|id, _| !answered.contains(id));
+    calls
 }
 
 /// Configuration for context size management
@@ -1341,30 +1375,22 @@ mod tests {
     /// approval as a plan step, its result as an execution), then 40 large
     /// entries that push the scratchpad far past any limit.
     fn scratchpad_with_approvals() -> Vec<ScratchpadEntry> {
+        // A step's calls and results are written in one entry.
         let mut entries = vec![
             create_test_task_entry(),
-            tool_entry(2, vec![call("c-ask", "ask_user")]),
-            tool_entry(3, vec![answer("c-ask", "ask_user")]),
-            ScratchpadEntry {
-                timestamp: 4,
-                entry_type: ScratchpadEntryType::PlanStep(distri_types::PlanStep {
-                    id: "p-approval".to_string(),
-                    thought: None,
-                    action: Action::ToolCalls {
-                        tool_calls: vec![distri_types::ToolCall {
-                            tool_call_id: "c-approval".to_string(),
-                            tool_name: "approval".to_string(),
-                            input: serde_json::json!({}),
-                        }],
-                    },
-                }),
-                task_id: "task_1".to_string(),
-                parent_task_id: None,
-                entry_kind: Some("plan_step".to_string()),
-            },
-            tool_entry(5, vec![answer("c-approval", "approval")]),
             tool_entry(
-                6,
+                2,
+                vec![call("c-ask", "ask_user"), answer("c-ask", "ask_user")],
+            ),
+            tool_entry(
+                3,
+                vec![
+                    call("c-approval", "approval"),
+                    answer("c-approval", "approval"),
+                ],
+            ),
+            tool_entry(
+                4,
                 vec![
                     call("c-plan", "confirm_plan"),
                     answer("c-plan", "confirm_plan"),
@@ -1375,7 +1401,7 @@ mod tests {
         entries
     }
 
-    const PRESERVED_TIMESTAMPS: [i64; 5] = [2, 3, 4, 5, 6];
+    const PRESERVED_TIMESTAMPS: [i64; 3] = [2, 3, 4];
 
     fn assert_approvals_kept(label: &str, kept: &[ScratchpadEntry]) {
         let stamps: Vec<i64> = kept.iter().map(|e| e.timestamp).collect();
@@ -1581,7 +1607,7 @@ mod tests {
         let result = manager_at_ratio(&entries, 2.0).evaluate_and_compact(&entries);
         assert_eq!(result.tier, Some(CompactionTier::Reset));
         let stamps: Vec<i64> = result.entries.iter().map(|e| e.timestamp).collect();
-        assert_eq!(stamps, vec![1, 2, 3, 4, 5, 6, 48, 49]);
+        assert_eq!(stamps, vec![1, 2, 3, 4, 48, 49]);
     }
 
     #[test]
@@ -1808,10 +1834,12 @@ mod tests {
         let mut ts = 10i64;
         for i in 0..n {
             let id = format!("c-{i}");
-            entries.push(tool_entry(ts, vec![call(&id, "confirm_plan")]));
             entries.push(tool_entry(
-                ts + 1,
-                vec![big_answer(&id, "confirm_plan", 2_000)],
+                ts,
+                vec![
+                    call(&id, "confirm_plan"),
+                    big_answer(&id, "confirm_plan", 2_000),
+                ],
             ));
             entries.push(tool_entry(
                 ts + 2,

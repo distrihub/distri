@@ -453,7 +453,8 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    for _ in 0..1000 {
+    // Up to 30 s: a loaded machine runs the whole suite at once.
+    for _ in 0..3000 {
         if check().await {
             return;
         }

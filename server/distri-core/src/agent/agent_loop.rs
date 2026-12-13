@@ -165,13 +165,7 @@ impl AgentLoop {
                 .unwrap_or(uuid::Uuid::new_v4().to_string());
             tracing::debug!("Handling external tool result message");
             context
-                .store_execution_result(&ExecutionResult {
-                    step_id: step_id.clone(),
-                    status: ExecutionStatus::Success,
-                    parts: tool_parts.clone(),
-                    timestamp: chrono::Utc::now().timestamp_millis(),
-                    reason: None,
-                })
+                .store_client_tool_results(&step_id, tool_parts)
                 .await?;
         }
 

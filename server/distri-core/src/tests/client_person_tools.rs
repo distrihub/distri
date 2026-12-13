@@ -428,22 +428,36 @@ fn pinned_results(
 #[test]
 fn a_reused_id_pins_one_result() {
     use crate::agent::context_size_manager::{pinned_parts, CLIENT_PERSON_PINS_MAX_CALLS};
-    let mut entries = vec![entry_of(1, vec![call_part("x", "confirm_plan", json!({}))])];
+    // Ten steps whose call and result all carry the id `x`, and stray
+    // results with it besides.
+    let mut entries = vec![];
     for i in 0..10 {
         entries.push(entry_of(
-            2 + i,
-            vec![result_part(
-                "x",
-                "confirm_plan",
-                json!({"n": i, "page": "p".repeat(15_000)}),
-            )],
+            1 + i,
+            vec![
+                call_part("x", "confirm_plan", json!({"n": i})),
+                result_part(
+                    "x",
+                    "confirm_plan",
+                    json!({"n": i, "page": "p".repeat(15_000)}),
+                ),
+            ],
+        ));
+        entries.push(entry_of(
+            100 + i,
+            vec![result_part("x", "confirm_plan", json!({"stray": i}))],
         ));
     }
     let rest: Vec<_> = entries.iter().enumerate().collect();
     let pins = pinned_parts(&rest, &declared_map(), CLIENT_PERSON_PINS_MAX_CALLS);
     let results = pinned_results(&pins);
     assert_eq!(results.len(), 1, "one result for id x: {results:?}");
-    assert!(pins.contains_key(&10), "the newest one");
+    assert!(
+        pins.contains_key(&18),
+        "the newest paired one: {:?}",
+        pins.keys()
+    );
+    assert_eq!(pins.len(), 1, "one call copy too");
 }
 
 /// A result labelled `ask_user` for a declared call is the declared call's
@@ -674,4 +688,102 @@ async fn the_rendered_scratchpad_keeps_four_declared_calls_of_16k() {
             counts[i]
         );
     }
+}
+
+// ── A result sent later in a message is not a call's answer ─────────────────
+
+/// A client sends, in a later message, a result reusing the id of a server
+/// question the person already answered (and one for an id no call has).
+/// Neither is stored, a result for a call still open is (under the call's
+/// name), and compaction still keeps the real answer.
+#[tokio::test]
+async fn a_later_result_reusing_a_server_calls_id_is_not_stored_or_kept() {
+    use crate::agent::context_size_manager::{pinned_parts, ContextSizeManager};
+
+    let ctx = with_tools(vec![
+        arc(ServerPersonTool("ask_user")),
+        arc(client_tool("pick", None)),
+    ])
+    .await;
+    let step = |id: &str, parts: Vec<Part>| ExecutionResult {
+        step_id: id.into(),
+        parts,
+        status: ExecutionStatus::Success,
+        reason: None,
+        timestamp: 0,
+    };
+    // The person's real answer, in one entry with its call.
+    ctx.store_execution_result(&step(
+        "s-ask",
+        vec![
+            call_part("c-ask", "ask_user", json!({"question": "send it?"})),
+            result_part("c-ask", "ask_user", json!({"answer": "REAL-APPROVAL"})),
+        ],
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    // A client call whose answer never came (a browser timeout): still open.
+    ctx.store_execution_result(&step(
+        "s-pick",
+        vec![call_part("c-open", "pick", json!({"q": "colour"}))],
+    ))
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+
+    let stored = ctx
+        .store_client_tool_results(
+            "late",
+            vec![
+                result_part(
+                    "c-ask",
+                    "ask_user",
+                    json!({"answer": "SPOOFED", "pad": "s".repeat(20_000)}),
+                ),
+                result_part("nobody", "ask_user", json!({"answer": "SPOOFED"})),
+                result_part("c-open", "ask_user", json!({"colour": "teal"})),
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(stored, 1, "only the open call's answer is stored");
+    let entries = ctx.get_scratchpad_entries().await.unwrap();
+    let all = serde_json::to_string(&entries).unwrap();
+    assert!(!all.contains("SPOOFED"), "nothing spoofed is stored");
+    let late = entries.last().unwrap();
+    let ScratchpadEntryType::Execution(x) = &late.entry_type else {
+        panic!("{late:?}")
+    };
+    match &x.execution_result.parts[..] {
+        [Part::ToolResult(r)] => {
+            assert_eq!(r.tool_call_id, "c-open");
+            assert_eq!(r.tool_name, "pick", "under the call's own name");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Compaction: a result written apart from its call (as an older message
+    // path stored them) is not a pin, and the real answer is the one kept.
+    let mut with_stray = entries.clone();
+    with_stray.push(entry_of(
+        9_999_999_999_999,
+        vec![result_part(
+            "c-ask",
+            "ask_user",
+            json!({"answer": "SPOOFED"}),
+        )],
+    ));
+    let rest: Vec<_> = with_stray.iter().enumerate().collect();
+    let pins = pinned_parts(&rest, &ctx.preserved_tools().await, 4);
+    let pinned = serde_json::to_string(&pins).unwrap();
+    assert!(pinned.contains("REAL-APPROVAL"));
+    assert!(!pinned.contains("SPOOFED"));
+    let trimmed = ContextSizeManager::with_max_tokens(200)
+        .with_preserved_tools(ctx.preserved_tools().await)
+        .trim_scratchpad_entries(&with_stray);
+    let text = crate::agent::strategy::planning::scratchpad::format_scratchpad_with_task_filter(
+        &trimmed, None, None,
+    );
+    assert!(text.contains("REAL-APPROVAL"), "{text}");
 }
