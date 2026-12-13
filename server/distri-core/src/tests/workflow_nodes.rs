@@ -123,13 +123,9 @@ impl CodeRunner for SdkRunner {
             .get()
             .and_then(|w| w.upgrade())
             .ok_or("no orchestrator")?;
-        let calls: Vec<ScriptCall> = serde_json::from_str(
-            request
-                .source
-                .trim_start_matches("// sdk calls\n")
-                .trim(),
-        )
-        .map_err(|e| format!("bad test script: {e}"))?;
+        let calls: Vec<ScriptCall> =
+            serde_json::from_str(request.source.trim_start_matches("// sdk calls\n").trim())
+                .map_err(|e| format!("bad test script: {e}"))?;
         let mut answers = vec![];
         for c in calls {
             answers.push(match orch.script_sdk_call(&sdk.token, c).await {
@@ -405,10 +401,20 @@ async fn for_each_item_failure_with_pause_parks_at_that_item() {
     .await;
     let task = run(&h.orch, "fe_pause", json!({"items": ["a", "b", "c"]})).await;
     assert_eq!(status(&h.orch, &task).await, TaskStatus::InputRequired);
-    let pause = h.store.get_run(&task).await.unwrap().unwrap().paused.unwrap();
+    let pause = h
+        .store
+        .get_run(&task)
+        .await
+        .unwrap()
+        .unwrap()
+        .paused
+        .unwrap();
     assert_eq!(pause.step_id, "fetch");
     assert_eq!(pause.reason, PauseReason::Failed);
-    assert!(pause.error.as_deref().unwrap().starts_with("item 1:"), "{pause:?}");
+    assert!(
+        pause.error.as_deref().unwrap().starts_with("item 1:"),
+        "{pause:?}"
+    );
     let row = step(&h, &task, "fetch").await;
     assert_eq!(row.mark, Some(StepMark::Paused));
     let items = row.items.unwrap();
@@ -432,7 +438,10 @@ async fn for_each_item_failure_with_pause_parks_at_that_item() {
         .await
         .unwrap();
     wait_for(&h.orch, &task, TaskStatus::Completed).await;
-    assert_eq!(step(&h, &task, "fetch").await.result, Some(json!([1, 2, 3])));
+    assert_eq!(
+        step(&h, &task, "fetch").await.result,
+        Some(json!([1, 2, 3]))
+    );
 }
 
 #[tokio::test]
@@ -482,7 +491,14 @@ async fn llm_with_output_schema_repairs_an_invalid_reply_once() {
     assert_eq!(row.result, Some(json!({"score": 3})));
     assert_eq!(*h.replies.1.lock().unwrap(), 2, "one call and one repair");
     let child = row.child_task_id.expect("the call's own task");
-    let t = h.orch.stores.task_store.get_task(&child).await.unwrap().unwrap();
+    let t = h
+        .orch
+        .stores
+        .task_store
+        .get_task(&child)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(t.parent_task_id.as_deref(), Some(task.as_str()));
 }
 
@@ -536,7 +552,14 @@ async fn person_parks_and_completes_with_the_answer() {
     .await;
     let task = run(&h.orch, "asker", json!({"title": "the draft"})).await;
     assert_eq!(status(&h.orch, &task).await, TaskStatus::InputRequired);
-    let pause = h.store.get_run(&task).await.unwrap().unwrap().paused.unwrap();
+    let pause = h
+        .store
+        .get_run(&task)
+        .await
+        .unwrap()
+        .unwrap()
+        .paused
+        .unwrap();
     assert_eq!(pause.reason, PauseReason::Person);
     assert_eq!(pause.step_id, "ok");
     let ask = pause.ask.expect("the question");
@@ -585,7 +608,10 @@ async fn person_parks_and_completes_with_the_answer() {
         )
         .await
         .unwrap();
-    assert_eq!(outcome.output, Some(json!({"answer": "Yes", "by": "user:u-owner"})));
+    assert_eq!(
+        outcome.output,
+        Some(json!({"answer": "Yes", "by": "user:u-owner"}))
+    );
     wait_for(&h.orch, &task, TaskStatus::Completed).await;
     assert_eq!(
         step(&h, &task, "after").await.result,
@@ -734,7 +760,13 @@ async fn a_code_step_uses_the_sdk_and_its_calls_are_recorded() {
     // The script sent a message: a rerun needs force.
     let r = h
         .orch
-        .workflow_step_op(&task, "c", StepOp::Rerun, StepOpRequest::default(), "user:u-owner")
+        .workflow_step_op(
+            &task,
+            "c",
+            StepOp::Rerun,
+            StepOpRequest::default(),
+            "user:u-owner",
+        )
         .await;
     assert!(matches!(r, Err(StepOpError::NotReplaySafe(_))), "{r:?}");
 }
@@ -784,7 +816,12 @@ async fn a_token_acts_only_on_its_own_run() {
     // After the runs, the first run's token is refused too (it cannot reach run two).
     assert_eq!(
         h.orch
-            .script_sdk_call(&tokens[0], ScriptCall::StateSet { patch: json!({"who": "x"}) })
+            .script_sdk_call(
+                &tokens[0],
+                ScriptCall::StateSet {
+                    patch: json!({"who": "x"})
+                }
+            )
             .await,
         Err(ScriptCallError::Unauthorized)
     );
@@ -849,17 +886,41 @@ async fn sdk_calls_are_capped_and_scoped() {
     .await;
     let task = run(&h.orch, "capped", json!({})).await;
     let row = step(&h, &task, "c").await;
-    let answers = row.result.as_ref().unwrap()["answers"].as_array().unwrap().clone();
+    let answers = row.result.as_ref().unwrap()["answers"]
+        .as_array()
+        .unwrap()
+        .clone();
     // 20 notify calls go through; the 21st..25th are refused and not recorded.
     assert_eq!(h.notes.0.lock().unwrap().len(), 20);
-    assert!(answers[20]["error"].as_str().unwrap().contains("at most 20 `notify` calls"), "{}", answers[20]);
+    assert!(
+        answers[20]["error"]
+            .as_str()
+            .unwrap()
+            .contains("at most 20 `notify` calls"),
+        "{}",
+        answers[20]
+    );
     // A script's signal cannot name a space or a scope.
-    assert!(answers[25]["error"].as_str().unwrap().contains("`scope` is not allowed")
-        || answers[25]["error"].as_str().unwrap().contains("`space` is not allowed"), "{}", answers[25]);
+    assert!(
+        answers[25]["error"]
+            .as_str()
+            .unwrap()
+            .contains("`scope` is not allowed")
+            || answers[25]["error"]
+                .as_str()
+                .unwrap()
+                .contains("`space` is not allowed"),
+        "{}",
+        answers[25]
+    );
     assert_eq!(answers[26]["ok"], true);
     let notify_records = row.script_calls.iter().filter(|c| c.op == "notify").count();
     assert_eq!(notify_records, 20);
-    assert_eq!(row.script_calls.len(), 22, "20 notify + the refused signal + state_set");
+    assert_eq!(
+        row.script_calls.len(),
+        22,
+        "20 notify + the refused signal + state_set"
+    );
 }
 
 #[tokio::test]
@@ -879,11 +940,28 @@ async fn sdk_total_cap_and_reserved_button_prefixes() {
     .await;
     let task = run(&h.orch, "many", json!({})).await;
     let row = step(&h, &task, "c").await;
-    let answers = row.result.as_ref().unwrap()["answers"].as_array().unwrap().clone();
-    assert!(answers[0]["error"].as_str().unwrap().contains("reserved prefix wfo:"), "{}", answers[0]);
+    let answers = row.result.as_ref().unwrap()["answers"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        answers[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("reserved prefix wfo:"),
+        "{}",
+        answers[0]
+    );
     assert!(h.notes.0.lock().unwrap().is_empty());
     assert_eq!(answers[199]["ok"], true);
-    assert!(answers[200]["error"].as_str().unwrap().contains("at most 200 calls"), "{}", answers[200]);
+    assert!(
+        answers[200]["error"]
+            .as_str()
+            .unwrap()
+            .contains("at most 200 calls"),
+        "{}",
+        answers[200]
+    );
     assert_eq!(row.script_calls.len(), 200);
 }
 
@@ -904,7 +982,13 @@ async fn for_each_items_keep_a_capped_result_and_max_is_clamped() {
     assert_eq!(status(&h.orch, &task).await, TaskStatus::Completed);
     let row = step(&h, &task, "each").await;
     // The output keeps the whole result; the row's items keep a preview of the big one.
-    assert_eq!(row.result.as_ref().unwrap()[0]["message"].as_str().unwrap().len(), 5000);
+    assert_eq!(
+        row.result.as_ref().unwrap()[0]["message"]
+            .as_str()
+            .unwrap()
+            .len(),
+        5000
+    );
     let items = row.items.unwrap();
     assert_eq!(items[0].result.as_ref().unwrap()["truncated"], true);
     assert_eq!(items[1].result, Some(json!({"message": "small"})));
