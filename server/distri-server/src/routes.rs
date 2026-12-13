@@ -960,30 +960,50 @@ async fn a2a_handler(
 /// 100 s); a comment keeps it open without an event the client must handle.
 pub const A2A_SSE_KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The longest an A2A event stream (`message/stream`, a task's events) stays
-/// open, as cloud's `/v1/events`. Access is checked when a stream opens, and
-/// with keep-alives a parked run's stream (an approval with no deadline)
-/// would otherwise never end; at this point it ends cleanly and the client
-/// resumes through the task's event stream (and is checked again).
-pub const A2A_STREAM_MAX_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// How long an A2A event stream (`message/stream`, a task's events) stays
+/// open with no data event (keep-alives do not count; every data event resets
+/// it). Access is checked when a stream opens, and with keep-alives a parked
+/// run's stream (an approval with no deadline) would otherwise never end; it
+/// ends cleanly after this much silence, and the client resumes through the
+/// task's event stream (and is checked again). An idle limit, not a lifetime:
+/// an active run is never cut, since distrijs resubscribes at most 3 times
+/// (durable servers) or not at all (non-durable).
+pub const A2A_STREAM_MAX_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
-/// Keep-alive and maximum lifetime of an A2A SSE body.
+/// Keep-alive interval and idle limit of an A2A SSE body.
 #[derive(Debug, Clone, Copy)]
 struct A2aStreamLimits {
     keep_alive: std::time::Duration,
-    max_lifetime: std::time::Duration,
+    max_idle: std::time::Duration,
 }
 
 impl A2aStreamLimits {
     const DEFAULT: Self = Self {
         keep_alive: A2A_SSE_KEEP_ALIVE,
-        max_lifetime: A2A_STREAM_MAX_LIFETIME,
+        max_idle: A2A_STREAM_MAX_IDLE,
     };
 }
 
+/// `stream`, ended cleanly once `idle` passes with no item from it.
+fn end_when_idle<S>(
+    stream: S,
+    idle: std::time::Duration,
+) -> impl futures_util::Stream<Item = S::Item>
+where
+    S: futures_util::Stream + 'static,
+{
+    async_stream::stream! {
+        futures_util::pin_mut!(stream);
+        while let Ok(Some(item)) = tokio::time::timeout(idle, stream.next()).await {
+            yield item;
+        }
+    }
+}
+
 /// The SSE body of an A2A event stream: a `: keep-alive` comment after every
-/// `keep_alive` of silence, and a clean end once `max_lifetime` has passed.
-/// Every A2A SSE response is built here.
+/// `keep_alive` of silence, and a clean end after `max_idle` with no data
+/// event (keep-alives are added outside, so they never reset it). Every A2A
+/// SSE response is built here.
 fn a2a_sse<S, E>(
     stream: S,
     limits: A2aStreamLimits,
@@ -992,8 +1012,7 @@ where
     S: futures_util::Stream<Item = Result<sse::Event, E>> + 'static,
     E: Into<Box<dyn std::error::Error>> + 'static,
 {
-    Sse::from_stream(stream.take_until(tokio::time::sleep(limits.max_lifetime)))
-        .with_keep_alive(limits.keep_alive)
+    Sse::from_stream(end_when_idle(stream, limits.max_idle)).with_keep_alive(limits.keep_alive)
 }
 
 /// The `message/stream` SSE body for the A2A service's stream.
@@ -3113,7 +3132,7 @@ mod tests {
 
     /// T5638: a parked run sends nothing; its `message/stream` keeps sending
     /// comment frames every interval and does not end on its own (within its
-    /// lifetime).
+    /// idle limit).
     #[actix_web::test]
     async fn parked_stream_stays_open_with_keep_alives() {
         use std::time::{Duration, Instant};
@@ -3121,7 +3140,7 @@ mod tests {
         let every = Duration::from_millis(20);
         let limits = A2aStreamLimits {
             keep_alive: every,
-            max_lifetime: Duration::from_secs(60),
+            max_idle: Duration::from_secs(60),
         };
         let mut body = Box::pin(message_stream_sse(parked_message_stream(), limits));
         let first = next_frame(&mut body, Duration::from_secs(2)).await;
@@ -3158,17 +3177,17 @@ mod tests {
         assert_eq!(A2aStreamLimits::DEFAULT.keep_alive, Duration::from_secs(15));
     }
 
-    /// Review: a parked `message/stream` (and a task's event stream) ends
-    /// cleanly after its maximum lifetime, so the client resumes through the
-    /// task's event stream and is checked again.
+    /// A parked `message/stream` (and a task's event stream) ends cleanly
+    /// after its idle limit with no data event; keep-alives do not count. The
+    /// client resumes through the task's event stream and is checked again.
     #[actix_web::test]
-    async fn parked_message_stream_ends_after_its_lifetime() {
+    async fn parked_message_stream_ends_after_its_idle_limit() {
         use std::time::{Duration, Instant};
 
-        let lifetime = Duration::from_millis(150);
+        let idle = Duration::from_millis(150);
         let limits = A2aStreamLimits {
             keep_alive: Duration::from_millis(20),
-            max_lifetime: lifetime,
+            max_idle: idle,
         };
         let started = Instant::now();
         let mut body = Box::pin(message_stream_sse(parked_message_stream(), limits));
@@ -3182,12 +3201,44 @@ mod tests {
                 None => break,
             }
         }
-        assert!(started.elapsed() >= lifetime, "{:?}", started.elapsed());
+        assert!(started.elapsed() >= idle, "{:?}", started.elapsed());
         assert_eq!(data, 1);
-        assert!(keep_alives >= 2, "kept alive until then ({keep_alives})");
-        assert_eq!(
-            A2aStreamLimits::DEFAULT.max_lifetime,
-            Duration::from_secs(300)
+        assert!(
+            keep_alives >= 2,
+            "kept alive until then, and keep-alives did not reset the limit ({keep_alives})"
         );
+        assert_eq!(A2aStreamLimits::DEFAULT.max_idle, Duration::from_secs(300));
+    }
+
+    /// An active run is never cut: a stream that keeps sending data events
+    /// well past the idle limit (each sooner than the limit) stays open until
+    /// the run's own stream ends.
+    #[actix_web::test]
+    async fn an_active_stream_is_not_ended_by_the_idle_limit() {
+        use std::time::{Duration, Instant};
+
+        let idle = Duration::from_millis(100);
+        let limits = A2aStreamLimits {
+            keep_alive: Duration::from_secs(60),
+            max_idle: idle,
+        };
+        // 12 events 40 ms apart: about 480 ms, nearly five idle limits.
+        let active = futures_util::stream::iter(0..12).then(|i| async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok::<_, std::convert::Infallible>(distri_core::a2a::SseMessage::new(
+                None,
+                format!("{{\"event\":{i}}}"),
+            ))
+        });
+        let started = Instant::now();
+        let mut body = Box::pin(message_stream_sse(active, limits));
+        let mut data = 0;
+        while let Some(frame) = next_frame(&mut body, Duration::from_secs(5)).await {
+            let bytes = frame.unwrap_or_else(|e| panic!("stream error: {e}"));
+            assert!(bytes.starts_with(b"data: "), "{bytes:?}");
+            data += 1;
+        }
+        assert_eq!(data, 12, "every event arrived; the stream was not cut");
+        assert!(started.elapsed() >= idle * 4, "{:?}", started.elapsed());
     }
 }
