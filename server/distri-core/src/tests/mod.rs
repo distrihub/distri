@@ -30,6 +30,7 @@ pub mod otel_hooks_test;
 mod preload_skills;
 mod request_tool;
 mod run_cancel_outcome;
+mod sandbox_opt_out;
 mod span_timing;
 mod supervisor_tools;
 mod tenant_scope;

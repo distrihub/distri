@@ -1073,6 +1073,17 @@ pub struct ToolsConfig {
     /// Useful for agent-specific tools that should never be deferred.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always_full_schema: Vec<String>,
+
+    /// Whether this agent takes the sandbox tools (Bash, Read, Write, Edit) a host adds to runs
+    /// of a sandbox-enabled workspace. Unset: the workspace decides. `false`: this agent never
+    /// gets them, and keeps its own tools (its own `save_artifact` is not replaced). `true` is
+    /// the same as unset: it never turns the sandbox on in a workspace that has it off.
+    ///
+    /// It covers this agent's own turns only. An agent it calls (`invoke_agent`, `call_agent`)
+    /// runs with that agent's setting, so a `sandbox = false` agent that can call a sandbox
+    /// agent still reaches a shell through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 fn is_default_delivery_mode(mode: &ToolDeliveryMode) -> bool {
@@ -1080,6 +1091,11 @@ fn is_default_delivery_mode(mode: &ToolDeliveryMode) -> bool {
 }
 
 impl ToolsConfig {
+    /// False when the agent opted out of the sandbox tools (`sandbox = false`).
+    pub fn allows_sandbox(&self) -> bool {
+        self.sandbox != Some(false)
+    }
+
     /// Validate that all builtin tool names are recognized.
     /// Returns a list of invalid tool names, or empty if all are valid.
     pub fn invalid_builtin_tools(&self) -> Vec<String> {
@@ -2606,6 +2622,35 @@ pub fn validate_plugin_name(name: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod sandbox_setting_tests {
+    use super::ToolsConfig;
+
+    #[test]
+    fn sandbox_is_optional_and_only_false_opts_out() {
+        let none: ToolsConfig = serde_json::from_str(r#"{"builtin": ["final"]}"#).unwrap();
+        assert_eq!(none.sandbox, None);
+        assert!(none.allows_sandbox());
+        // An agent that says nothing serializes as before: no `sandbox` key.
+        assert!(!serde_json::to_string(&none).unwrap().contains("sandbox"));
+
+        let off: ToolsConfig = serde_json::from_str(r#"{"sandbox": false}"#).unwrap();
+        assert!(!off.allows_sandbox());
+        let on: ToolsConfig = toml::from_str("sandbox = true").unwrap();
+        assert!(on.allows_sandbox());
+
+        // Still strict about other keys.
+        assert!(serde_json::from_str::<ToolsConfig>(r#"{"sandbx": false}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_markdown_agent_parses_sandbox_false() {
+        let md = "---\nname = \"tutor\"\ndescription = \"x\"\n[tools]\nbuiltin = [\"final\"]\nsandbox = false\n---\nhi\n";
+        let def = super::parse_agent_markdown_content(md).await.unwrap();
+        assert_eq!(def.tools.unwrap().sandbox, Some(false));
+    }
 }
 
 #[cfg(test)]
