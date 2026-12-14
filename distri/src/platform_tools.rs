@@ -32,6 +32,7 @@ pub fn build_distri_request_factory(config: &DistriConfig) -> DynamicToolFactory
     };
 
     DynamicToolFactory {
+        caller_supplied: false,
         name: "distri_request".to_string(),
         factory_type: "http".to_string(),
         config: serde_json::to_value(factory_config).expect("HttpFactoryConfig serialization"),
@@ -65,6 +66,7 @@ pub fn build_distri_request_factory_for_workspace(
     };
 
     DynamicToolFactory {
+        caller_supplied: false,
         name: "distri_request".to_string(),
         factory_type: "http".to_string(),
         config: serde_json::to_value(factory_config).expect("HttpFactoryConfig serialization"),

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::agent::ExecutorContext;
 use crate::tools::mock_tool::build_mock_tool;
-use crate::tools::request::execute_http_request;
+use crate::tools::request::{execute_http_request, SecretAccess};
 use crate::tools::resolve::ResolveContext;
 use crate::tools::ExecutorContextTool;
 use crate::types::ToolCall;
@@ -27,6 +27,7 @@ pub fn create_dynamic_tool(factory: &DynamicToolFactory) -> Result<Arc<dyn Execu
                 name: factory.name.clone(),
                 config,
                 description: factory.description.clone(),
+                caller_supplied: factory.caller_supplied,
             }))
         }
         "mock" => {
@@ -86,6 +87,9 @@ struct HttpFactoryTool {
     name: String,
     config: HttpFactoryConfig,
     description: Option<String>,
+    /// From the run request or the model, not the agent's definition
+    /// (`DynamicToolFactory::caller_supplied`).
+    caller_supplied: bool,
 }
 
 #[async_trait::async_trait]
@@ -168,7 +172,18 @@ impl ExecutorContextTool for HttpFactoryTool {
             secret_store,
         };
 
-        let result = execute_http_request(&request, &resolve_ctx, orch_stores)
+        // A run for an end user: its secrets and connections reach only the
+        // agent's own tools, toward their own base URL.
+        let access = SecretAccess::for_http_tool(
+            &context.identity,
+            self.caller_supplied,
+            &self.config.base_url,
+        );
+        if access != SecretAccess::Full {
+            tracing::debug!(tool = %self.name, ?access, "http tool in an end user's run");
+        }
+
+        let result = execute_http_request(&request, &resolve_ctx, orch_stores, &access)
             .await
             .map_err(|e| AgentError::ToolExecution(format!("{}: {}", self.name, e)))?;
 

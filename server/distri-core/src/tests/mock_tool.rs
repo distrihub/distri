@@ -19,6 +19,7 @@ use crate::tools::ExecutorContextTool;
 #[tokio::test]
 async fn mock_factory_roundtrips_inline_config() {
     let factory = DynamicToolFactory {
+        caller_supplied: false,
         name: "weather_lookup".to_string(),
         factory_type: "mock".to_string(),
         config: json!({
@@ -67,6 +68,7 @@ async fn mock_factory_roundtrips_inline_config() {
 #[tokio::test]
 async fn mock_factory_factory_description_overrides_config() {
     let factory = DynamicToolFactory {
+        caller_supplied: false,
         name: "wrapped".to_string(),
         factory_type: "mock".to_string(),
         config: json!({
@@ -82,6 +84,7 @@ async fn mock_factory_factory_description_overrides_config() {
 #[tokio::test]
 async fn mock_factory_defaults_kick_in() {
     let factory = DynamicToolFactory {
+        caller_supplied: false,
         name: "minimal".to_string(),
         factory_type: "mock".to_string(),
         config: json!({"description": "no params, no response — just a stub"}),
@@ -114,6 +117,7 @@ async fn mock_factory_defaults_kick_in() {
 #[test]
 fn mock_factory_rejects_unknown_fields() {
     let factory = DynamicToolFactory {
+        caller_supplied: false,
         name: "bad".to_string(),
         factory_type: "mock".to_string(),
         config: json!({"description": "ok", "scenario": "weather"}),
@@ -130,6 +134,7 @@ fn mock_factory_rejects_unknown_fields() {
 #[test]
 fn mock_factory_rejects_missing_description() {
     let factory = DynamicToolFactory {
+        caller_supplied: false,
         name: "bad".to_string(),
         factory_type: "mock".to_string(),
         config: json!({"response": {"ok": true}}),

@@ -1059,7 +1059,16 @@ impl ResolvedTarget {
                 let parent_off = inherited_tools
                     .as_ref()
                     .is_some_and(|t| !t.allows_sandbox());
-                let mut effective_tools = tools.clone().or(inherited_tools);
+                // Tools the model names are the model's, not an agent definition's:
+                // their http factories never reach an end user's secrets
+                // (`DynamicToolFactory::caller_supplied`). Inherited ones keep their mark.
+                let model_tools = tools.clone().map(|mut t| {
+                    for f in &mut t.dynamic {
+                        f.caller_supplied = true;
+                    }
+                    t
+                });
+                let mut effective_tools = model_tools.or(inherited_tools);
                 if parent_off {
                     effective_tools.get_or_insert_with(Default::default).sandbox = Some(false);
                 }

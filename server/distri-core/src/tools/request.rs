@@ -28,18 +28,71 @@ const USEFUL_HEADERS: &[&str] = &[
     "link",
 ];
 
+/// What a request may resolve from the workspace: its `$VAR_NAME` secrets
+/// (and run env vars) and its connections (`x-connection-id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretAccess {
+    /// Wherever the request goes: a run in its owner's own scope (a member,
+    /// an API key, a schedule, a bot).
+    Full,
+    /// Only when the request goes to the origin (scheme, host, port) of this
+    /// base URL, after substitution: an agent's own http tool in a run that
+    /// acts for an end user. Its per-call absolute `url` elsewhere gets none.
+    SameOriginAs(String),
+    /// Never: a request that names a `$VAR` or `x-connection-id` is refused.
+    /// A tool that came with an end user's run request, or from the model,
+    /// and the `/request` proxy called with an end user's token.
+    None,
+}
+
+impl SecretAccess {
+    /// The access of an http tool in a run: full for the owner's own runs,
+    /// none for a tool the caller or the model supplied to an end user's
+    /// run, else only toward the tool's own `base_url`.
+    pub fn for_http_tool(
+        identity: &distri_types::RunIdentity,
+        caller_supplied: bool,
+        base_url: &str,
+    ) -> Self {
+        if !identity.is_end_user() {
+            SecretAccess::Full
+        } else if caller_supplied {
+            SecretAccess::None
+        } else {
+            SecretAccess::SameOriginAs(base_url.to_string())
+        }
+    }
+}
+
+/// `scheme://host:port` of `url`, or `None` when it does not parse or has no host.
+fn origin_of(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    parsed.host_str()?;
+    Some(parsed.origin().ascii_serialization())
+}
+
+/// The refusal for a request that names a secret or connection it may not use.
+const SECRETS_REFUSED: &str = "this request may not use workspace secrets ($VAR) or connections \
+     (x-connection-id): they are not available to this caller, or not toward this URL";
+
 /// Execute an HTTP request with variable resolution.
 ///
 /// Resolves `$VAR_NAME` references in url, headers, and body from the
 /// provided `ResolveContext`. Handles `x-connection-id` for OAuth Bearer
-/// token injection.
+/// token injection. `access` says whether it may (see [`SecretAccess`]).
 pub async fn execute_http_request(
     input: &HttpRequestInput,
     resolve_ctx: &ResolveContext,
     stores: Option<&distri_types::stores::InitializedStores>,
+    access: &SecretAccess,
 ) -> Result<HttpRequestResponse, anyhow::Error> {
-    // 1. Check for x-connection-id (consumed, not forwarded)
-    let connection_id = input.headers.get("x-connection-id").cloned();
+    // 1. Check for x-connection-id (consumed, not forwarded). Header names
+    // are case-insensitive: any spelling is the connection header.
+    let connection_id = input
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-connection-id"))
+        .map(|(_, v)| v.clone());
 
     // 2. Collect all $VAR references
     let mut all_vars = extract_vars(&input.url);
@@ -53,6 +106,25 @@ pub async fn execute_http_request(
     all_vars.sort();
     all_vars.dedup();
 
+    // 2b. A caller with no access names neither; one limited to an origin
+    // resolves its own base URL's variables to learn that origin.
+    let allowed_origin = match access {
+        SecretAccess::Full => None,
+        SecretAccess::None => {
+            if connection_id.is_some() || !all_vars.is_empty() {
+                anyhow::bail!(SECRETS_REFUSED);
+            }
+            None
+        }
+        SecretAccess::SameOriginAs(base_url) => {
+            let base_vars = extract_vars(base_url);
+            let base_resolved = resolve_all(&base_vars, resolve_ctx)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
+            Some(origin_of(&substitute_string(base_url, &base_resolved)))
+        }
+    };
+
     // 3. Resolve variables
     let resolved = resolve_all(&all_vars, resolve_ctx)
         .await
@@ -60,10 +132,16 @@ pub async fn execute_http_request(
 
     // 4. Substitute resolved values
     let url = substitute_string(&input.url, &resolved);
+    if let Some(allowed) = allowed_origin {
+        let uses_secrets = connection_id.is_some() || !all_vars.is_empty();
+        if uses_secrets && (allowed.is_none() || origin_of(&url) != allowed) {
+            anyhow::bail!(SECRETS_REFUSED);
+        }
+    }
     let headers: HashMap<String, String> = input
         .headers
         .iter()
-        .filter(|(k, _)| k.as_str() != "x-connection-id")
+        .filter(|(k, _)| !k.eq_ignore_ascii_case("x-connection-id"))
         .map(|(k, v)| {
             (
                 substitute_string(k, &resolved),

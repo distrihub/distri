@@ -68,6 +68,36 @@ pub struct ServiceRequest {
     pub extensions: Vec<String>,
 }
 
+/// A run started for an end user or an embed visitor runs the agent as its
+/// owner defined it: strip the run overrides and env vars its request may not
+/// set (`distri_types::configuration::strip_end_user_metadata`). Of the
+/// caller's http tools only well-formed ones stay, marked caller-supplied when
+/// applied, so they never reach the workspace's secrets or connections
+/// (`SecretAccess`). The host may strip more before the request gets here.
+pub fn strip_end_user_request(input: &mut ServiceRequest) {
+    if !input.identity.is_end_user() {
+        return;
+    }
+    let Some(metadata) = input
+        .req
+        .params
+        .get_mut("metadata")
+        .and_then(|m| m.as_object_mut())
+    else {
+        return;
+    };
+    let stripped = distri_types::configuration::strip_end_user_metadata(metadata, |f| {
+        f.factory_type == "http"
+    });
+    if !stripped.is_empty() {
+        tracing::info!(
+            agent = %input.agent_id,
+            stripped = ?stripped,
+            "end user's run request: overrides it may not set were dropped"
+        );
+    }
+}
+
 /// The extensions a JSON-RPC request activates: the `A2A-Extensions` header
 /// URIs plus `params.message.extensions`; every distri extension for a 0.x
 /// method name (deprecated, one release).
@@ -226,7 +256,11 @@ impl A2AService {
 
     // ── High-level JSON-RPC entry ──────────────────────────────────────
 
-    pub async fn handle(&self, input: ServiceRequest) -> Either<BoxedSseStream, JsonRpcResponse> {
+    pub async fn handle(
+        &self,
+        mut input: ServiceRequest,
+    ) -> Either<BoxedSseStream, JsonRpcResponse> {
+        strip_end_user_request(&mut input);
         let req_id = input.req.id.clone();
         let method_name = input.req.method.clone();
         let Some((method, dialect)) = Method::parse(&method_name) else {
@@ -702,9 +736,10 @@ impl A2AService {
 
     async fn initialize_task_inner(
         &self,
-        input: ServiceRequest,
+        mut input: ServiceRequest,
         check_answer: bool,
     ) -> Result<StreamingSession, AgentError> {
+        strip_end_user_request(&mut input);
         if check_answer {
             match self.answer_session(&input).await {
                 Ok(Some(session)) => return Ok(session),
@@ -1776,11 +1811,19 @@ pub async fn waiting_on_client(
 
 /// [`waiting_on_client`] on a server without durable runs: the task is
 /// running in this process, or a step of it waits on its client (G2).
-async fn non_durable_wait(orchestrator: &AgentOrchestrator, task_id: &str) -> crate::a2a::IdleCheck {
+async fn non_durable_wait(
+    orchestrator: &AgentOrchestrator,
+    task_id: &str,
+) -> crate::a2a::IdleCheck {
     use crate::a2a::{IdleCheck, IdleEnd};
     let status = match orchestrator.stores.task_store.get_task(task_id).await {
         Ok(Some(t)) => t.status,
-        Ok(None) => return IdleCheck::Close { reason: IdleEnd::Idle, parked: false },
+        Ok(None) => {
+            return IdleCheck::Close {
+                reason: IdleEnd::Idle,
+                parked: false,
+            }
+        }
         Err(_) => return IdleCheck::Hold,
     };
     match status {
@@ -1796,13 +1839,22 @@ async fn non_durable_wait(orchestrator: &AgentOrchestrator, task_id: &str) -> cr
                     }
                 }
             }
-            IdleCheck::Close { reason: IdleEnd::Idle, parked: true }
+            IdleCheck::Close {
+                reason: IdleEnd::Idle,
+                parked: true,
+            }
         }
-        _ => IdleCheck::Close { reason: IdleEnd::Idle, parked: false },
+        _ => IdleCheck::Close {
+            reason: IdleEnd::Idle,
+            parked: false,
+        },
     }
 }
 
-fn client_wait_probe(orchestrator: Arc<AgentOrchestrator>, task_id: String) -> crate::a2a::IdleProbe {
+fn client_wait_probe(
+    orchestrator: Arc<AgentOrchestrator>,
+    task_id: String,
+) -> crate::a2a::IdleProbe {
     Arc::new(move || {
         let orchestrator = orchestrator.clone();
         let task_id = task_id.clone();
@@ -1820,7 +1872,8 @@ fn stream_closed_frame(
     legacy: bool,
     task_id: String,
     context_id: String,
-) -> impl FnOnce(crate::a2a::IdleEnd, bool) -> Option<Result<SseMessage, std::convert::Infallible>> {
+) -> impl FnOnce(crate::a2a::IdleEnd, bool) -> Option<Result<SseMessage, std::convert::Infallible>>
+{
     move |reason, parked| {
         let state = if parked {
             distri_a2a::TaskState::InputRequired
