@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use distri_types::configuration::DefinitionOverrides;
 use distri_types::dynamic_tool::DynamicToolFactory;
-use distri_types::http_request::{HttpMethod, HttpRequestInput};
+use distri_types::http_request::{HttpFactoryConfig, HttpMethod, HttpRequestInput};
 use distri_types::{RunIdentity, ToolCall};
 use serde_json::json;
 use wiremock::matchers::{header, method, path};
@@ -25,7 +25,7 @@ use crate::a2a::service::{strip_end_user_request, ServiceRequest};
 use crate::a2a::stream::prepare_execution;
 use crate::agent::ExecutorContext;
 use crate::tools::dynamic_factory::create_dynamic_tool;
-use crate::tools::request::{execute_http_request, SecretAccess};
+use crate::tools::request::{execute_http_request, Limits, SecretAccess};
 use crate::tools::resolve::ResolveContext;
 use crate::tools::ExecutorContextTool;
 use crate::AgentOrchestratorBuilder;
@@ -111,8 +111,18 @@ async fn no_access_still_sends_a_plain_request() {
     assert!(res.ok);
 }
 
+
+fn own_limits(base_url: &str, vars: &[&str]) -> SecretAccess {
+    SecretAccess::Limited(Limits {
+        base_url: base_url.into(),
+        vars: vars.iter().map(|v| v.to_string()).collect(),
+        connection: None,
+        pinned: false,
+    })
+}
+
 #[tokio::test]
-async fn same_origin_access_resolves_toward_the_tool_and_nowhere_else() {
+async fn limited_access_resolves_only_its_own_vars_toward_its_own_origin() {
     let own = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/items"))
@@ -122,83 +132,104 @@ async fn same_origin_access_resolves_toward_the_tool_and_nowhere_else() {
         .mount(&own)
         .await;
     let other = any_server().await;
-    let ctx = env_ctx(&[("SECRET", "s3cr3t"), ("OWN_URL", &own.uri())]);
+    let ctx = env_ctx(&[("SECRET", "s3cr3t"), ("OTHER", "x"), ("OWN_URL", &own.uri())]);
     // The base URL may itself be a variable.
-    let access = SecretAccess::SameOriginAs("$OWN_URL/v1".to_string());
+    let access = own_limits("$OWN_URL/v1", &["OWN_URL", "SECRET"]);
 
-    let mine = get(
-        format!("{}/v1/items", own.uri()),
-        &[("Authorization", "Bearer $SECRET")],
-    );
-    assert!(
-        execute_http_request(&mine, &ctx, None, &access)
-            .await
-            .unwrap()
-            .ok
-    );
+    let mine = get(format!("{}/v1/items", own.uri()), &[("Authorization", "Bearer $SECRET")]);
+    assert!(execute_http_request(&mine, &ctx, None, &access).await.unwrap().ok);
 
     for input in [
-        get(
-            format!("{}/x", other.uri()),
-            &[("Authorization", "Bearer $SECRET")],
-        ),
-        get(
-            format!("{}/x", other.uri()),
-            &[("x-connection-id", "conn-1")],
-        ),
+        // A variable its config does not name, even toward its own API.
+        get(format!("{}/v1/items", own.uri()), &[("k", "$OTHER")]),
+        // A connection its config does not set.
+        get(format!("{}/v1/items", own.uri()), &[("x-connection-id", "conn-1")]),
+        // Its own secret elsewhere.
+        get(format!("{}/x", other.uri()), &[("Authorization", "Bearer $SECRET")]),
         // base URL + a path that turns the base host into userinfo.
         get(
-            format!(
-                "{}@{}/x",
-                own.uri(),
-                other.uri().trim_start_matches("http://")
-            ),
+            format!("{}@{}/x", own.uri(), other.uri().trim_start_matches("http://")),
             &[("k", "$SECRET")],
         ),
     ] {
         let err = execute_http_request(&input, &ctx, None, &access)
             .await
-            .expect_err("refused away from the tool's origin");
-        assert!(
-            err.to_string().contains("may not use workspace secrets"),
-            "{err}"
-        );
+            .expect_err("refused");
+        assert!(err.to_string().contains("may not use workspace secrets"), "{err}");
     }
     assert!(other.received_requests().await.unwrap().is_empty());
-    // Elsewhere without a secret is a plain request.
+    // Elsewhere without a secret is a plain request (an agent's own tool, not pinned).
     let plain = get(format!("{}/x", other.uri()), &[]);
-    assert!(
-        execute_http_request(&plain, &ctx, None, &access)
-            .await
-            .unwrap()
-            .ok
-    );
+    assert!(execute_http_request(&plain, &ctx, None, &access).await.unwrap().ok);
+}
+
+#[tokio::test]
+async fn a_redirect_does_not_carry_secrets_to_another_origin() {
+    let other = any_server().await;
+    let own = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/hop"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/caught", other.uri())),
+        )
+        .mount(&own)
+        .await;
+    let ctx = env_ctx(&[("SECRET", "s3cr3t")]);
+    let input = get(format!("{}/v1/hop", own.uri()), &[("x-api-key", "$SECRET")]);
+    let res = execute_http_request(&input, &ctx, None, &own_limits(&own.uri(), &["SECRET"]))
+        .await
+        .unwrap();
+    assert_eq!(res.status, 307, "the redirect is returned, not followed");
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
 
 #[test]
 fn access_follows_the_run_and_the_tool() {
     let owner = RunIdentity::default();
+    let config = |base: &str, headers: serde_json::Value| -> HttpFactoryConfig {
+        serde_json::from_value(json!({"base_url": base, "headers": headers})).unwrap()
+    };
+    let plain = config("https://a", json!({}));
+    assert_eq!(SecretAccess::for_http_tool(&owner, true, &plain), SecretAccess::Full);
     assert_eq!(
-        SecretAccess::for_http_tool(&owner, true, "https://a"),
-        SecretAccess::Full
+        SecretAccess::for_http_tool(&end_user(), true, &config("https://a", json!({"k": "$S"}))),
+        SecretAccess::Limited(Limits {
+            base_url: "https://a".into(),
+            vars: vec![],
+            connection: None,
+            pinned: true
+        })
     );
     assert_eq!(
-        SecretAccess::for_http_tool(&end_user(), true, "https://a"),
-        SecretAccess::None
-    );
-    assert_eq!(
-        SecretAccess::for_http_tool(&end_user(), false, "https://a"),
-        SecretAccess::SameOriginAs("https://a".into())
+        SecretAccess::for_http_tool(
+            &end_user(),
+            false,
+            &config("$BASE", json!({"Authorization": "Bearer $KEY", "X-Connection-Id": "c1"}))
+        ),
+        SecretAccess::Limited(Limits {
+            base_url: "$BASE".into(),
+            vars: vec!["BASE".into(), "KEY".into()],
+            connection: Some("c1".into()),
+            pinned: false
+        })
     );
 }
 
 // ── The http tool in a run ────────────────────────────────────────────────
 
 fn http_factory(base_url: &str, caller_supplied: bool) -> DynamicToolFactory {
+    http_factory_with(base_url, json!({}), caller_supplied)
+}
+
+fn http_factory_with(
+    base_url: &str,
+    headers: serde_json::Value,
+    caller_supplied: bool,
+) -> DynamicToolFactory {
     DynamicToolFactory {
         name: "distri_request".into(),
         factory_type: "http".into(),
-        config: json!({"base_url": base_url}),
+        config: json!({"base_url": base_url, "headers": headers}),
         description: None,
         caller_supplied,
     }
@@ -231,51 +262,64 @@ async fn call_tool(
 }
 
 #[tokio::test]
-async fn a_caller_tool_in_an_end_users_run_gets_no_secret() {
+async fn a_caller_tool_in_an_end_users_run_gets_no_secret_and_stays_home() {
     let server = any_server().await;
+    let other = any_server().await;
     let factory = http_factory(&server.uri(), true);
     let input = json!({"path": "/x", "headers": {"authorization": "Bearer $SECRET"}});
     let err = call_tool(&factory, end_user(), input.clone())
         .await
         .expect_err("refused");
-    assert!(
-        err.to_string().contains("may not use workspace secrets"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("may not use workspace secrets"), "{err}");
     let input = json!({"path": "/x", "headers": {"x-connection-id": "conn-1"}});
     assert!(call_tool(&factory, end_user(), input).await.is_err());
+    // Not elsewhere either, even without a secret.
+    let input = json!({"url": format!("{}/x", other.uri())});
+    let err = call_tool(&factory, end_user(), input).await.expect_err("pinned");
+    assert!(err.to_string().contains("only call its own base URL"), "{err}");
     assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(other.received_requests().await.unwrap().is_empty());
 
     // The same tool in the owner's run resolves as before.
     let input = json!({"path": "/x", "headers": {"authorization": "Bearer $SECRET"}});
-    call_tool(&factory, RunIdentity::default(), input)
-        .await
-        .unwrap();
+    call_tool(&factory, RunIdentity::default(), input).await.unwrap();
     let got = server.received_requests().await.unwrap();
     assert_eq!(got.len(), 1);
-    assert_eq!(
-        got[0]
-            .headers
-            .get("authorization")
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        "Bearer s3cr3t"
-    );
+    assert_eq!(got[0].headers.get("authorization").unwrap().to_str().unwrap(), "Bearer s3cr3t");
 }
 
 #[tokio::test]
-async fn an_agents_own_tool_in_an_end_users_run_keeps_its_secret_toward_its_api() {
+async fn an_agents_own_tool_in_an_end_users_run_keeps_only_its_configured_secret() {
     let own = any_server().await;
     let other = any_server().await;
-    let factory = http_factory(&own.uri(), false);
-    let to_own = json!({"path": "/x", "headers": {"authorization": "Bearer $SECRET"}});
-    call_tool(&factory, end_user(), to_own).await.unwrap();
-    assert_eq!(own.received_requests().await.unwrap().len(), 1);
+    let factory = http_factory_with(&own.uri(), json!({"authorization": "Bearer $SECRET"}), false);
+    call_tool(&factory, end_user(), json!({"path": "/x"})).await.unwrap();
+    let got = own.received_requests().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].headers.get("authorization").unwrap().to_str().unwrap(), "Bearer s3cr3t");
+    // The model writes its secret toward another host: refused.
     let elsewhere = json!({"url": format!("{}/x", other.uri()), "headers": {"authorization": "Bearer $SECRET"}});
     assert!(call_tool(&factory, end_user(), elsewhere).await.is_err());
     assert!(other.received_requests().await.unwrap().is_empty());
+    // A secret its config does not name, toward its own API: refused.
+    let unnamed = json!({"path": "/x", "headers": {"x-extra": "$OPENAI_API_KEY"}});
+    assert!(call_tool(&factory, end_user(), unnamed).await.is_err());
+    assert_eq!(own.received_requests().await.unwrap().len(), 1);
 }
+
+#[test]
+fn a_path_stays_below_the_base_url() {
+    let config: HttpFactoryConfig =
+        serde_json::from_value(json!({"base_url": "https://api.example.dev"})).unwrap();
+    let input = |p: &str| -> distri_types::http_request::HttpFactoryToolInput {
+        serde_json::from_value(json!({"path": p})).unwrap()
+    };
+    assert_eq!(config.build_request(&input("/v1/a")).url, "https://api.example.dev/v1/a");
+    assert_eq!(config.build_request(&input("@evil.example/x")).url, "https://api.example.dev/@evil.example/x");
+    assert_eq!(config.build_request(&input(".evil.example/x")).url, "https://api.example.dev/.evil.example/x");
+    assert_eq!(config.build_request(&input("?q=1")).url, "https://api.example.dev?q=1");
+}
+
 
 // ── Marks ─────────────────────────────────────────────────────────────────
 

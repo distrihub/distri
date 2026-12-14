@@ -29,38 +29,77 @@ const USEFUL_HEADERS: &[&str] = &[
 ];
 
 /// What a request may resolve from the workspace: its `$VAR_NAME` secrets
-/// (and run env vars) and its connections (`x-connection-id`).
+/// (and run env vars) and its connections (`x-connection-id`), and where it
+/// may go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretAccess {
-    /// Wherever the request goes: a run in its owner's own scope (a member,
-    /// an API key, a schedule, a bot).
+    /// Anything, anywhere: a run in its owner's own scope (a member, an API
+    /// key, a schedule, a bot).
     Full,
-    /// Only when the request goes to the origin (scheme, host, port) of this
-    /// base URL, after substitution: an agent's own http tool in a run that
-    /// acts for an end user. Its per-call absolute `url` elsewhere gets none.
-    SameOriginAs(String),
-    /// Never: a request that names a `$VAR` or `x-connection-id` is refused.
-    /// A tool that came with an end user's run request, or from the model,
-    /// and the `/request` proxy called with an end user's token.
+    /// An http tool in a run that acts for an end user (see [`Limits`]).
+    Limited(Limits),
+    /// Nothing: a request that names a `$VAR` or `x-connection-id` is refused.
+    /// The `/request` proxy called with an end user's token.
     None,
 }
 
+/// What an http tool may use in a run that acts for an end user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// The tool's `base_url` (may itself name variables): requests that use a
+    /// secret or a connection go only to its origin (scheme, host, port),
+    /// checked after substitution.
+    pub base_url: String,
+    /// The only variables it may resolve: those its own config names. A
+    /// variable the model writes into a call is refused.
+    pub vars: Vec<String>,
+    /// The only connection it may use: the `x-connection-id` its own config
+    /// sets.
+    pub connection: Option<String>,
+    /// Every request goes to the base URL's origin, with or without secrets
+    /// (a tool the caller or the model supplied).
+    pub pinned: bool,
+}
+
 impl SecretAccess {
-    /// The access of an http tool in a run: full for the owner's own runs,
-    /// none for a tool the caller or the model supplied to an end user's
-    /// run, else only toward the tool's own `base_url`.
+    /// The access of an http tool in a run: full for the owner's own runs.
+    /// In an end user's run, a tool the caller or the model supplied gets no
+    /// secrets or connections and stays on its base URL's origin; an agent's
+    /// own tool gets only what its config names, toward that origin.
     pub fn for_http_tool(
         identity: &distri_types::RunIdentity,
         caller_supplied: bool,
-        base_url: &str,
+        config: &distri_types::http_request::HttpFactoryConfig,
     ) -> Self {
         if !identity.is_end_user() {
-            SecretAccess::Full
-        } else if caller_supplied {
-            SecretAccess::None
-        } else {
-            SecretAccess::SameOriginAs(base_url.to_string())
+            return SecretAccess::Full;
         }
+        if caller_supplied {
+            return SecretAccess::Limited(Limits {
+                base_url: config.base_url.clone(),
+                vars: Vec::new(),
+                connection: None,
+                pinned: true,
+            });
+        }
+        let mut vars = extract_vars(&config.base_url);
+        for (k, v) in &config.headers {
+            vars.extend(extract_vars(k));
+            vars.extend(extract_vars(v));
+        }
+        vars.sort();
+        vars.dedup();
+        let connection = config
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("x-connection-id"))
+            .map(|(_, v)| v.clone());
+        SecretAccess::Limited(Limits {
+            base_url: config.base_url.clone(),
+            vars,
+            connection,
+            pinned: false,
+        })
     }
 }
 
@@ -106,22 +145,31 @@ pub async fn execute_http_request(
     all_vars.sort();
     all_vars.dedup();
 
-    // 2b. A caller with no access names neither; one limited to an origin
-    // resolves its own base URL's variables to learn that origin.
+    // 2b. What this caller may use, and where it may go.
+    let uses_secrets = connection_id.is_some() || !all_vars.is_empty();
     let allowed_origin = match access {
         SecretAccess::Full => None,
         SecretAccess::None => {
-            if connection_id.is_some() || !all_vars.is_empty() {
+            if uses_secrets {
                 anyhow::bail!(SECRETS_REFUSED);
             }
             None
         }
-        SecretAccess::SameOriginAs(base_url) => {
-            let base_vars = extract_vars(base_url);
+        SecretAccess::Limited(limits) => {
+            if all_vars.iter().any(|v| !limits.vars.contains(v)) {
+                anyhow::bail!(SECRETS_REFUSED);
+            }
+            if connection_id.is_some() && connection_id != limits.connection {
+                anyhow::bail!(SECRETS_REFUSED);
+            }
+            // The base URL's own variables are the config's: resolve them to
+            // learn its origin.
+            let base_vars = extract_vars(&limits.base_url);
             let base_resolved = resolve_all(&base_vars, resolve_ctx)
                 .await
                 .map_err(|e| anyhow::anyhow!(e))?;
-            Some(origin_of(&substitute_string(base_url, &base_resolved)))
+            let origin = origin_of(&substitute_string(&limits.base_url, &base_resolved));
+            (limits.pinned || uses_secrets).then_some(origin)
         }
     };
 
@@ -132,10 +180,13 @@ pub async fn execute_http_request(
 
     // 4. Substitute resolved values
     let url = substitute_string(&input.url, &resolved);
-    if let Some(allowed) = allowed_origin {
-        let uses_secrets = connection_id.is_some() || !all_vars.is_empty();
-        if uses_secrets && (allowed.is_none() || origin_of(&url) != allowed) {
-            anyhow::bail!(SECRETS_REFUSED);
+    if let Some(allowed) = &allowed_origin {
+        if allowed.is_none() || &origin_of(&url) != allowed {
+            anyhow::bail!(if uses_secrets {
+                SECRETS_REFUSED
+            } else {
+                "this tool may only call its own base URL"
+            });
         }
     }
     let headers: HashMap<String, String> = input
@@ -192,7 +243,22 @@ pub async fn execute_http_request(
     }
 
     // 7. Build and send request
-    let client = reqwest::Client::new();
+    // Outside the owner's scope a redirect may not leave the origin: the
+    // secrets checked for the first URL would otherwise follow it.
+    let client = if *access == SecretAccess::Full {
+        reqwest::Client::new()
+    } else {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let first = attempt.previous().first().map(|u| u.origin());
+                if first.is_some_and(|o| o == attempt.url().origin()) && attempt.previous().len() < 10 {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()?
+    };
     let method_str = input.method.to_string();
     let mut request = match input.method {
         HttpMethod::GET => client.get(&url),

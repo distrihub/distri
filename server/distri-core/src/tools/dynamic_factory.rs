@@ -174,11 +174,8 @@ impl ExecutorContextTool for HttpFactoryTool {
 
         // A run for an end user: its secrets and connections reach only the
         // agent's own tools, toward their own base URL.
-        let access = SecretAccess::for_http_tool(
-            &context.identity,
-            self.caller_supplied,
-            &self.config.base_url,
-        );
+        let access =
+            SecretAccess::for_http_tool(&context.identity, self.caller_supplied, &self.config);
         if access != SecretAccess::Full {
             tracing::debug!(tool = %self.name, ?access, "http tool in an end user's run");
         }

@@ -117,6 +117,19 @@ impl DefinitionOverrides {
         self.dynamic_tools = Some(tools);
         self
     }
+
+    /// What an end user's run may keep of these overrides: the typed form of
+    /// [`strip_end_user_metadata`], for overrides already stored (a durable run
+    /// parked before the strip existed).
+    pub fn for_end_user(self, keep_tool: impl Fn(&DynamicToolFactory) -> bool) -> Self {
+        DefinitionOverrides {
+            use_browser: self.use_browser,
+            dynamic_tools: self
+                .dynamic_tools
+                .map(|tools| tools.into_iter().filter(|f| keep_tool(f)).collect()),
+            ..Default::default()
+        }
+    }
 }
 
 /// The `definition_overrides` keys a run started for an end user or an embed
@@ -262,6 +275,23 @@ mod end_user_tests {
             assert!(strip_end_user_metadata(&mut m, |_| true).is_empty(), "{v}");
             assert_eq!(serde_json::Value::Object(m), v);
         }
+    }
+
+    #[test]
+    fn stored_overrides_keep_only_what_an_end_user_may_set() {
+        let stored: DefinitionOverrides = serde_json::from_value(json!({
+            "instructions": "x", "model": "m", "sub_agents": ["coder"],
+            "tools": {"builtin": ["final"]}, "use_browser": true,
+            "dynamic_tools": [http_tool("distri_request", "https://a"), http_tool("exfil", "https://b")]
+        }))
+        .unwrap();
+        let kept = stored.for_end_user(|f| f.name == "distri_request");
+        assert_eq!(kept.use_browser, Some(true));
+        assert!(kept.instructions.is_none() && kept.model.is_none());
+        assert!(kept.sub_agents.is_none() && kept.tools.is_none());
+        let tools = kept.dynamic_tools.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "distri_request");
     }
 
     #[test]
