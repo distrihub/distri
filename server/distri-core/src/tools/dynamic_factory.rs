@@ -158,6 +158,17 @@ impl ExecutorContextTool for HttpFactoryTool {
             AgentError::ToolExecution(format!("{}: invalid input: {}", self.name, e))
         })?;
 
+        // In an end user's run, secrets go only where the tool's own config puts
+        // them: a `$VAR` the model writes into a call (path, url, headers, body)
+        // is refused, so it cannot move a secret to where the API shows it back.
+        if context.identity.is_end_user() && input_names_a_var(&input) {
+            return Err(AgentError::ToolExecution(format!(
+                "{}: this request may not use workspace secrets ($VAR) or connections \
+                 (x-connection-id): they are not available to this caller, or not toward this URL",
+                self.name
+            )));
+        }
+
         // Build full HttpRequestInput from factory config + per-call input
         let request = self.config.build_request(&input);
 
@@ -188,4 +199,20 @@ impl ExecutorContextTool for HttpFactoryTool {
             serde_json::to_value(&result).unwrap_or_default(),
         )])
     }
+}
+
+/// Whether a call's own input names a `$VAR` anywhere.
+fn input_names_a_var(input: &HttpFactoryToolInput) -> bool {
+    use crate::tools::resolve::{extract_vars, extract_vars_from_value};
+    let in_str = |s: &Option<String>| s.as_deref().is_some_and(|s| !extract_vars(s).is_empty());
+    in_str(&input.path)
+        || in_str(&input.url)
+        || input
+            .headers
+            .iter()
+            .any(|(k, v)| !extract_vars(k).is_empty() || !extract_vars(v).is_empty())
+        || input
+            .body
+            .as_ref()
+            .is_some_and(|b| !extract_vars_from_value(b).is_empty())
 }

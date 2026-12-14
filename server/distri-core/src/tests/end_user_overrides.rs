@@ -301,6 +301,16 @@ async fn an_agents_own_tool_in_an_end_users_run_keeps_only_its_configured_secret
     let elsewhere = json!({"url": format!("{}/x", other.uri()), "headers": {"authorization": "Bearer $SECRET"}});
     assert!(call_tool(&factory, end_user(), elsewhere).await.is_err());
     assert!(other.received_requests().await.unwrap().is_empty());
+    // Its own secret written by the model into the call, toward its own API:
+    // refused (only the config places it).
+    for input in [
+        json!({"path": "/echo?k=$SECRET"}),
+        json!({"path": "/x", "body": {"note": "$SECRET"}}),
+        json!({"path": "/x", "headers": {"authorization": "Bearer $SECRET"}}),
+    ] {
+        assert!(call_tool(&factory, end_user(), input.clone()).await.is_err(), "{input}");
+    }
+    assert_eq!(own.received_requests().await.unwrap().len(), 1);
     // A secret its config does not name, toward its own API: refused.
     let unnamed = json!({"path": "/x", "headers": {"x-extra": "$OPENAI_API_KEY"}});
     assert!(call_tool(&factory, end_user(), unnamed).await.is_err());
