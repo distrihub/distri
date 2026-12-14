@@ -735,14 +735,20 @@ impl AgentOrchestrator {
     }
 
     /// Tools the attached [`crate::tools::RunToolProvider`]s add to this run.
-    /// Also returns the names of tools they replace on this run.
+    /// Also returns the names of tools they replace on this run. An agent that
+    /// opted out of the sandbox (`[tools] sandbox = false`, `allows_sandbox`
+    /// false) gets nothing from a sandbox provider.
     pub async fn resolve_run_tools(
         &self,
         ctx: &ExecutorContext,
+        allows_sandbox: bool,
     ) -> (Vec<Arc<dyn Tool>>, Vec<&'static str>) {
         let mut out = Vec::new();
         let mut replaced = Vec::new();
         for p in &self.run_tool_providers {
+            if p.is_sandbox() && !allows_sandbox {
+                continue;
+            }
             let tools = p.tools_for_run(ctx).await;
             if !tools.is_empty() {
                 replaced.extend_from_slice(p.replaces());
@@ -1082,7 +1088,12 @@ impl AgentOrchestrator {
                 let mut resolved = self
                     .get_agent_tools_with_pool(&definition, &external_tools, mcp_pool)
                     .await?;
-                let (run_tools, replaced) = self.resolve_run_tools(&context).await;
+                let allows_sandbox = definition
+                    .tools
+                    .as_ref()
+                    .map_or(true, |t| t.allows_sandbox());
+                let (run_tools, replaced) =
+                    self.resolve_run_tools(&context, allows_sandbox).await;
                 if !replaced.is_empty() {
                     resolved
                         .all_tools

@@ -943,7 +943,12 @@ impl StandardDefinition {
             self.sub_agents = sub_agents;
         }
 
-        if let Some(tools_override) = overrides.tools {
+        if let Some(mut tools_override) = overrides.tools {
+            // Overrides come with a run request, so a caller may turn the sandbox off for a
+            // run but never back on for an agent whose definition says `sandbox = false`.
+            if self.tools.as_ref().is_some_and(|t| !t.allows_sandbox()) {
+                tools_override.sandbox = Some(false);
+            }
             self.tools = Some(tools_override);
         }
 
@@ -1073,6 +1078,20 @@ pub struct ToolsConfig {
     /// Useful for agent-specific tools that should never be deferred.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always_full_schema: Vec<String>,
+
+    /// Whether this agent takes the sandbox tools (Bash, Read, Write, Edit) a host adds to runs
+    /// of a sandbox-enabled workspace. Unset: the workspace decides. `false`: this agent never
+    /// gets them, and keeps its own tools (its own `save_artifact` is not replaced). `true` is
+    /// the same as unset: it never turns the sandbox on in a workspace that has it off.
+    ///
+    /// It covers this agent's own turns and the ad-hoc workers it starts with `invoke_agent`
+    /// (they act for it). A named agent it calls runs with that agent's own setting, so a
+    /// `sandbox = false` agent that can call a sandbox agent still reaches a shell through it. A run request's `definition_overrides.tools` may
+    /// set it to `false` but never clears a `false` the definition holds. Host tools that run in
+    /// the thread's sandbox for their own purpose (cloud's browser app) may still start one; the
+    /// agent gets no shell in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<bool>,
 }
 
 fn is_default_delivery_mode(mode: &ToolDeliveryMode) -> bool {
@@ -1080,6 +1099,11 @@ fn is_default_delivery_mode(mode: &ToolDeliveryMode) -> bool {
 }
 
 impl ToolsConfig {
+    /// False when the agent opted out of the sandbox tools (`sandbox = false`).
+    pub fn allows_sandbox(&self) -> bool {
+        self.sandbox != Some(false)
+    }
+
     /// Validate that all builtin tool names are recognized.
     /// Returns a list of invalid tool names, or empty if all are valid.
     pub fn invalid_builtin_tools(&self) -> Vec<String> {
@@ -2606,6 +2630,79 @@ pub fn validate_plugin_name(name: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod sandbox_setting_tests {
+    use super::ToolsConfig;
+
+    #[test]
+    fn sandbox_is_optional_and_only_false_opts_out() {
+        let none: ToolsConfig = serde_json::from_str(r#"{"builtin": ["final"]}"#).unwrap();
+        assert_eq!(none.sandbox, None);
+        assert!(none.allows_sandbox());
+        // An agent that says nothing serializes as before: no `sandbox` key.
+        assert!(!serde_json::to_string(&none).unwrap().contains("sandbox"));
+
+        let off: ToolsConfig = serde_json::from_str(r#"{"sandbox": false}"#).unwrap();
+        assert!(!off.allows_sandbox());
+        let on: ToolsConfig = toml::from_str("sandbox = true").unwrap();
+        assert!(on.allows_sandbox());
+
+        // Still strict about other keys.
+        assert!(serde_json::from_str::<ToolsConfig>(r#"{"sandbx": false}"#).is_err());
+    }
+
+    /// A run request's `definition_overrides.tools` replaces the agent's tools; it must not
+    /// carry away `sandbox = false` (an end user could otherwise get a shell back).
+    #[test]
+    fn a_tools_override_cannot_turn_the_sandbox_back_on() {
+        use crate::configuration::DefinitionOverrides;
+        let def = |sandbox: Option<bool>| crate::StandardDefinition {
+            name: "tutor".into(),
+            tools: Some(ToolsConfig {
+                builtin: vec!["final".into()],
+                sandbox,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let overrides = |tools: ToolsConfig| DefinitionOverrides {
+            tools: Some(tools),
+            ..Default::default()
+        };
+
+        // Off in the definition: an override without the key, or with true, stays off.
+        for sandbox in [None, Some(true)] {
+            let mut d = def(Some(false));
+            d.apply_overrides(overrides(ToolsConfig {
+                builtin: vec!["final".into()],
+                sandbox,
+                ..Default::default()
+            }));
+            let tools = d.tools.unwrap();
+            assert_eq!(tools.sandbox, Some(false), "{sandbox:?}");
+            assert_eq!(tools.builtin, vec!["final".to_string()], "the rest still applies");
+        }
+        // On by default: an override may turn it off.
+        let mut d = def(None);
+        d.apply_overrides(overrides(ToolsConfig {
+            sandbox: Some(false),
+            ..Default::default()
+        }));
+        assert!(!d.tools.unwrap().allows_sandbox());
+        // On by default, an override that says nothing leaves the workspace to decide.
+        let mut d = def(None);
+        d.apply_overrides(overrides(ToolsConfig::default()));
+        assert!(d.tools.unwrap().allows_sandbox());
+    }
+
+    #[tokio::test]
+    async fn a_markdown_agent_parses_sandbox_false() {
+        let md = "---\nname = \"tutor\"\ndescription = \"x\"\n[tools]\nbuiltin = [\"final\"]\nsandbox = false\n---\nhi\n";
+        let def = super::parse_agent_markdown_content(md).await.unwrap();
+        assert_eq!(def.tools.unwrap().sandbox, Some(false));
+    }
 }
 
 #[cfg(test)]
