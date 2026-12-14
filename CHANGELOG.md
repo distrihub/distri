@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `[tools] sandbox = false`: an agent can opt out of the sandbox tools (Bash, Read, Write, Edit) a host adds to every agent of a sandbox-enabled workspace. Unset leaves it to the workspace; a run's `definition_overrides.tools` cannot clear it; ad-hoc `invoke_agent` workers keep it (#227).
+  - **Upgrade note:** `[tools]` rejects unknown keys, so a binary older than #227 cannot read a stored agent definition that sets `sandbox`. Upgrade servers before saving such definitions.
+  - **For hosts:** `RunToolProvider::is_sandbox()` has no default; every provider must say whether it adds sandbox tools.
+
 ## 0.5.0 - 2026-11-22
 
 The distri CLI and distri-server, released together. `curl -fsSL https://distri.dev/install.sh | sh` installs both on macOS and Linux (x86_64, arm64).
