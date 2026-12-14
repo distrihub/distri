@@ -145,6 +145,12 @@ pub trait RunQueue: Send + Sync {
     /// Tasks whose lease expired before `now`: ready again with
     /// `attempts += 1`. Returns their ids.
     async fn reap(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<String>>;
+    /// Parked tasks nothing will wake: no lease, no `ready_at`, no call of
+    /// the task still pending, and none of the calls in `waiting_on`
+    /// canceled (a cancel or a new message owns those). Ready at `now`;
+    /// returns their ids. Recovers a wake lost by a completion (T6086). Each
+    /// wake is a conditional update, so hosts may run it on several servers.
+    async fn wake_stranded(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<String>>;
     /// Take the task out of the queue (cancel): no ready_at, no lease.
     async fn cancel(&self, task_id: &str) -> anyhow::Result<()>;
 

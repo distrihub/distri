@@ -40,6 +40,9 @@ pub struct TickReport {
     pub expired: Vec<String>,
     /// Tasks whose lease expired and were made ready again.
     pub reaped: Vec<String>,
+    /// Parked tasks with nothing left pending that no completion woke
+    /// ([`RunQueue::wake_stranded`]), made ready again.
+    pub stranded: Vec<String>,
 }
 
 /// Claims and runs segments for one orchestrator.
@@ -112,7 +115,8 @@ impl RunWorker {
         handles
     }
 
-    /// Expire due pending calls and reap expired leases; wake their tasks.
+    /// Expire due pending calls, reap expired leases and wake stranded parked
+    /// tasks; publish a wake for each of their tasks.
     pub async fn tick(&self, now: DateTime<Utc>) -> anyhow::Result<TickReport> {
         let expired = self.runtime.pending_calls.expire_due(now).await?;
         // A paused workflow step's deadline: skip it or fail the run (its pending call is not a
@@ -126,8 +130,17 @@ impl RunWorker {
             }
         }
         let reaped = self.runtime.run_queue.reap(now).await?;
+        let stranded = self.runtime.run_queue.wake_stranded(now).await?;
+        if !stranded.is_empty() {
+            tracing::warn!(
+                count = stranded.len(),
+                tasks = ?stranded,
+                "durable tick woke stranded parked tasks"
+            );
+        }
         let mut woken: Vec<String> = expired.iter().map(|c| c.task_id.clone()).collect();
         woken.extend(reaped.iter().cloned());
+        woken.extend(stranded.iter().cloned());
         woken.sort();
         woken.dedup();
         for task_id in &woken {
@@ -136,6 +149,7 @@ impl RunWorker {
         Ok(TickReport {
             expired: expired.into_iter().map(|c| c.id).collect(),
             reaped,
+            stranded,
         })
     }
 

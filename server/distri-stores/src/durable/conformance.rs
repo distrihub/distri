@@ -13,6 +13,9 @@ use distri_types::durable::{
 
 const LEASE: Duration = Duration::from_secs(30);
 
+/// Rounds of the parallel-completion race (T6086): one lost wake fails it.
+const RACE_ROUNDS: usize = 25;
+
 fn new_call(id: &str, task: &str, thread: &str) -> NewPendingCall {
     NewPendingCall {
         id: id.to_string(),
@@ -306,6 +309,115 @@ where
         assert!(firsts >= 1, "{outcomes:?}");
         let stored = store.get(&cid("c30")).await.unwrap().unwrap();
         assert!(stored.status.is_closed());
+    }
+
+    // T6086: two calls of one parked task completing at the same moment
+    // leave it ready (the last completion sees 0 pending). Before the task
+    // row was locked, Postgres under READ COMMITTED lost the wake: each
+    // completion counted the other as still pending.
+    for round in 0..RACE_ROUNDS {
+        let (t, th) = (id(), id());
+        make_task(t.clone(), th.clone()).await;
+        queued(store, &t).await;
+        store.wake(&t, None).await.unwrap();
+        let c = store.claim_task(&t, "w1", LEASE).await.unwrap().unwrap();
+        let (a, b) = (cid(&format!("r{round}a")), cid(&format!("r{round}b")));
+        store.create(new_call(&a, &t, &th)).await.unwrap();
+        store.create(new_call(&b, &t, &th)).await.unwrap();
+        let waiting = WaitingOn {
+            pending: vec![a.clone(), b.clone()],
+            deadline: None,
+        };
+        assert_eq!(store.park(&c, waiting).await.unwrap(), ParkOutcome::Parked);
+        let (ra, rb) = tokio::join!(
+            store.complete(&a, CallResult(serde_json::json!("a")), "x"),
+            store.complete(&b, CallResult(serde_json::json!("b")), "y"),
+        );
+        assert_eq!(ra.unwrap(), CompleteOutcome::Completed);
+        assert_eq!(rb.unwrap(), CompleteOutcome::Completed);
+        let entry = store.get_entry(&t).await.unwrap().unwrap();
+        assert!(
+            entry.ready_at.is_some() && entry.waiting_on.is_none(),
+            "round {round}: both calls completed but the task is still parked: {entry:?}"
+        );
+        assert!(
+            store.claim_task(&t, "w2", LEASE).await.unwrap().is_some(),
+            "round {round}: task not claimable after both completions"
+        );
+    }
+
+    // T6086 sweep: a parked task whose calls are all closed but that no
+    // completion woke (here: it waits on another task's call, so the
+    // completion wakes that task) is woken by `wake_stranded`; a second
+    // sweep (another server) finds nothing.
+    {
+        let (t, th) = (id(), id());
+        let (other, oth) = (id(), id());
+        make_task(t.clone(), th.clone()).await;
+        make_task(other.clone(), oth.clone()).await;
+        queued(store, &t).await;
+        queued(store, &other).await;
+        store.wake(&t, None).await.unwrap();
+        let c = store.claim_task(&t, "w1", LEASE).await.unwrap().unwrap();
+        let foreign = cid("s1");
+        store
+            .create(new_call(&foreign, &other, &oth))
+            .await
+            .unwrap();
+        let waiting = WaitingOn {
+            pending: vec![foreign.clone()],
+            deadline: None,
+        };
+        assert_eq!(store.park(&c, waiting).await.unwrap(), ParkOutcome::Parked);
+        store
+            .complete(&foreign, CallResult(serde_json::json!(1)), "u")
+            .await
+            .unwrap();
+        let entry = store.get_entry(&t).await.unwrap().unwrap();
+        assert!(
+            entry.ready_at.is_none() && entry.waiting_on.is_some(),
+            "stranded: {entry:?}"
+        );
+        assert!(store.claim_task(&t, "w2", LEASE).await.unwrap().is_none());
+
+        // Two servers sweeping at once: the task is woken exactly once.
+        let (s1, s2) = tokio::join!(
+            store.wake_stranded(Utc::now()),
+            store.wake_stranded(Utc::now()),
+        );
+        let (s1, s2) = (s1.unwrap(), s2.unwrap());
+        let hits = s1.iter().chain(s2.iter()).filter(|x| **x == t).count();
+        assert_eq!(hits, 1, "woken once: {s1:?} {s2:?}");
+        assert!(!store.wake_stranded(Utc::now()).await.unwrap().contains(&t));
+        let entry = store.get_entry(&t).await.unwrap().unwrap();
+        assert!(entry.ready_at.is_some() && entry.waiting_on.is_none());
+        let c2 = store.claim_task(&t, "w2", LEASE).await.unwrap().unwrap();
+        // A claimed task is never swept.
+        assert!(!store.wake_stranded(Utc::now()).await.unwrap().contains(&t));
+        store.finish(&c2).await.unwrap();
+    }
+
+    // T6086 sweep leaves alone: a task still waiting on a pending call, and
+    // a parked task whose wait was canceled (a cancel or a new message owns
+    // it).
+    {
+        let (t, th) = (id(), id());
+        make_task(t.clone(), th.clone()).await;
+        queued(store, &t).await;
+        store.wake(&t, None).await.unwrap();
+        let c = store.claim_task(&t, "w1", LEASE).await.unwrap().unwrap();
+        let p = cid("s2");
+        store.create(new_call(&p, &t, &th)).await.unwrap();
+        let waiting = WaitingOn {
+            pending: vec![p.clone()],
+            deadline: None,
+        };
+        assert_eq!(store.park(&c, waiting).await.unwrap(), ParkOutcome::Parked);
+        assert!(!store.wake_stranded(Utc::now()).await.unwrap().contains(&t));
+        assert_eq!(store.cancel_for_task(&t).await.unwrap(), 1);
+        assert!(!store.wake_stranded(Utc::now()).await.unwrap().contains(&t));
+        let entry = store.get_entry(&t).await.unwrap().unwrap();
+        assert!(entry.ready_at.is_none() && entry.waiting_on.is_some());
     }
 }
 
