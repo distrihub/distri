@@ -308,6 +308,30 @@ impl RunQueue for InMemoryDurableStore {
         Ok(reaped)
     }
 
+    async fn wake_stranded(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<String>> {
+        let mut inner = self.lock();
+        let stranded: Vec<String> = inner
+            .entries
+            .iter()
+            .filter(|(_, e)| e.lease_id.is_none() && e.ready_at.is_none())
+            .filter_map(|(id, e)| e.waiting_on.as_ref().map(|w| (id, w)))
+            .filter(|(id, w)| {
+                !inner.task_has_pending(id)
+                    && !w.pending.iter().any(|c| {
+                        inner
+                            .calls
+                            .get(c)
+                            .is_some_and(|c| c.status == PendingStatus::Canceled)
+                    })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &stranded {
+            inner.wake(id, now);
+        }
+        Ok(stranded)
+    }
+
     async fn cancel(&self, task_id: &str) -> anyhow::Result<()> {
         if let Some(e) = self.lock().entries.get_mut(task_id) {
             e.release();

@@ -260,6 +260,18 @@ where
                     if current != PendingStatus::Pending {
                         return Ok(settled_outcome(current, &row.result, status, &result));
                     }
+                    // Lock the task row before touching its calls (T6086), the
+                    // same order as `park`: completions of one task then run one
+                    // after another, so the last of them counts 0 pending and
+                    // wakes the task. Without it, two completions 0-1 ms apart
+                    // under READ COMMITTED each saw the other still pending and
+                    // neither set ready_at. A no-op UPDATE takes the row lock on
+                    // Postgres (like SELECT ... FOR UPDATE) and the write lock on
+                    // sqlite, so one statement serves both backends.
+                    diesel::update(task_queue::table.filter(task_queue::id.eq(&row.task_id)))
+                        .set(task_queue::attempts.eq(task_queue::attempts))
+                        .execute(conn)
+                        .await?;
                     let (status, result) = match row.deadline {
                         Some(d) if status == PendingStatus::Completed && d < now => {
                             (PendingStatus::Expired, CallResult::timed_out())
@@ -582,6 +594,72 @@ where
             }
         }
         Ok(reaped)
+    }
+
+    async fn wake_stranded(&self, now: DateTime<Utc>) -> Result<Vec<String>> {
+        let now = ms(now);
+        // Parked with no lease and no call of the task still pending.
+        let parked = || {
+            task_queue::table
+                .filter(task_queue::waiting_on.is_not_null())
+                .filter(task_queue::ready_at.is_null())
+                .filter(task_queue::lease_id.is_null())
+                .filter(diesel::dsl::not(diesel::dsl::exists(
+                    pending_calls::table
+                        .filter(pending_calls::task_id.eq(task_queue::id))
+                        .filter(pending_calls::status.eq("pending")),
+                )))
+        };
+        let mut c = self.conn().await?;
+        let candidates: Vec<(String, Option<String>)> = parked()
+            .select((task_queue::id, task_queue::waiting_on))
+            .load(&mut c)
+            .await
+            .context("failed to list stranded tasks")?;
+        let mut woken = Vec::new();
+        let mut canceled_waits = 0usize;
+        for (id, waiting) in candidates {
+            let waiting: WaitingOn = waiting
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            // A canceled wait belongs to a cancel or a new message, which
+            // takes the task itself; never wake it from here.
+            if !waiting.pending.is_empty() {
+                let canceled: i64 = pending_calls::table
+                    .filter(pending_calls::id.eq_any(&waiting.pending))
+                    .filter(pending_calls::status.eq("canceled"))
+                    .count()
+                    .get_result(&mut c)
+                    .await
+                    .context("failed to read stranded task's calls")?;
+                if canceled > 0 {
+                    canceled_waits += 1;
+                    continue;
+                }
+            }
+            // Conditional: a second server, a completion or a claim that got
+            // here first leaves nothing to update.
+            let n = diesel::update(parked().filter(task_queue::id.eq(&id)))
+                .set((
+                    task_queue::ready_at.eq(Some(now)),
+                    task_queue::waiting_on.eq(None::<String>),
+                ))
+                .execute(&mut c)
+                .await
+                .context("failed to wake stranded task")?;
+            if n == 1 {
+                woken.push(id);
+            }
+        }
+        if canceled_waits > 0 {
+            // Parked on canceled calls: a cancel or resume owns them, or
+            // stopped half way (they are re-read every tick).
+            tracing::debug!(
+                count = canceled_waits,
+                "stranded sweep: parked tasks left alone (canceled wait)"
+            );
+        }
+        Ok(woken)
     }
 
     async fn cancel(&self, task_id: &str) -> Result<()> {
