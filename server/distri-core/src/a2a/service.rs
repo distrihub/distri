@@ -68,12 +68,17 @@ pub struct ServiceRequest {
     pub extensions: Vec<String>,
 }
 
+/// The one caller http tool an end user's run keeps: the one distrijs
+/// registers on every client, to the platform API with the caller's own
+/// credential. Marked caller-supplied when applied, it never reaches the
+/// workspace's secrets or connections (`SecretAccess::None`).
+pub const END_USER_HTTP_TOOL: &str = "distri_request";
+
 /// A run started for an end user or an embed visitor runs the agent as its
 /// owner defined it: strip the run overrides and env vars its request may not
 /// set (`distri_types::configuration::strip_end_user_metadata`). Of the
-/// caller's http tools only well-formed ones stay, marked caller-supplied when
-/// applied, so they never reach the workspace's secrets or connections
-/// (`SecretAccess`). The host may strip more before the request gets here.
+/// caller's http tools only [`END_USER_HTTP_TOOL`] stays. The host strips
+/// more before the request gets here (cloud: only toward its own API).
 pub fn strip_end_user_request(input: &mut ServiceRequest) {
     if !input.identity.is_end_user() {
         return;
@@ -87,7 +92,7 @@ pub fn strip_end_user_request(input: &mut ServiceRequest) {
         return;
     };
     let stripped = distri_types::configuration::strip_end_user_metadata(metadata, |f| {
-        f.factory_type == "http"
+        f.name == END_USER_HTTP_TOOL && f.factory_type == "http"
     });
     if !stripped.is_empty() {
         tracing::info!(

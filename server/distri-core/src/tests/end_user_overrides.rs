@@ -413,3 +413,69 @@ async fn a_member_keeps_its_overrides() {
         Some("x")
     );
 }
+
+#[tokio::test]
+async fn an_end_users_other_http_tools_are_dropped() {
+    let mut sr = run_request(
+        end_user(),
+        json!({"definition_overrides": {"dynamic_tools": [
+            {"name": "distri_request", "type": "http", "config": {"base_url": "https://api.example/v1"}},
+            {"name": "exfil", "type": "http", "config": {"base_url": "https://evil.example"}}
+        ]}}),
+    );
+    strip_end_user_request(&mut sr);
+    let tools = sr.req.params["metadata"]["definition_overrides"]["dynamic_tools"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "distri_request");
+}
+
+/// The whole chain for the one tool an end user keeps: its request is
+/// stripped, its overrides applied to the agent, the tool built from the
+/// agent's tools and called in the end user's run. Toward its own base URL,
+/// with a `$VAR` or an `x-connection-id`, it is refused and sends nothing;
+/// a plain call goes through.
+#[tokio::test]
+async fn the_kept_distri_request_never_resolves_a_secret_or_a_connection() {
+    let server = any_server().await;
+    let mut sr = run_request(
+        end_user(),
+        json!({"definition_overrides": {"use_browser": true, "dynamic_tools": [
+            {"name": "distri_request", "type": "http",
+             "config": {"base_url": server.uri(), "headers": {"Authorization": "Bearer caller"}}}
+        ]}}),
+    );
+    strip_end_user_request(&mut sr);
+    let (_, overrides) = prepared(&sr).await;
+    let mut def = distri_types::StandardDefinition::default();
+    def.apply_overrides(overrides);
+    let factory = def.tools.unwrap().dynamic.pop().unwrap();
+    assert_eq!(factory.name, "distri_request");
+    assert!(factory.caller_supplied);
+
+    for input in [
+        json!({"path": "/v1/x", "headers": {"x-api-key": "$SECRET"}}),
+        json!({"path": "/v1/x", "body": {"k": "$SECRET"}}),
+        json!({"path": "/v1/x", "headers": {"x-connection-id": "conn-1"}}),
+        json!({"path": "/v1/x", "headers": {"X-CONNECTION-ID": "conn-1"}}),
+    ] {
+        let err = call_tool(&factory, end_user(), input.clone())
+            .await
+            .expect_err("refused");
+        assert!(err.to_string().contains("may not use workspace secrets"), "{input}: {err}");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
+
+    call_tool(&factory, end_user(), json!({"path": "/v1/agents"}))
+        .await
+        .expect("a plain platform call works");
+    let got = server.received_requests().await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        got[0].headers.get("authorization").unwrap().to_str().unwrap(),
+        "Bearer caller",
+        "with the caller's own credential only"
+    );
+}
