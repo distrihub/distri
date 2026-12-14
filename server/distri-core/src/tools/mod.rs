@@ -185,11 +185,9 @@ pub trait RunToolProvider: Send + Sync {
     }
 
     /// Whether this provider adds the sandbox tools. An agent with `[tools] sandbox = false`
-    /// gets nothing from such a provider (and nothing of its is replaced). Every provider of
-    /// sandbox tools must say `true`: one that does not stays on for those agents.
-    fn is_sandbox(&self) -> bool {
-        false
-    }
+    /// gets nothing from such a provider (and nothing of its is replaced). No default: every
+    /// provider says, so a sandbox provider cannot stay on for those agents by forgetting.
+    fn is_sandbox(&self) -> bool;
 }
 
 pub const APPROVAL_REQUEST_TOOL_NAME: &str = "approval_request";

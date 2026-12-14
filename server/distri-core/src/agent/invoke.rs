@@ -1052,7 +1052,17 @@ impl ResolvedTarget {
                 // parent's full ToolsConfig. Falls back to
                 // `_adhoc_base.md`'s declared defaults only when
                 // neither is available.
-                let effective_tools = tools.clone().or(inherited_tools);
+                //
+                // The worker acts for the parent, so a parent that opted
+                // out of the sandbox (`sandbox = false`) keeps its workers
+                // out too, whatever tools the model passes.
+                let parent_off = inherited_tools
+                    .as_ref()
+                    .is_some_and(|t| !t.allows_sandbox());
+                let mut effective_tools = tools.clone().or(inherited_tools);
+                if parent_off {
+                    effective_tools.get_or_insert_with(Default::default).sandbox = Some(false);
+                }
                 let overrides = distri_types::configuration::DefinitionOverrides {
                     instructions_append: Some(system_prompt.clone()),
                     tools: effective_tools,
@@ -1127,6 +1137,43 @@ mod tests {
         let resolved = ResolvedTarget::from_target(&target, None);
         assert_eq!(resolved.agent_id, "coder");
         assert!(resolved.definition_overrides.is_none());
+    }
+
+    /// An ad-hoc worker acts for its parent: a parent with `sandbox = false` keeps its workers
+    /// out of the sandbox, even when the model passes its own `tools` (distri-cloud T6039).
+    #[test]
+    fn an_adhoc_worker_keeps_the_parents_sandbox_opt_out() {
+        let off = distri_types::ToolsConfig {
+            builtin: vec!["final".into()],
+            sandbox: Some(false),
+            ..Default::default()
+        };
+        let sandbox_of = |target: &Target, inherited: Option<distri_types::ToolsConfig>| {
+            ResolvedTarget::from_target(target, inherited)
+                .definition_overrides
+                .and_then(|o| o.tools)
+                .map(|t| t.allows_sandbox())
+        };
+        // Inherited as is.
+        let plain = Target::adhoc("work", msg());
+        assert_eq!(sandbox_of(&plain, Some(off.clone())), Some(false));
+        // Explicit tools from the model, no sandbox key: still off.
+        let mut explicit = Target::adhoc("work", msg());
+        explicit.agent = AgentRef::AdHoc {
+            system_prompt: "work".into(),
+            tools: Some(distri_types::ToolsConfig {
+                builtin: vec!["final".into(), "write_todos".into()],
+                sandbox: Some(true),
+                ..Default::default()
+            }),
+        };
+        assert_eq!(sandbox_of(&explicit, Some(off)), Some(false));
+        // A parent that did not opt out: the explicit tools decide, as before.
+        let on = distri_types::ToolsConfig {
+            builtin: vec!["final".into()],
+            ..Default::default()
+        };
+        assert_eq!(sandbox_of(&explicit, Some(on)), Some(true));
     }
 
     fn result(content: serde_json::Value) -> AgentResult {

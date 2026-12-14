@@ -1084,9 +1084,9 @@ pub struct ToolsConfig {
     /// gets them, and keeps its own tools (its own `save_artifact` is not replaced). `true` is
     /// the same as unset: it never turns the sandbox on in a workspace that has it off.
     ///
-    /// It covers this agent's own turns only. An agent it calls (`invoke_agent`, `call_agent`)
-    /// runs with that agent's setting, so a `sandbox = false` agent that can call a sandbox
-    /// agent still reaches a shell through it. A run request's `definition_overrides.tools` may
+    /// It covers this agent's own turns and the ad-hoc workers it starts with `invoke_agent`
+    /// (they act for it). A named agent it calls runs with that agent's own setting, so a
+    /// `sandbox = false` agent that can call a sandbox agent still reaches a shell through it. A run request's `definition_overrides.tools` may
     /// set it to `false` but never clears a `false` the definition holds. Host tools that run in
     /// the thread's sandbox for their own purpose (cloud's browser app) may still start one; the
     /// agent gets no shell in it.

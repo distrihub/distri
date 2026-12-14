@@ -65,6 +65,9 @@ impl RunToolProvider for OtherProvider {
     async fn tools_for_run(&self, _: &ExecutorContext) -> Vec<Arc<dyn Tool>> {
         vec![Arc::new(Named("other_run_tool"))]
     }
+    fn is_sandbox(&self) -> bool {
+        false
+    }
 }
 
 fn agent_md(name: &str, sandbox_line: &str) -> String {
