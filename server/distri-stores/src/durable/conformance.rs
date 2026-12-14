@@ -347,9 +347,11 @@ where
     }
 
     // T6086 sweep: a parked task whose calls are all closed but that no
-    // completion woke (here: it waits on another task's call, so the
-    // completion wakes that task) is woken by `wake_stranded`; a second
-    // sweep (another server) finds nothing.
+    // completion woke is woken by `wake_stranded`; a second sweep (another
+    // server) finds nothing. Production reached this state through the lost
+    // wake; through the trait it is built by parking on another task's call,
+    // whose completion wakes that other task instead. distri-cloud's
+    // `test_durable_stores` builds the production shape in SQL.
     {
         let (t, th) = (id(), id());
         let (other, oth) = (id(), id());
@@ -392,7 +394,8 @@ where
         let entry = store.get_entry(&t).await.unwrap().unwrap();
         assert!(entry.ready_at.is_some() && entry.waiting_on.is_none());
         let c2 = store.claim_task(&t, "w2", LEASE).await.unwrap().unwrap();
-        // A claimed task is never swept.
+        // Woken and claimed: nothing left for a later sweep (the wake cleared
+        // waiting_on).
         assert!(!store.wake_stranded(Utc::now()).await.unwrap().contains(&t));
         store.finish(&c2).await.unwrap();
     }

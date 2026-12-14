@@ -130,7 +130,15 @@ impl RunWorker {
             }
         }
         let reaped = self.runtime.run_queue.reap(now).await?;
-        let stranded = self.runtime.run_queue.wake_stranded(now).await?;
+        // A failed sweep must not drop the wakes of this tick's expiries and
+        // reaps: log it and sweep again next tick.
+        let stranded = match self.runtime.run_queue.wake_stranded(now).await {
+            Ok(ids) => ids,
+            Err(e) => {
+                tracing::warn!(error = %e, "durable tick: stranded-task sweep failed");
+                Vec::new()
+            }
+        };
         if !stranded.is_empty() {
             tracing::warn!(
                 count = stranded.len(),

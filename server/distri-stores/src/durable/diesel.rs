@@ -617,6 +617,7 @@ where
             .await
             .context("failed to list stranded tasks")?;
         let mut woken = Vec::new();
+        let mut canceled_waits = 0usize;
         for (id, waiting) in candidates {
             let waiting: WaitingOn = waiting
                 .and_then(|s| serde_json::from_str(&s).ok())
@@ -632,6 +633,7 @@ where
                     .await
                     .context("failed to read stranded task's calls")?;
                 if canceled > 0 {
+                    canceled_waits += 1;
                     continue;
                 }
             }
@@ -648,6 +650,14 @@ where
             if n == 1 {
                 woken.push(id);
             }
+        }
+        if canceled_waits > 0 {
+            // Parked on canceled calls: a cancel or resume owns them, or
+            // stopped half way (they are re-read every tick).
+            tracing::debug!(
+                count = canceled_waits,
+                "stranded sweep: parked tasks left alone (canceled wait)"
+            );
         }
         Ok(woken)
     }
