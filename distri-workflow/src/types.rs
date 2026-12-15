@@ -1057,7 +1057,10 @@ impl WorkflowStep {
     /// [`Self::is_replay_safe`], given the script calls the step's last attempt made: a `code`
     /// step that sent a message or ran a tool or an agent is not safe to rerun (unless the step
     /// says `replay_safe: true`).
-    pub fn is_replay_safe_after(&self, calls: &[distri_types::script_sdk::ScriptCallRecord]) -> bool {
+    pub fn is_replay_safe_after(
+        &self,
+        calls: &[distri_types::script_sdk::ScriptCallRecord],
+    ) -> bool {
         if let Some(v) = self.replay_safe {
             return v;
         }

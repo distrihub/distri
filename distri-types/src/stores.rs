@@ -153,7 +153,11 @@ impl TaskListFilter {
         {
             return false;
         }
-        if self.thread_id.as_ref().is_some_and(|t| *t != task.thread_id) {
+        if self
+            .thread_id
+            .as_ref()
+            .is_some_and(|t| *t != task.thread_id)
+        {
             return false;
         }
         if self.roots_only && task.parent_task_id.is_some() {
@@ -162,7 +166,11 @@ impl TaskListFilter {
         if self.started_only && task.kind.is_none() && task.started_by.is_none() {
             return false;
         }
-        if self.task_ids.as_ref().is_some_and(|ids| !ids.contains(&task.id)) {
+        if self
+            .task_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&task.id))
+        {
             return false;
         }
         if self
