@@ -37,7 +37,8 @@ pub use resolve::{
 };
 pub use run_hook::WorkflowRunHook;
 pub use trigger_registry::{
-    InMemoryWorkflowTriggerRegistry, TriggerBinding, WorkflowTriggerRegistry,
+    InMemoryWorkflowTriggerRegistry, RegisterReport, RegisterWarning, TriggerBinding,
+    WorkflowTriggerRegistry,
 };
 pub use types::*;
 pub use workflow_store::{

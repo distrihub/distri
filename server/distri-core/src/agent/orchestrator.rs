@@ -1484,15 +1484,30 @@ impl AgentOrchestrator {
                         // rebuild an ExecutorContext at fire time.
                         let workspace_id =
                             distri_types::context::current_workspace_id().map(|w| w.to_string());
-                        if let Err(e) = registry
-                            .register(&definition.name, workspace_id.as_deref(), &workflow_def)
+                        match registry
+                            .register_with_report(
+                                &definition.name,
+                                workspace_id.as_deref(),
+                                &workflow_def,
+                            )
                             .await
                         {
-                            tracing::warn!(
-                                error = %e,
-                                agent_id = %definition.name,
-                                "workflow_trigger_registry register failed"
-                            );
+                            Ok(report) => {
+                                for w in &report.warnings {
+                                    tracing::warn!(
+                                        agent_id = %definition.name,
+                                        "workflow trigger: {}",
+                                        w.message()
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    agent_id = %definition.name,
+                                    "workflow_trigger_registry register failed"
+                                );
+                            }
                         }
                     }
                 }
