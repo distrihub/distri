@@ -25,14 +25,16 @@ pub fn configure_run_routes(cfg: &mut web::ServiceConfig) {
     params(RunListQuery),
     responses(
         (status = 200, description = "One page of runs, each a root task with its task tree", body = distri_types::RunListResponse),
-        (status = 400, description = "Malformed query (e.g. unknown state)"),
+        (status = 400, description = "Malformed query (e.g. unknown state, in `state` or `states`)"),
     )
 )]
 pub async fn list_runs(
     executor: web::Data<Arc<AgentOrchestrator>>,
     query: web::Query<RunListQuery>,
 ) -> Result<HttpResponse, ApiError> {
-    let runs = executor.list_runs(query.into_inner()).await?;
+    let query = query.into_inner();
+    query.wanted_states().map_err(ApiError::BadRequest)?;
+    let runs = executor.list_runs(query).await?;
     Ok(HttpResponse::Ok().json(runs))
 }
 
