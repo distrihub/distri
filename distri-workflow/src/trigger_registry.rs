@@ -57,6 +57,16 @@ pub trait WorkflowTriggerRegistry: Send + Sync {
     /// register a path owns it.
     async fn find_webhook(&self, path: &str) -> anyhow::Result<Option<TriggerBinding>>;
 
+    /// LOCAL STAND-IN for L1's keyed lookup (not committed).
+    async fn find_webhook_keyed(
+        &self,
+        workspace_id: &str,
+        path: &str,
+    ) -> anyhow::Result<Option<TriggerBinding>> {
+        let _ = (workspace_id, path);
+        Ok(None)
+    }
+
     /// Resolve the binding for a `Tool { name }` trigger (workflow
     /// exposed as an A2A skill) in a workspace.
     async fn find_tool(
