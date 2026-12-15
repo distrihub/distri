@@ -91,6 +91,8 @@ pub enum PauseReason {
     Requested,
     /// A `person` step asks someone and waits for the answer.
     Person,
+    /// A `client_tool` step waits for a client to run its tool.
+    ClientTool,
 }
 
 impl PauseReason {
@@ -100,6 +102,7 @@ impl PauseReason {
             PauseReason::Breakpoint => "breakpoint",
             PauseReason::Requested => "requested",
             PauseReason::Person => "person",
+            PauseReason::ClientTool => "client_tool",
         }
     }
 }

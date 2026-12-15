@@ -410,6 +410,13 @@ pub(crate) async fn execute_step_as(
             ))
         }
 
+        StepKind::ClientTool { .. } => {
+            // The driver parks the run at a client tool step; the client runs the tool.
+            Ok(StepResult::failed(
+                "a client_tool step waits for a client; it is not executed (park the run instead)",
+            ))
+        }
+
         StepKind::Condition {
             expression,
             if_true,

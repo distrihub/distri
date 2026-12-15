@@ -42,6 +42,7 @@ mod tool_result_persistence;
 pub mod trace_replay;
 mod universal_agent_access;
 mod usage_tracking;
+mod workflow_client_tool;
 mod workflow_debug;
 mod workflow_nodes;
 mod workflow_run_record;

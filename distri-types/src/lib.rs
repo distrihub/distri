@@ -70,6 +70,11 @@ pub use events::*;
 pub use hooks::*;
 pub use mcp::*;
 pub use tenant_context::*;
+pub mod audience;
+pub use audience::{
+    AudienceEntry, AudienceSpec, CallAccess, CallAction, DeadlineThen, Escalation, ReadersMayAct,
+    WaitsOnPerson,
+};
 pub mod a2a_converters;
 pub mod a2a_extensions;
 pub mod agent_ref;

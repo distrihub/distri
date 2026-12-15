@@ -849,6 +849,52 @@ pub struct EntryPoint {
     /// both starting the same run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<distri_types::WorkflowTrigger>,
+    /// Tags put on the run's task, templated from the input: `["ticket:{input.ticket_id}",
+    /// "desk"]`. See [`EntryPoint::resolve_tags`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+impl EntryPoint {
+    /// The entry point's `tags` for a run started with `input`: each one templated against
+    /// `{input}`; a tag whose placeholder resolves to nothing (or is left unresolved) is
+    /// dropped, the rest are trimmed, capped at 128 characters and deduplicated, in order.
+    pub fn resolve_tags(&self, input: &serde_json::Value) -> Vec<String> {
+        const MAX_TAG_CHARS: usize = 128;
+        let ctx = serde_json::json!({ "input": input });
+        let mut out: Vec<String> = Vec::new();
+        'tags: for raw in &self.tags {
+            // A placeholder that is missing, null or empty drops the tag (no `ticket:null`).
+            let mut rest = raw.as_str();
+            while let Some(open) = rest.find('{') {
+                let Some(close) = rest[open..].find('}') else {
+                    break;
+                };
+                let placeholder = &rest[open..open + close + 1];
+                match crate::resolve::resolve_value(
+                    &serde_json::Value::String(placeholder.to_string()),
+                    &ctx,
+                ) {
+                    serde_json::Value::Null => continue 'tags,
+                    serde_json::Value::String(v) if v.trim().is_empty() || v == placeholder => {
+                        continue 'tags
+                    }
+                    _ => {}
+                }
+                rest = &rest[open + close + 1..];
+            }
+            let tag = crate::resolve::resolve_template(raw, &ctx);
+            let tag = tag.trim();
+            if tag.is_empty() || tag.contains('{') || tag.ends_with(':') {
+                continue;
+            }
+            let tag: String = tag.chars().take(MAX_TAG_CHARS).collect();
+            if !out.contains(&tag) {
+                out.push(tag);
+            }
+        }
+        out
+    }
 }
 
 // ============================================================================
@@ -1045,6 +1091,8 @@ impl WorkflowStep {
             | StepKind::WaitForInput { .. }
             | StepKind::Llm { .. }
             | StepKind::Person { .. } => true,
+            // A look-up may have run in the client; it ran there, not here.
+            StepKind::ClientTool { .. } => false,
             StepKind::ApiCall { method, .. } => method.eq_ignore_ascii_case("GET"),
             StepKind::Notify { .. }
             | StepKind::Reply { .. }
@@ -1068,6 +1116,7 @@ impl WorkflowStep {
     pub fn for_each_refused(&self) -> Option<&'static str> {
         match &self.kind {
             StepKind::Person { .. } => Some("person"),
+            StepKind::ClientTool { .. } => Some("client_tool"),
             StepKind::WaitForInput { .. } => Some("wait_for_input"),
             StepKind::Condition { .. } => Some("condition"),
             _ => None,
@@ -1099,6 +1148,24 @@ impl WorkflowStep {
                 buttons: vec![],
                 input_schema: None,
                 deadline_secs: None,
+                notify_after_secs: None,
+                then: None,
+            },
+        )
+    }
+
+    pub fn client_tool(id: &str, tool: &str, input: serde_json::Value) -> Self {
+        Self::new_step(
+            id,
+            id,
+            StepKind::ClientTool {
+                tool: tool.to_string(),
+                input,
+                to: None,
+                waits_on_person: None,
+                notify_after_secs: None,
+                deadline_secs: None,
+                then: None,
             },
         )
     }
@@ -1497,12 +1564,14 @@ pub enum StepKind {
     },
 
     /// Ask a person and park the run until they answer (a pause with reason `person`).
-    /// `to` is `owner` (default) or `user:<id>`; `buttons` are answer labels. The answer
-    /// (`complete {output}`) becomes the step's output `{answer, by}`.
+    /// `to` is who may answer: one entry or a list of `members`, `owner`, `group:<name>`,
+    /// `role:<role>`, `user:<id>`, `end_user:<id>` (templated). Default: `members` for a run a
+    /// webhook, schedule or event started, `owner` for one a person started. `buttons` are
+    /// answer labels. The answer (`complete {output}`) becomes the step's output `{answer, by}`.
     Person {
         ask: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        to: Option<String>,
+        to: Option<distri_types::AudienceSpec>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         buttons: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1510,6 +1579,36 @@ pub enum StepKind {
         /// Overrides the workflow's `pause_deadline.after_secs` for this question.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         deadline_secs: Option<u64>,
+        /// Tell the audience after this long if nobody answered (default 300).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notify_after_secs: Option<u64>,
+        /// At the deadline: pass the question on (`{to: [..]}`), `fail`, or `{skip: <value>}`.
+        /// Default: the workflow's `pause_deadline.then`, else fail.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<distri_types::DeadlineThen>,
+    },
+
+    /// Ask a client (the app a member or an end user has open) to run one of its tools, and park
+    /// the run until it answers: a `client_tool` pending call with `request: {tool, input,
+    /// waits_on_person, background: true, audience, notify_at}`. Its result is the step's
+    /// output. `input` is templated. `to`, `notify_after_secs` and `then` as on `person`; the
+    /// deadline is `deadline_secs`, else the workflow's `pause_deadline.after_secs`, else 72 h.
+    ClientTool {
+        tool: String,
+        #[serde(default)]
+        input: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<distri_types::AudienceSpec>,
+        /// The tool asks a person something (`approval` | `question`); `None`: a look-up any
+        /// open client in the audience may run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waits_on_person: Option<distri_types::WaitsOnPerson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        notify_after_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deadline_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        then: Option<distri_types::DeadlineThen>,
     },
 
     /// Write to agent memory with no LLM call: a **signal** (how an output was received:

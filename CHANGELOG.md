@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Workflow `client_tool` step: `{type: "client_tool", tool, input, to?, waits_on_person?, notify_after_secs?, deadline_secs?, then?}` parks the run with a `client_tool` pending call (`request: {tool, input, waits_on_person, background: true, audience, notify_at}`). The client's result (complete-tool, or `/answer` when it waits on a person) is the step's output and the run goes on. Deadline: the step's, else the workflow's `pause_deadline`, else 72 h (a chat's client tool keeps 15 min).
+- Who may answer: `to` on `client_tool` and `person` steps (`members`, `owner`, `group:<name>`, `role:<role>`, `user:<id>`, `end_user:<id>`; one entry or a list). Default `members` for a run a webhook, schedule or event started, `owner` otherwise. `then` at the deadline: `{to: [..]}` passes the call on once, `"fail"`, `"skip"` or `{skip: <value>}`. The pending call records `audience`, `notify_at` and `escalation` in its `request` (old rows load unchanged).
+  - **For hosts:** `AgentOrchestratorBuilder::with_call_access(Arc<dyn CallAccess>)` is asked before a claim, an answer or a completion of a pending call, and before a person step's answer. A refusal reads as an unknown call. The default (`ReadersMayAct`) lets every caller who can read the task act. `WorkflowRunHook::on_passed_on` tells the new audience.
+  - **Upgrade note:** `person.to` is now a list when serialized (a single string still loads). `PauseReason` gains `ClientTool`; exhaustive matches need an arm.
+- Entry point `tags: ["ticket:{input.ticket_id}", …]`, templated from the input by `EntryPoint::resolve_tags` for the host to put on the run's task.
+- Webhook trigger paths: `WorkflowTriggerRegistry::find_webhook_in(workspace_id, path)` resolves within one workspace only; the legacy `find_webhook(path)` index is first-writer-only (a path another owner holds is never overwritten). `register_with_report` says which paths an agent could not take.
 - `[tools] sandbox = false`: an agent can opt out of the sandbox tools (Bash, Read, Write, Edit) a host adds to every agent of a sandbox-enabled workspace. Unset leaves it to the workspace; a run's `definition_overrides.tools` cannot clear it; ad-hoc `invoke_agent` workers keep it (#227).
   - **Upgrade note:** `[tools]` rejects unknown keys, so a binary older than #227 cannot read a stored agent definition that sets `sandbox`. Upgrade servers before saving such definitions.
   - **For hosts:** `RunToolProvider::is_sandbox()` has no default; every provider must say whether it adds sandbox tools.

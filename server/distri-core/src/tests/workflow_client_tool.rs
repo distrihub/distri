@@ -1,0 +1,688 @@
+//! A workflow's `client_tool` step (T6372, design N1/N2):
+//!
+//! - it parks the run with a `client_tool` pending call (`request: {tool, input, waits_on_person,
+//!   background, audience, notify_at}`) and a 72 h deadline by default;
+//! - a client's result completes the step and the run continues (first writer wins);
+//! - the audience defaults to `members` for a webhook start and `owner` for a person's start;
+//! - at the deadline `then` passes the call on (`{to}`), fails the run, or skips with a value;
+//! - the host's check (`CallAccess`) is asked before a claim, an answer or a completion, and a
+//!   refusal reads as an unknown call.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::Utc;
+use distri_types::configuration::{AgentConfig, WorkflowAgentDefinition};
+use distri_types::workflow_ops::{StepOp, StepOpError, StepOpRequest};
+use distri_types::{
+    AudienceEntry, CallAccess, CallAction, ClientClaimOutcome, Message, MessageRole, Part,
+    PendingCall, PendingCallKind, PendingStatus, TaskStatus, ToolResponse,
+};
+use distri_workflow::{InMemoryWorkflowStore, PauseReason, WorkflowStore};
+use serde_json::json;
+
+use crate::agent::workflow_ops::pause_task_key;
+use crate::agent::ExecutorContext;
+use crate::durable::{AnswerError, CompleteToolError, CompleteToolOutcome, PendingAnswer};
+use crate::tests::helpers::test_store_config;
+use crate::{AgentOrchestrator, AgentOrchestratorBuilder};
+
+const WS: &str = "ws-wf-client-tool";
+
+/// A check that records what it was asked and answers `allow`.
+struct RecordingAccess {
+    allow: bool,
+    asked: Mutex<Vec<(String, CallAction)>>,
+}
+
+#[async_trait::async_trait]
+impl CallAccess for RecordingAccess {
+    async fn may_act(&self, call: &PendingCall, action: CallAction) -> bool {
+        self.asked.lock().unwrap().push((call.id.clone(), action));
+        self.allow
+    }
+}
+
+struct Harness {
+    orch: Arc<AgentOrchestrator>,
+    store: Arc<InMemoryWorkflowStore>,
+    access: Arc<RecordingAccess>,
+}
+
+async fn harness_with(allow: bool) -> Harness {
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let access = Arc::new(RecordingAccess {
+        allow,
+        asked: Mutex::new(vec![]),
+    });
+    let orch = Arc::new(
+        AgentOrchestratorBuilder::default()
+            .with_store_config(test_store_config())
+            .with_workflow_store(store.clone())
+            .with_call_access(access.clone())
+            .build()
+            .await
+            .unwrap(),
+    );
+    Harness {
+        orch,
+        store,
+        access,
+    }
+}
+
+async fn harness() -> Harness {
+    harness_with(true).await
+}
+
+async fn register(orch: &Arc<AgentOrchestrator>, name: &str, definition: serde_json::Value) {
+    let def = WorkflowAgentDefinition {
+        name: name.to_string(),
+        description: "test".into(),
+        version: "0.1.0".into(),
+        definition,
+        input_schema: None,
+        triggers: vec![],
+        channels: None,
+        connections: vec![],
+        tools: None,
+        memory: None,
+        task: None,
+    };
+    orch.stores
+        .agent_store
+        .register(AgentConfig::WorkflowAgent(def))
+        .await
+        .unwrap();
+}
+
+async fn run(orch: &Arc<AgentOrchestrator>, name: &str, input: serde_json::Value) -> String {
+    let mut ctx = ExecutorContext::default();
+    ctx.orchestrator = Some(orch.clone());
+    ctx.stores = Some(orch.stores.clone());
+    ctx.agent_id = name.to_string();
+    ctx.workspace_id = Some(WS.into());
+    ctx.user_id = "u-owner".into();
+    ctx.task_id = uuid::Uuid::new_v4().to_string();
+    ctx.thread_id = uuid::Uuid::new_v4().to_string();
+    ctx.run_id = uuid::Uuid::new_v4().to_string();
+    let task_id = ctx.task_id.clone();
+    let msg = Message {
+        role: MessageRole::User,
+        parts: vec![Part::Text(input.to_string())],
+        ..Default::default()
+    };
+    orch.execute(name, msg, Arc::new(ctx), None)
+        .await
+        .expect("workflow runs");
+    task_id
+}
+
+async fn status(orch: &Arc<AgentOrchestrator>, task_id: &str) -> TaskStatus {
+    orch.stores
+        .task_store
+        .get_task(task_id)
+        .await
+        .unwrap()
+        .expect("run task")
+        .status
+}
+
+async fn wait_for(orch: &Arc<AgentOrchestrator>, task_id: &str, want: TaskStatus) {
+    for _ in 0..200 {
+        if status(orch, task_id).await == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!(
+        "run {task_id} never reached {want:?}; it is {:?}",
+        status(orch, task_id).await
+    );
+}
+
+/// The run's one open pause call.
+async fn open_call(h: &Harness, task: &str) -> PendingCall {
+    let calls = h
+        .orch
+        .workflow_pending_calls
+        .list_pending(&pause_task_key(task))
+        .await
+        .unwrap();
+    assert_eq!(calls.len(), 1, "one open call: {calls:?}");
+    calls.into_iter().next().unwrap()
+}
+
+/// `look` asks the client to look the customer up; `after` keeps what it found.
+fn desk(look: serde_json::Value) -> serde_json::Value {
+    let mut kind = json!({"type": "client_tool", "tool": "lookup_customer",
+                          "input": {"email": "{input.email}"}});
+    if let (Some(k), Some(extra)) = (kind.as_object_mut(), look.as_object()) {
+        for (key, v) in extra {
+            k.insert(key.clone(), v.clone());
+        }
+    }
+    json!({
+        "id": "desk",
+        "steps": [
+            {"id": "look", "label": "Look up", "kind": kind},
+            {"id": "after", "label": "After", "depends_on": ["look"],
+             "kind": {"type": "set_state", "values": {"customer": "{steps.look.name}"}}}
+        ]
+    })
+}
+
+fn webhook_input(email: &str) -> serde_json::Value {
+    json!({"_trigger": {"kind": "webhook", "detail": "tickets"}, "email": email})
+}
+
+fn result(call: &PendingCall, value: serde_json::Value) -> ToolResponse {
+    ToolResponse::direct(
+        call.id.clone(),
+        call.tool_name.clone().unwrap_or_default(),
+        value,
+    )
+}
+
+// ── parks ───────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn client_tool_step_parks_with_a_client_tool_call() {
+    let h = harness().await;
+    register(&h.orch, "desk", desk(json!({"to": ["group:support"]}))).await;
+    let before = Utc::now();
+    let task = run(&h.orch, "desk", webhook_input("ada@example.com")).await;
+
+    assert_eq!(status(&h.orch, &task).await, TaskStatus::InputRequired);
+    let pause = h.store.get_run(&task).await.unwrap().unwrap().paused.unwrap();
+    assert_eq!(pause.step_id, "look");
+    assert_eq!(pause.reason, PauseReason::ClientTool);
+
+    let call = open_call(&h, &task).await;
+    assert_eq!(call.id, pause.pending_call_id);
+    assert_eq!(call.kind, PendingCallKind::ClientTool);
+    assert_eq!(call.tool_name.as_deref(), Some("lookup_customer"));
+    assert_eq!(call.workflow_run_task_id(), Some(task.as_str()));
+    assert_eq!(call.request["tool"], "lookup_customer");
+    assert_eq!(call.request["input"], json!({"email": "ada@example.com"}));
+    assert_eq!(call.request["background"], true);
+    assert!(call.request["waits_on_person"].is_null());
+    assert_eq!(call.audience(), vec![AudienceEntry::Group("support".into())]);
+    assert!(call.escalation().is_none());
+
+    // Told after 5 minutes; expires after 72 hours (no step or run deadline).
+    let notify = call.notify_at().expect("notify_at");
+    assert!(notify >= before + chrono::Duration::seconds(299));
+    assert!(notify <= Utc::now() + chrono::Duration::seconds(301));
+    let deadline = call.deadline_at().expect("a deadline");
+    assert!(deadline >= before + chrono::Duration::hours(72) - chrono::Duration::seconds(1));
+    assert!(deadline <= Utc::now() + chrono::Duration::hours(72) + chrono::Duration::seconds(1));
+    // Nothing after the waiting step ran.
+    assert!(h.store.get_step(&task, "after").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_step_or_the_run_sets_the_deadline() {
+    let h = harness().await;
+    register(&h.orch, "step", desk(json!({"deadline_secs": 600}))).await;
+    let mut def = desk(json!({}));
+    def["pause_deadline"] = json!({"after_secs": 3600, "then": "fail"});
+    register(&h.orch, "run", def).await;
+
+    let now = Utc::now();
+    let t1 = run(&h.orch, "step", webhook_input("a@x")).await;
+    let d1 = open_call(&h, &t1).await.deadline_at().unwrap();
+    assert!((d1 - now).num_seconds() >= 599 && (d1 - now).num_seconds() <= 610);
+    let t2 = run(&h.orch, "run", webhook_input("a@x")).await;
+    let d2 = open_call(&h, &t2).await.deadline_at().unwrap();
+    assert!((d2 - now).num_seconds() >= 3599 && (d2 - now).num_seconds() <= 3610);
+}
+
+// ── resumes ─────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_clients_result_completes_the_step_and_the_run_continues() {
+    let h = harness().await;
+    register(&h.orch, "desk", desk(json!({}))).await;
+    let task = run(&h.orch, "desk", webhook_input("ada@example.com")).await;
+    let call = open_call(&h, &task).await;
+
+    let done = h
+        .orch
+        .clone()
+        .complete_tool_call(&call.id, result(&call, json!({"name": "Ada"})))
+        .await
+        .unwrap();
+    assert_eq!(done, CompleteToolOutcome::Completed);
+    wait_for(&h.orch, &task, TaskStatus::Completed).await;
+
+    let look = h.store.get_step(&task, "look").await.unwrap().unwrap();
+    assert_eq!(look.status, TaskStatus::Completed);
+    assert_eq!(look.result, Some(json!({"name": "Ada"})));
+    let after = h.store.get_step(&task, "after").await.unwrap().unwrap();
+    assert_eq!(after.status, TaskStatus::Completed);
+    let closed = h
+        .orch
+        .workflow_pending_calls
+        .get(&call.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed.status, PendingStatus::Completed);
+    assert!(h
+        .access
+        .asked
+        .lock()
+        .unwrap()
+        .contains(&(call.id.clone(), CallAction::Complete)));
+
+    // The same result again is a duplicate; a different one is refused.
+    let again = h
+        .orch
+        .clone()
+        .complete_tool_call(&call.id, result(&call, json!({"name": "Ada"})))
+        .await
+        .unwrap();
+    assert_eq!(again, CompleteToolOutcome::Duplicate);
+    let other = h
+        .orch
+        .clone()
+        .complete_tool_call(&call.id, result(&call, json!({"name": "Bob"})))
+        .await;
+    assert!(matches!(other, Err(CompleteToolError::Conflict(_))), "{other:?}");
+}
+
+#[tokio::test]
+async fn a_client_claims_the_call_before_running_it() {
+    let h = harness().await;
+    register(&h.orch, "desk", desk(json!({}))).await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let call = open_call(&h, &task).await;
+
+    let first = h
+        .orch
+        .claim_pending_call(&call.id, "tab-1", Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert!(matches!(first, ClientClaimOutcome::Claimed { .. }), "{first:?}");
+    let second = h
+        .orch
+        .claim_pending_call(&call.id, "tab-2", Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert!(matches!(second, ClientClaimOutcome::Held { .. }), "{second:?}");
+}
+
+#[tokio::test]
+async fn a_tool_that_waits_on_a_person_is_answered_like_a_question() {
+    let h = harness().await;
+    register(
+        &h.orch,
+        "desk",
+        desk(json!({"tool": "ask_agent", "waits_on_person": "question",
+                    "input": {"question": "Refund {input.email}?"}})),
+    )
+    .await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let call = open_call(&h, &task).await;
+    assert_eq!(call.request["waits_on_person"], "question");
+
+    let done = h
+        .orch
+        .clone()
+        .answer_pending_call(
+            &call.id,
+            &PendingAnswer {
+                text: Some("yes, refund".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(done, CompleteToolOutcome::Completed);
+    wait_for(&h.orch, &task, TaskStatus::Completed).await;
+    let look = h.store.get_step(&task, "look").await.unwrap().unwrap();
+    assert_eq!(look.result, Some(json!({"text": "yes, refund"})));
+}
+
+#[tokio::test]
+async fn a_lookup_is_not_answered_as_a_question() {
+    let h = harness().await;
+    register(&h.orch, "desk", desk(json!({}))).await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let call = open_call(&h, &task).await;
+    let r = h
+        .orch
+        .clone()
+        .answer_pending_call(
+            &call.id,
+            &PendingAnswer {
+                text: Some("hi".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(matches!(r, Err(AnswerError::NotAQuestion(..))), "{r:?}");
+}
+
+// ── who may answer ─────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn the_default_audience_follows_how_the_run_started() {
+    let h = harness().await;
+    register(&h.orch, "desk", desk(json!({}))).await;
+    let hooked = run(&h.orch, "desk", webhook_input("a@x")).await;
+    assert_eq!(
+        open_call(&h, &hooked).await.audience(),
+        vec![AudienceEntry::Members]
+    );
+    let scheduled = run(
+        &h.orch,
+        "desk",
+        json!({"_trigger": {"kind": "schedule"}, "email": "a@x"}),
+    )
+    .await;
+    assert_eq!(
+        open_call(&h, &scheduled).await.audience(),
+        vec![AudienceEntry::Members]
+    );
+    let by_hand = run(&h.orch, "desk", json!({"email": "a@x"})).await;
+    assert_eq!(
+        open_call(&h, &by_hand).await.audience(),
+        vec![AudienceEntry::Owner]
+    );
+}
+
+#[tokio::test]
+async fn person_steps_carry_their_audience() {
+    let h = harness().await;
+    let def = |to: serde_json::Value| {
+        let mut kind = json!({"type": "person", "ask": "Refund {input.email}?"});
+        if !to.is_null() {
+            kind["to"] = to;
+        }
+        json!({"id": "p", "steps": [{"id": "ask", "label": "Ask", "kind": kind}]})
+    };
+    register(&h.orch, "old", def(json!("user:u-7"))).await;
+    register(&h.orch, "list", def(json!(["group:billing", "role:admin"]))).await;
+    register(&h.orch, "none", def(serde_json::Value::Null)).await;
+
+    let t = run(&h.orch, "old", webhook_input("a@x")).await;
+    let c = open_call(&h, &t).await;
+    assert_eq!(c.kind, PendingCallKind::WorkflowStep);
+    assert_eq!(c.audience(), vec![AudienceEntry::User("u-7".into())]);
+    assert!(c.notify_at().is_some());
+    let pause = h.store.get_run(&t).await.unwrap().unwrap().paused.unwrap();
+    assert_eq!(pause.ask.as_ref().unwrap()["to"], "user:u-7");
+    assert!(matches!(
+        pause.attached,
+        Some(distri_types::workflow_ops::AttachTarget::User { ref user }) if user == "u-7"
+    ));
+
+    let t = run(&h.orch, "list", webhook_input("a@x")).await;
+    assert_eq!(
+        open_call(&h, &t).await.audience(),
+        vec![
+            AudienceEntry::Group("billing".into()),
+            AudienceEntry::Role("admin".into())
+        ]
+    );
+    let t = run(&h.orch, "none", webhook_input("a@x")).await;
+    assert_eq!(open_call(&h, &t).await.audience(), vec![AudienceEntry::Members]);
+    let t = run(&h.orch, "none", json!({"email": "a@x"})).await;
+    assert_eq!(open_call(&h, &t).await.audience(), vec![AudienceEntry::Owner]);
+}
+
+#[tokio::test]
+async fn a_caller_the_host_refuses_sees_no_call() {
+    let h = harness_with(false).await;
+    register(&h.orch, "desk", desk(json!({}))).await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let call = open_call(&h, &task).await;
+
+    let r = h
+        .orch
+        .clone()
+        .complete_tool_call(&call.id, result(&call, json!({"name": "Eve"})))
+        .await;
+    assert!(matches!(r, Err(CompleteToolError::NotFound(_))), "{r:?}");
+    let r = h
+        .orch
+        .claim_pending_call(&call.id, "tab", Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert_eq!(r, ClientClaimOutcome::NotFound);
+    let r = h
+        .orch
+        .workflow_step_op(
+            &task,
+            "look",
+            StepOp::Complete,
+            StepOpRequest {
+                output: Some(json!({"name": "Eve"})),
+                ..Default::default()
+            },
+            "user:eve",
+        )
+        .await;
+    assert!(matches!(r, Err(StepOpError::RunNotFound)), "{r:?}");
+
+    // Nothing moved.
+    assert_eq!(status(&h.orch, &task).await, TaskStatus::InputRequired);
+    assert_eq!(open_call(&h, &task).await.id, call.id);
+    let asked: Vec<CallAction> = h.access.asked.lock().unwrap().iter().map(|a| a.1).collect();
+    assert!(asked.contains(&CallAction::Complete));
+    assert!(asked.contains(&CallAction::Claim));
+    assert!(asked.contains(&CallAction::Answer));
+}
+
+#[tokio::test]
+async fn a_person_steps_answer_asks_the_host() {
+    let h = harness_with(false).await;
+    register(
+        &h.orch,
+        "p",
+        json!({"id": "p", "steps": [{"id": "ask", "label": "Ask",
+                                      "kind": {"type": "person", "ask": "Go?"}}]}),
+    )
+    .await;
+    let task = run(&h.orch, "p", json!({})).await;
+    let r = h
+        .orch
+        .workflow_step_op(
+            &task,
+            "ask",
+            StepOp::Complete,
+            StepOpRequest {
+                output: Some(json!("yes")),
+                ..Default::default()
+            },
+            "user:stranger",
+        )
+        .await;
+    assert!(matches!(r, Err(StepOpError::RunNotFound)), "{r:?}");
+    // Owner operations that are not answers (skip) are not the audience's.
+    let r = h
+        .orch
+        .workflow_step_op(
+            &task,
+            "ask",
+            StepOp::Skip,
+            StepOpRequest::default(),
+            "user:u-owner",
+        )
+        .await;
+    assert!(r.is_ok(), "{r:?}");
+}
+
+// ── deadlines ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn then_to_passes_the_call_on_once_then_the_run_fails() {
+    let h = harness().await;
+    register(
+        &h.orch,
+        "desk",
+        desk(json!({"to": ["group:support"], "deadline_secs": 60,
+                    "then": {"to": ["role:admin"]}})),
+    )
+    .await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let first = open_call(&h, &task).await;
+
+    assert_eq!(h.orch.tick_workflow_pauses(Utc::now()).await, 0);
+    let later = Utc::now() + chrono::Duration::seconds(120);
+    assert_eq!(h.orch.tick_workflow_pauses(later).await, 1);
+
+    // Still waiting, on a new call for the new audience.
+    assert_eq!(status(&h.orch, &task).await, TaskStatus::InputRequired);
+    let second = open_call(&h, &task).await;
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.kind, PendingCallKind::ClientTool);
+    assert_eq!(second.audience(), vec![AudienceEntry::Role("admin".into())]);
+    assert_eq!(second.request["input"], first.request["input"]);
+    let esc = second.escalation().expect("escalation");
+    assert_eq!(esc.from, vec![AudienceEntry::Group("support".into())]);
+    assert_eq!(esc.to, vec![AudienceEntry::Role("admin".into())]);
+    assert_eq!(esc.previous_call_id, first.id);
+    assert!(second.notify_at().unwrap() <= Utc::now());
+    let pause = h.store.get_run(&task).await.unwrap().unwrap().paused.unwrap();
+    assert_eq!(pause.pending_call_id, second.id);
+    let span = second.deadline_at().unwrap() - second.created_at;
+    assert!((span.num_seconds() - 60).abs() <= 1);
+
+    // The old call is closed: a late result is refused.
+    let late = h
+        .orch
+        .clone()
+        .complete_tool_call(&first.id, result(&first, json!({"name": "late"})))
+        .await;
+    assert!(matches!(late, Err(CompleteToolError::Expired(_))), "{late:?}");
+
+    // The second deadline is not passed on again: the run fails.
+    let much_later = Utc::now() + chrono::Duration::seconds(600);
+    assert_eq!(h.orch.tick_workflow_pauses(much_later).await, 1);
+    wait_for(&h.orch, &task, TaskStatus::Failed).await;
+}
+
+#[tokio::test]
+async fn then_to_audience_can_be_answered_after_passing_on() {
+    let h = harness().await;
+    register(
+        &h.orch,
+        "desk",
+        desk(json!({"deadline_secs": 60, "then": {"to": "owner"}})),
+    )
+    .await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let later = Utc::now() + chrono::Duration::seconds(120);
+    h.orch.tick_workflow_pauses(later).await;
+    let second = open_call(&h, &task).await;
+    let done = h
+        .orch
+        .clone()
+        .complete_tool_call(&second.id, result(&second, json!({"name": "Ada"})))
+        .await
+        .unwrap();
+    assert_eq!(done, CompleteToolOutcome::Completed);
+    wait_for(&h.orch, &task, TaskStatus::Completed).await;
+}
+
+#[tokio::test]
+async fn then_fail_fails_the_run() {
+    let h = harness().await;
+    register(&h.orch, "desk", desk(json!({"deadline_secs": 60, "then": "fail"}))).await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let later = Utc::now() + chrono::Duration::seconds(120);
+    assert_eq!(h.orch.tick_workflow_pauses(later).await, 1);
+    wait_for(&h.orch, &task, TaskStatus::Failed).await;
+}
+
+#[tokio::test]
+async fn then_skip_with_a_value_is_the_steps_output() {
+    let h = harness().await;
+    register(
+        &h.orch,
+        "desk",
+        desk(json!({"deadline_secs": 60, "then": {"skip": {"name": "unknown"}}})),
+    )
+    .await;
+    let task = run(&h.orch, "desk", webhook_input("a@x")).await;
+    let later = Utc::now() + chrono::Duration::seconds(120);
+    assert_eq!(h.orch.tick_workflow_pauses(later).await, 1);
+    wait_for(&h.orch, &task, TaskStatus::Completed).await;
+    let look = h.store.get_step(&task, "look").await.unwrap().unwrap();
+    assert_eq!(look.result, Some(json!({"name": "unknown"})));
+    let after = h.store.get_step(&task, "after").await.unwrap().unwrap();
+    assert_eq!(after.status, TaskStatus::Completed);
+}
+
+#[tokio::test]
+async fn a_person_step_then_to_passes_the_question_on() {
+    let h = harness().await;
+    register(
+        &h.orch,
+        "p",
+        json!({"id": "p", "steps": [{"id": "ask", "label": "Ask",
+              "kind": {"type": "person", "ask": "Go?", "to": "group:a", "deadline_secs": 60,
+                       "then": {"to": ["user:boss"]}}}]}),
+    )
+    .await;
+    let task = run(&h.orch, "p", json!({})).await;
+    let first = open_call(&h, &task).await;
+    let later = Utc::now() + chrono::Duration::seconds(120);
+    assert_eq!(h.orch.tick_workflow_pauses(later).await, 1);
+    let second = open_call(&h, &task).await;
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.kind, PendingCallKind::WorkflowStep);
+    assert_eq!(second.audience(), vec![AudienceEntry::User("boss".into())]);
+    let pause = h.store.get_run(&task).await.unwrap().unwrap().paused.unwrap();
+    assert_eq!(pause.ask.as_ref().unwrap()["to"], "user:boss");
+    // The new audience answers it.
+    h.orch
+        .workflow_step_op(
+            &task,
+            "ask",
+            StepOp::Complete,
+            StepOpRequest {
+                output: Some(json!("yes")),
+                ..Default::default()
+            },
+            "user:boss",
+        )
+        .await
+        .unwrap();
+    wait_for(&h.orch, &task, TaskStatus::Completed).await;
+}
+
+#[test]
+fn deadline_outcomes() {
+    use crate::agent::workflow_ops::{deadline_outcome, DeadlineOutcome};
+    use distri_types::{AudienceSpec, DeadlineThen};
+    use distri_workflow::PauseDeadlineAction;
+    let ctx = json!({"input": {"lead": "u9"}});
+    let pass = DeadlineThen::PassOn(AudienceSpec(vec!["user:{input.lead}".into()]));
+    assert_eq!(
+        deadline_outcome(Some(&pass), None, false, &ctx),
+        DeadlineOutcome::PassOn(vec![AudienceEntry::User("u9".into())])
+    );
+    assert_eq!(
+        deadline_outcome(Some(&pass), None, true, &ctx),
+        DeadlineOutcome::Fail
+    );
+    // `then.to` that names no one narrows to the owner, never to everyone.
+    let nobody = DeadlineThen::PassOn(AudienceSpec(vec!["user:{input.missing}".into()]));
+    assert_eq!(
+        deadline_outcome(Some(&nobody), None, false, &ctx),
+        DeadlineOutcome::PassOn(vec![AudienceEntry::Owner])
+    );
+    assert_eq!(
+        deadline_outcome(Some(&DeadlineThen::Skip(json!(1))), None, false, &ctx),
+        DeadlineOutcome::Skip(Some(json!(1)))
+    );
+    assert_eq!(
+        deadline_outcome(None, Some(PauseDeadlineAction::Skip), false, &ctx),
+        DeadlineOutcome::Skip(None)
+    );
+    assert_eq!(deadline_outcome(None, None, false, &ctx), DeadlineOutcome::Fail);
+}

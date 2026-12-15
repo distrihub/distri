@@ -18,8 +18,9 @@ use distri_types::workflow_ops::{
     AttachTarget, RunOp, StepOp, StepOpError, StepOpOutcome, StepOpRequest,
 };
 use distri_types::{
-    AgentEvent, AgentEventType, CallResult, CompleteOutcome, NewPendingCall, Part, PendingCall,
-    PendingCallKind, PendingStatus, TaskStatus, Tool, ToolCall,
+    AgentEvent, AgentEventType, AudienceEntry, CallAction, CallResult, CompleteOutcome,
+    DeadlineThen, Escalation, NewPendingCall, Part, PendingCall, PendingCallKind, PendingStatus,
+    TaskStatus, Tool, ToolCall,
 };
 use distri_workflow::{
     PauseDeadlineAction, PauseInfo, PauseReason, StepMark, WorkflowExecutionState,
@@ -33,7 +34,7 @@ use crate::tools::ExecutorContextTool;
 use crate::{AgentError, AgentOrchestrator};
 
 /// Prefix of a workflow pause's pending-call `task_id` (see the module docs).
-pub const PAUSE_TASK_PREFIX: &str = "wfrun:";
+pub const PAUSE_TASK_PREFIX: &str = distri_types::audience::WORKFLOW_PAUSE_TASK_PREFIX;
 
 /// The pending-call `task_id` of `run_task_id`'s pauses.
 pub fn pause_task_key(run_task_id: &str) -> String {
@@ -142,6 +143,66 @@ fn row_summary(row: &WorkflowStepState) -> serde_json::Value {
         "error": row.error,
         "input_override": row.input_override,
     })
+}
+
+/// Whether `call` is a workflow pause's (a paused step, or a client tool step the run waits on).
+pub fn is_workflow_pause_call(call: &PendingCall) -> bool {
+    call.task_id.starts_with(PAUSE_TASK_PREFIX)
+        && matches!(
+            call.kind,
+            PendingCallKind::WorkflowStep | PendingCallKind::ClientTool
+        )
+}
+
+/// What a waiting step's deadline does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeadlineOutcome {
+    /// Pass the call on to this audience, with a fresh deadline.
+    PassOn(Vec<AudienceEntry>),
+    /// Skip the step: with an output (`{skip: v}`), or none (a bare skip).
+    Skip(Option<serde_json::Value>),
+    Fail,
+}
+
+/// The step's `then` (else the workflow's `pause_deadline.then`, else fail). A call already
+/// passed on once is not passed on again: its deadline fails the run.
+pub fn deadline_outcome(
+    then: Option<&DeadlineThen>,
+    run_default: Option<PauseDeadlineAction>,
+    already_passed_on: bool,
+    context: &serde_json::Value,
+) -> DeadlineOutcome {
+    match then {
+        Some(DeadlineThen::PassOn(_)) if already_passed_on => DeadlineOutcome::Fail,
+        Some(DeadlineThen::PassOn(spec)) => {
+            let resolved = distri_types::AudienceSpec(
+                spec.0
+                    .iter()
+                    .map(|s| distri_workflow::resolve_template(s, context))
+                    .collect(),
+            );
+            // `then.to` names its audience: no default applies, and nothing parses -> owner.
+            let (audience, _) =
+                distri_types::audience::resolve_audience(Some(&resolved), Some("manual"));
+            DeadlineOutcome::PassOn(audience)
+        }
+        Some(DeadlineThen::Fail) => DeadlineOutcome::Fail,
+        Some(DeadlineThen::Skip(v)) if v.is_null() => DeadlineOutcome::Skip(None),
+        Some(DeadlineThen::Skip(v)) => DeadlineOutcome::Skip(Some(v.clone())),
+        None => match run_default {
+            Some(PauseDeadlineAction::Skip) => DeadlineOutcome::Skip(None),
+            Some(PauseDeadlineAction::Fail) | None => DeadlineOutcome::Fail,
+        },
+    }
+}
+
+/// A client tool's answer as the step's output: the tool response's result (a single data part
+/// is its value, text is `{text}` …), or the posted value when it is not a tool response.
+pub fn client_tool_output(result: &CallResult) -> serde_json::Value {
+    match serde_json::from_value::<distri_types::ToolResponse>(result.0.clone()) {
+        Ok(r) => r.result(),
+        Err(_) => result.0.clone(),
+    }
 }
 
 impl AgentOrchestrator {
@@ -257,7 +318,7 @@ impl AgentOrchestrator {
             .iter()
             .rev()
             .find(|c| {
-                c.kind == PendingCallKind::WorkflowStep
+is_workflow_pause_call(c)
                     && c.status.is_closed()
                     && c.request.get("step_id").and_then(|v| v.as_str()) == Some(step_id)
             })
@@ -418,6 +479,30 @@ impl AgentOrchestrator {
         };
         match op {
             StepOp::Complete => {
+                // Answering a person (or client tool) step is the audience's: the host decides,
+                // and a refusal reads as an unknown run.
+                if let Some(p) = state.paused.as_ref().filter(|p| {
+                    p.step_id == step_id
+                        && matches!(p.reason, PauseReason::Person | PauseReason::ClientTool)
+                }) {
+                    if let Some(call) = self
+                        .workflow_pending_calls
+                        .get(&p.pending_call_id)
+                        .await
+                        .map_err(internal)?
+                    {
+                        if !self.call_access.may_act(&call, CallAction::Answer).await {
+                            tracing::info!(
+                                target: "workflow.access",
+                                run_task_id,
+                                step_id,
+                                call_id = %call.id,
+                                "step answer refused: not in the audience"
+                            );
+                            return Err(StepOpError::RunNotFound);
+                        }
+                    }
+                }
                 let output = req.output.clone().ok_or_else(|| {
                     StepOpError::Invalid("complete needs an `output`".into())
                 })?;
@@ -596,7 +681,10 @@ impl AgentOrchestrator {
             }
             RunOp::Resume => {
                 let pause = state.paused.clone().ok_or(StepOpError::NotPaused)?;
-                if matches!(pause.reason, PauseReason::Failed | PauseReason::Person) {
+                if matches!(
+                    pause.reason,
+                    PauseReason::Failed | PauseReason::Person | PauseReason::ClientTool
+                ) {
                     return Err(StepOpError::StepUnresolved);
                 }
                 let outcome = outcome_for(&pause.step_id, "resume", req.note.clone());
@@ -659,10 +747,11 @@ impl AgentOrchestrator {
         }
     }
 
-    /// A paused step's deadline passed (its pending call expired): skip the step or fail the
-    /// run, as the workflow's `pause_deadline` says. Actor `deadline`.
+    /// A paused step's deadline passed (its pending call expired): pass it on, skip the step or
+    /// fail the run, as the step's `then` (else the workflow's `pause_deadline`) says. Actor
+    /// `deadline`.
     pub async fn on_workflow_pause_expired(self: &Arc<Self>, call: &PendingCall) {
-        if call.kind != PendingCallKind::WorkflowStep {
+        if !is_workflow_pause_call(call) {
             return;
         }
         let Some(run_task_id) = call.task_id.strip_prefix(PAUSE_TASK_PREFIX) else {
@@ -680,22 +769,41 @@ impl AgentOrchestrator {
         if pause.pending_call_id != call.id {
             return;
         }
-        let then = state
+        let step_then = state
             .definition
-            .pause_deadline
-            .map(|d| d.then)
-            .unwrap_or(PauseDeadlineAction::Fail);
+            .steps
+            .iter()
+            .find(|s| s.id == pause.step_id)
+            .and_then(|s| match &s.kind {
+                distri_workflow::StepKind::Person { then, .. }
+                | distri_workflow::StepKind::ClientTool { then, .. } => then.clone(),
+                _ => None,
+            });
+        let decided = deadline_outcome(
+            step_then.as_ref(),
+            state.definition.pause_deadline.map(|d| d.then),
+            call.escalation().is_some(),
+            &state.context,
+        );
+        let (op, output) = match decided {
+            DeadlineOutcome::PassOn(to) => {
+                if let Err(e) = self.pass_on_pause(&state, &pause, call, to).await {
+                    tracing::warn!(error = %e, run_task_id, "workflow pause pass-on");
+                }
+                return;
+            }
+            DeadlineOutcome::Skip(Some(v)) => ("complete", Some(v)),
+            DeadlineOutcome::Skip(None) => ("skip", None),
+            DeadlineOutcome::Fail => ("fail", None),
+        };
         let outcome = StepOpOutcome {
             run_task_id: run_task_id.to_string(),
             step_id: pause.step_id.clone(),
-            op: match then {
-                PauseDeadlineAction::Skip => "skip".into(),
-                PauseDeadlineAction::Fail => "fail".into(),
-            },
+            op: op.into(),
             actor: "deadline".into(),
             at: Utc::now(),
             note: Some("the pause's deadline passed".into()),
-            output: None,
+            output,
             input: None,
             debug_task_id: None,
             debug_thread_id: None,
@@ -703,6 +811,173 @@ impl AgentOrchestrator {
         if let Err(e) = self.apply_resolution(&state, &outcome).await {
             tracing::warn!(error = %e, run_task_id, "workflow pause deadline");
         }
+    }
+
+    /// `then: {to}` at a deadline: a new pending call for the same step with the new audience
+    /// (the expired call's request, `escalation` recorded), told at once, with a deadline as
+    /// long as the first one's. The run stays paused on it.
+    async fn pass_on_pause(
+        self: &Arc<Self>,
+        state: &WorkflowExecutionState,
+        pause: &PauseInfo,
+        expired: &PendingCall,
+        to: Vec<AudienceEntry>,
+    ) -> Result<(), StepOpError> {
+        let store = self.wf_store()?;
+        let now = Utc::now();
+        let span = expired
+            .deadline
+            .map(|d| d - expired.created_at)
+            .filter(|d| *d > chrono::Duration::zero())
+            .unwrap_or_else(|| {
+                chrono::Duration::seconds(
+                    distri_types::audience::DEFAULT_WORKFLOW_CLIENT_TOOL_DEADLINE_SECS as i64,
+                )
+            });
+        let deadline = now + span;
+        let escalation = Escalation {
+            from: expired.audience(),
+            to: to.clone(),
+            at: now,
+            previous_call_id: expired.id.clone(),
+        };
+        let audience: Vec<String> = to.iter().map(|a| a.as_string()).collect();
+        let mut request = expired.request.clone();
+        if let Some(obj) = request.as_object_mut() {
+            obj.insert("audience".into(), json!(audience));
+            obj.insert("notify_at".into(), json!(now));
+            obj.insert(
+                "escalation".into(),
+                serde_json::to_value(&escalation).map_err(internal)?,
+            );
+            if let Some(ask) = obj.get_mut("ask").and_then(|a| a.as_object_mut()) {
+                ask.insert("audience".into(), json!(audience));
+                ask.insert("to".into(), json!(audience.join(", ")));
+            }
+        }
+        let new_id = uuid::Uuid::new_v4().to_string();
+        self.workflow_pending_calls
+            .create(NewPendingCall {
+                id: new_id.clone(),
+                workspace_id: expired.workspace_id.clone(),
+                task_id: expired.task_id.clone(),
+                thread_id: expired.thread_id.clone(),
+                kind: expired.kind,
+                tool_name: expired.tool_name.clone(),
+                request: request.clone(),
+                deadline: Some(deadline),
+            })
+            .await
+            .map_err(internal)?;
+        let mut next = pause.clone();
+        next.pending_call_id = new_id.clone();
+        next.deadline = Some(deadline);
+        next.at = now;
+        if let Some(ask) = request.get("ask").filter(|a| !a.is_null()) {
+            next.ask = Some(ask.clone());
+        }
+        store
+            .set_paused(&state.run_task_id, Some(next.clone()))
+            .await
+            .map_err(internal)?;
+        let outcome = StepOpOutcome {
+            run_task_id: state.run_task_id.clone(),
+            step_id: pause.step_id.clone(),
+            op: "pass_on".into(),
+            actor: "deadline".into(),
+            at: now,
+            note: Some(format!("the deadline passed; passed on to {}", audience.join(", "))),
+            output: None,
+            input: None,
+            debug_task_id: None,
+            debug_thread_id: None,
+        };
+        self.step_op_event(state, &outcome, None, None).await;
+        self.record_run_event(
+            state,
+            AgentEventType::WorkflowPaused {
+                step_id: pause.step_id.clone(),
+                reason: pause.reason.as_str().to_string(),
+                error: None,
+                pending_call_id: new_id,
+                deadline: Some(deadline),
+            },
+        )
+        .await;
+        tracing::info!(
+            target: "workflow.pause",
+            run_task_id = %state.run_task_id,
+            step_id = %pause.step_id,
+            "workflow pause passed on at its deadline"
+        );
+        if let Some(hook) = self.workflow_run_hook.clone() {
+            hook.on_passed_on(state, &next, &escalation).await;
+        }
+        Ok(())
+    }
+
+    /// A client's result for a workflow's `client_tool` step (the call's `task_id` is
+    /// `wfrun:<run>`): the host's check, then the step completes with the result and the run
+    /// continues. First writer wins; a refused caller gets `NotFound`, as for an unknown call.
+    pub async fn complete_workflow_client_tool(
+        self: &Arc<Self>,
+        call: &PendingCall,
+        result: CallResult,
+        actor: &str,
+        action: CallAction,
+    ) -> Result<StepOpOutcome, StepOpError> {
+        if call.kind != PendingCallKind::ClientTool {
+            return Err(StepOpError::Invalid("not a client tool call".into()));
+        }
+        let run_task_id = call
+            .task_id
+            .strip_prefix(PAUSE_TASK_PREFIX)
+            .ok_or(StepOpError::RunNotFound)?;
+        if !self.call_access.may_act(call, action).await {
+            tracing::info!(
+                target: "workflow.access",
+                run_task_id,
+                call_id = %call.id,
+                ?action,
+                "client tool result refused: not in the audience"
+            );
+            return Err(StepOpError::RunNotFound);
+        }
+        let (state, _rows, _status) = self.load_workflow_run(run_task_id).await?;
+        let pause = match &state.paused {
+            Some(p) if p.pending_call_id == call.id => p.clone(),
+            // Resolved (or passed on) already: report the winner's outcome.
+            _ => {
+                let latest = self
+                    .workflow_pending_calls
+                    .get(&call.id)
+                    .await
+                    .map_err(internal)?
+                    .unwrap_or_else(|| call.clone());
+                return Err(match latest.status {
+                    PendingStatus::Pending => StepOpError::NotPaused,
+                    _ => StepOpError::AlreadyResolved(Box::new(outcome_of_call(
+                        &latest,
+                        run_task_id,
+                    ))),
+                });
+            }
+        };
+        let outcome = StepOpOutcome {
+            run_task_id: run_task_id.to_string(),
+            step_id: pause.step_id.clone(),
+            op: "complete".into(),
+            actor: actor.to_string(),
+            at: Utc::now(),
+            note: None,
+            output: Some(client_tool_output(&result)),
+            input: None,
+            debug_task_id: None,
+            debug_thread_id: None,
+        };
+        self.claim_pause(&call.id, &outcome).await?;
+        self.apply_resolution(&state, &outcome).await?;
+        Ok(outcome)
     }
 
     /// Expire paused steps whose deadline passed and apply their `pause_deadline`. The durable
@@ -717,10 +992,7 @@ impl AgentOrchestrator {
             }
         };
         let mut n = 0;
-        for call in expired
-            .iter()
-            .filter(|c| c.kind == PendingCallKind::WorkflowStep)
-        {
+        for call in expired.iter().filter(|c| is_workflow_pause_call(c)) {
             self.on_workflow_pause_expired(call).await;
             n += 1;
         }

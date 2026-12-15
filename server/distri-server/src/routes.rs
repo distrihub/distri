@@ -2849,6 +2849,7 @@ mod tests {
                     input: None,
                     deliver_to: None,
                 }],
+                tags: vec![],
             }]);
         registry
             .register("morning_brief_schedule", None, &workflow)

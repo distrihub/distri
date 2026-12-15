@@ -124,7 +124,7 @@ impl RunWorker {
         if let Some(orch) = self.orchestrator.upgrade() {
             for call in expired
                 .iter()
-                .filter(|c| c.kind == distri_types::PendingCallKind::WorkflowStep)
+                .filter(|c| crate::agent::workflow_ops::is_workflow_pause_call(c))
             {
                 orch.on_workflow_pause_expired(call).await;
             }

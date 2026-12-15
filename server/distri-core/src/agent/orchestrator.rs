@@ -131,6 +131,9 @@ pub struct AgentOrchestrator {
     /// Where a paused workflow step's pending call lives: the host's store, else the durable
     /// runtime's, else an in-memory one (see `workflow_pending_calls`).
     pub workflow_pending_calls: Arc<dyn distri_types::PendingCallStore>,
+    /// The host's check before a pending call is claimed, answered or completed (who may answer:
+    /// the call's audience). The engine never decides it; default [`distri_types::ReadersMayAct`].
+    pub call_access: Arc<dyn distri_types::CallAccess>,
     /// Agents attached to a paused workflow step, by the attached agent's task id: their
     /// `workflow_step_*` tools act on this run and step.
     pub workflow_debug_bindings:
@@ -283,6 +286,7 @@ pub struct AgentOrchestratorBuilder {
     llm_executor_factory: Option<Arc<dyn crate::llm::LlmExecutorFactory>>,
     workflow_run_hook: Option<Arc<dyn distri_workflow::WorkflowRunHook>>,
     workflow_pending_calls: Option<Arc<dyn distri_types::PendingCallStore>>,
+    call_access: Option<Arc<dyn distri_types::CallAccess>>,
     script_sdk_url: Option<String>,
 }
 
@@ -542,6 +546,13 @@ impl AgentOrchestratorBuilder {
         self
     }
 
+    /// The host's check on who may claim, answer or complete a pending call (its audience).
+    /// Default: every caller who can read the call's task ([`distri_types::ReadersMayAct`]).
+    pub fn with_call_access(mut self, access: Arc<dyn distri_types::CallAccess>) -> Self {
+        self.call_access = Some(access);
+        self
+    }
+
     /// Attach the workflow trigger registry — the routing index from
     /// declared triggers (webhook path / cron / event topic / tool
     /// name) back to `(agent_id, entry_point_id)`. The cloud builds
@@ -658,6 +669,9 @@ impl AgentOrchestratorBuilder {
             llm_executor_factory: self.llm_executor_factory,
             workflow_run_hook: self.workflow_run_hook,
             workflow_pending_calls,
+            call_access: self
+                .call_access
+                .unwrap_or_else(|| Arc::new(distri_types::ReadersMayAct)),
             workflow_debug_bindings: Arc::new(dashmap::DashMap::new()),
             script_sdk_url: self.script_sdk_url,
             script_sdk: Arc::new(crate::agent::script_sdk::ScriptSdkRegistry::default()),

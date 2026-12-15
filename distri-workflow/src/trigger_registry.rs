@@ -432,6 +432,7 @@ mod tests {
                 preset_results: Default::default(),
                 required_inputs: vec![],
                 triggers,
+                tags: vec![],
             }],
         )
     }
