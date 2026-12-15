@@ -373,7 +373,10 @@ impl AgentOrchestrator {
                 .await
                 .map_err(|e| CompleteToolError::Other(e.to_string()))?;
             if let Some(call) = call {
-                if !self.caller_can_read_task(&call.task_id).await
+                // A sub-agent's wait is the engine's to answer, never a
+                // client's; its tree's calls are the root owner's (T5822).
+                if call.kind == distri_types::PendingCallKind::SubAgent
+                    || !self.caller_can_read_call(&call).await
                     || !self.call_access.may_act(&call, CallAction::Complete).await
                 {
                     return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
@@ -488,7 +491,7 @@ impl AgentOrchestrator {
             .await
             .map_err(|e| AnswerError::Complete(CompleteToolError::Other(e.to_string())))?
             .ok_or_else(|| AnswerError::NotFound(id.to_string()))?;
-        if !self.caller_can_read_task(&call.task_id).await
+        if !self.caller_can_read_call(&call).await
             || !self.call_access.may_act(&call, CallAction::Answer).await
         {
             return Err(AnswerError::NotFound(id.to_string()));
@@ -538,26 +541,33 @@ impl AgentOrchestrator {
             .await?;
         let mut readable = Vec::with_capacity(calls.len());
         for c in calls.drain(..) {
-            if self.caller_can_read_task(&c.task_id).await {
+            if c.kind != distri_types::PendingCallKind::SubAgent
+                && self.caller_can_read_call(&c).await
+            {
                 readable.push(c);
             }
         }
         Ok(Some(readable))
     }
 
-    /// Pending calls of a task the caller can read. Not filtered by `CallAccess`
-    /// (`View`); the host filters what it shows.
+    /// Pending calls of a task the caller can read, and of its durable
+    /// sub-agents (T5822): the ones a client answers, not the engine's own
+    /// `SubAgent` waits. Not filtered by `CallAccess` (`View`); the host
+    /// filters what it shows.
     pub async fn list_task_pending_calls(
         &self,
         task_id: &str,
     ) -> anyhow::Result<Option<Vec<PendingCall>>> {
-        if !self.caller_can_read_task(task_id).await {
+        let root = self.durable_root_of(task_id).await;
+        if !self.caller_can_read_task(task_id).await
+            || (root != task_id && !self.caller_can_read_task(&root).await)
+        {
             return Ok(None);
         }
-        let Some(durable) = &self.durable else {
+        if self.durable.is_none() {
             return Ok(Some(Vec::new()));
-        };
-        Ok(Some(durable.pending_calls.list_pending(task_id).await?))
+        }
+        Ok(Some(self.tree_client_calls(task_id).await?))
     }
 
     /// A client claims a pending call before running it (S5): a second tab
@@ -583,7 +593,8 @@ impl AgentOrchestrator {
         let Some(call) = durable.pending_calls.get(id).await? else {
             return Ok(ClientClaimOutcome::NotFound);
         };
-        if !self.caller_can_read_task(&call.task_id).await
+        if call.kind == distri_types::PendingCallKind::SubAgent
+            || !self.caller_can_read_call(&call).await
             || !self.call_access.may_act(&call, CallAction::Claim).await
         {
             return Ok(ClientClaimOutcome::NotFound);

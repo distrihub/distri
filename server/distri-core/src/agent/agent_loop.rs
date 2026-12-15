@@ -947,10 +947,26 @@ impl AgentLoop {
             .as_ref()
             .map(|d| d.claim.attempt)
             .unwrap_or(0);
+        // The event names the calls a client may answer: a wait on a durable
+        // sub-agent is the engine's (its client calls come in the child's own
+        // park, T5822).
+        let mut answerable = Vec::with_capacity(waiting.pending.len());
+        for id in &waiting.pending {
+            let sub_agent = match &context.durable {
+                Some(d) => matches!(
+                    d.runtime.pending_calls.get(id).await,
+                    Ok(Some(c)) if c.kind == distri_types::PendingCallKind::SubAgent
+                ),
+                None => false,
+            };
+            if !sub_agent {
+                answerable.push(id.clone());
+            }
+        }
         context
             .emit(AgentEventType::RunParked {
                 task_id: context.task_id.clone(),
-                pending: waiting.pending.clone(),
+                pending: answerable,
                 deadline: waiting.deadline,
                 attempt,
             })

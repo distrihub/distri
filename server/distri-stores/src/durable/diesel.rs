@@ -851,6 +851,66 @@ where
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
+    async fn list_pending_in_tree(
+        &self,
+        root_task_id: &str,
+        workspace_id: Option<&str>,
+        max_depth: u32,
+    ) -> Result<Vec<PendingCall>> {
+        #[derive(QueryableByName)]
+        struct IdRow {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            id: String,
+        }
+        // The tree by `parent_task_id`, bounded by depth; the calls of its
+        // tasks in the workspace only. `$n` placeholders: Postgres numbers
+        // them, sqlite takes them as named parameters in order.
+        let ws_filter = if workspace_id.is_some() {
+            "pc.workspace_id = $3"
+        } else {
+            "pc.workspace_id IS NULL"
+        };
+        let sql = format!(
+            "WITH RECURSIVE tree(id, depth) AS ( \
+                 SELECT id, 0 FROM tasks WHERE id = $1 \
+                 UNION ALL \
+                 SELECT t.id, tree.depth + 1 FROM tasks t \
+                   JOIN tree ON t.parent_task_id = tree.id \
+                  WHERE tree.depth < $2 \
+             ) \
+             SELECT pc.id AS id FROM pending_calls pc \
+               JOIN tree ON pc.task_id = tree.id \
+              WHERE pc.status = 'pending' AND {ws_filter} \
+              ORDER BY pc.created_at ASC, pc.id ASC"
+        );
+        let mut c = self.conn().await?;
+        let query = diesel::sql_query(sql)
+            .bind::<diesel::sql_types::Text, _>(root_task_id)
+            .bind::<diesel::sql_types::Integer, _>(max_depth as i32);
+        let ids: Vec<IdRow> = match workspace_id {
+            Some(ws) => {
+                query
+                    .bind::<diesel::sql_types::Text, _>(ws)
+                    .load(&mut c)
+                    .await
+            }
+            None => query.load(&mut c).await,
+        }
+        .context("failed to list the tree's pending calls")?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = ids.into_iter().map(|r| r.id).collect();
+        let rows: Vec<PendingCallRow> = pending_calls::table
+            .filter(pending_calls::id.eq_any(&ids))
+            .filter(pending_calls::status.eq("pending"))
+            .order((pending_calls::created_at.asc(), pending_calls::id.asc()))
+            .select(PendingCallRow::as_select())
+            .load(&mut c)
+            .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     async fn expire_due(&self, now: DateTime<Utc>) -> Result<Vec<PendingCall>> {
         let due: Vec<String> = {
             let mut c = self.conn().await?;

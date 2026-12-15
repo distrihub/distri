@@ -486,6 +486,48 @@ impl PendingCallStore for InMemoryDurableStore {
             .collect())
     }
 
+    async fn list_pending_in_tree(
+        &self,
+        root_task_id: &str,
+        workspace_id: Option<&str>,
+        max_depth: u32,
+    ) -> anyhow::Result<Vec<PendingCall>> {
+        let inner = self.lock();
+        // The parent links are the ones the children's inputs name.
+        let mut tree = vec![root_task_id.to_string()];
+        let mut level = vec![root_task_id.to_string()];
+        for _ in 0..max_depth {
+            let next: Vec<String> = inner
+                .entries
+                .iter()
+                .filter(|(id, e)| {
+                    !tree.contains(id)
+                        && e.inputs
+                            .as_ref()
+                            .and_then(|i| i.principal.parent_task_id.as_ref())
+                            .is_some_and(|p| level.contains(p))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            tree.extend(next.iter().cloned());
+            level = next;
+        }
+        Ok(inner
+            .order
+            .iter()
+            .filter_map(|id| inner.calls.get(id))
+            .filter(|c| {
+                tree.contains(&c.task_id)
+                    && c.status == PendingStatus::Pending
+                    && c.workspace_id.as_deref() == workspace_id
+            })
+            .cloned()
+            .collect())
+    }
+
     async fn expire_due(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<PendingCall>> {
         let mut inner = self.lock();
         let due: Vec<String> = inner
