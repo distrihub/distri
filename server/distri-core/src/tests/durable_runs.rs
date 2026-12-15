@@ -331,7 +331,7 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
         .unwrap_or_default();
     let md = format!(
         "---\nname = \"{AGENT}\"\ndescription = \"durable test agent\"\nmax_iterations = 10\ntool_format = \"provider\"\n\
-         [model_settings]\nmodel = \"gpt-4.1-mini\"\n[tools]\nexternal = [\"*\"]\nbuiltin = [\"ask_user\", \"approval\"]\n{timeout}---\nDo the task.\n"
+         [model_settings]\nmodel = \"gpt-4.1-mini\"\n[tools]\nexternal = [\"*\"]\nbuiltin = [\"ask_user\", \"approval\", \"invoke_agent\"]\n{timeout}---\nDo the task.\n"
     );
     let def = parse_agent_markdown_content(&md).await.unwrap();
     orch.stores
@@ -953,7 +953,10 @@ async fn s2c_a_stream_parked_on_its_client_stays_open_and_gets_the_answer() {
         )),
         "{seen:?}"
     );
-    assert!(stream_closed(&seen).is_none(), "the run ended it, not the limit");
+    assert!(
+        stream_closed(&seen).is_none(),
+        "the run ended it, not the limit"
+    );
 }
 
 /// A run parked on a person (an `ask_user` question, answered elsewhere) does
@@ -999,7 +1002,8 @@ async fn s2d_an_idle_stream_not_waiting_on_its_client_ends_with_stream_closed() 
         "the run is parked, so the state says so: {closed:?}"
     );
     assert_eq!(
-        seen[seen.len() - 2]["result"]["metadata"]["type"], "stream_closed",
+        seen[seen.len() - 2]["result"]["metadata"]["type"],
+        "stream_closed",
         "it is the last frame: {seen:?}"
     );
     assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
@@ -1037,17 +1041,29 @@ async fn s2e_an_idle_stream_holds_while_its_run_is_woken_or_running() {
         .put_inputs(&task, &distri_types::RunInputs::default())
         .await
         .unwrap();
-    assert_eq!(waiting_on_client(&orch, &task).await, closed, "in the queue, not ready");
+    assert_eq!(
+        waiting_on_client(&orch, &task).await,
+        closed,
+        "in the queue, not ready"
+    );
 
     store.wake(&task, None).await.unwrap();
-    assert_eq!(waiting_on_client(&orch, &task).await, IdleCheck::Hold, "woken");
+    assert_eq!(
+        waiting_on_client(&orch, &task).await,
+        IdleCheck::Hold,
+        "woken"
+    );
 
     let claim = store
         .claim_task(&task, "w1", std::time::Duration::from_secs(60))
         .await
         .unwrap()
         .expect("claimed");
-    assert_eq!(waiting_on_client(&orch, &task).await, IdleCheck::Hold, "running");
+    assert_eq!(
+        waiting_on_client(&orch, &task).await,
+        IdleCheck::Hold,
+        "running"
+    );
 
     store.finish(&claim).await.unwrap();
     assert_eq!(waiting_on_client(&orch, &task).await, closed, "finished");
@@ -2843,4 +2859,320 @@ async fn g2_plain_client_answers_a_declared_client_tool_durable() {
 #[tokio::test]
 async fn g2_plain_client_answers_a_declared_client_tool_non_durable() {
     plain_client_answers_a_declared_client_tool(false).await;
+}
+
+// ── T5822: wait-mode sub-agents run durable ─────────────────────────────────
+
+/// The parent's `invoke_agent` call (wait mode) of a sub-agent that is this
+/// same agent.
+fn invoke(prompt: &str) -> LLMResponse {
+    call(
+        "call_sub",
+        "invoke_agent",
+        json!({ "prompt": prompt, "agent": AGENT, "title": "the picker" }),
+    )
+}
+
+fn child_final(text: &str) -> LLMResponse {
+    call("call_final_child", "final", json!({ "input": text }))
+}
+
+/// Once the child is parked on its `pick` call and the root on the child:
+/// (root, child).
+async fn parked_tree(store: &distri_stores::InMemoryDurableStore) -> (String, String) {
+    use distri_types::PendingCallStore;
+    wait_for("the child's client call", || async {
+        store.get("call_pick").await.ok().flatten().is_some()
+    })
+    .await;
+    let child = store.get("call_pick").await.unwrap().unwrap().task_id;
+    let sub = store
+        .get("call_sub")
+        .await
+        .unwrap()
+        .expect("the parent's wait");
+    let root = sub.task_id.clone();
+    assert_ne!(root, child);
+    for (who, id, call) in [("child", &child, "call_pick"), ("root", &root, "call_sub")] {
+        wait_for(&format!("the {who} to park"), || async {
+            store.get_entry_sync(id).is_some_and(|e| {
+                e.lease_id.is_none()
+                    && e.ready_at.is_none()
+                    && e.waiting_on
+                        .as_ref()
+                        .is_some_and(|w| w.pending.iter().any(|p| p == call))
+            })
+        })
+        .await;
+    }
+    (root, child)
+}
+
+/// T5822: the child of a wait-mode `invoke_agent` is a durable task. Its
+/// client call is a pending call (15 min deadline) that `message/send` on the
+/// root returns and the root's pending list shows; the parent parks on a
+/// `SubAgent` call (no worker, no lease). Server A goes away; server B
+/// answers the child's call, the child finishes and its result resumes the
+/// parent, which completes.
+#[tokio::test]
+async fn t5822_a_sub_agents_client_call_parks_and_survives_a_restart() {
+    use distri_types::{PendingCallStore, RunQueue};
+    let mut cfg = test_store_config();
+    cfg.session.ephemeral = false;
+    cfg.session.db_config = cfg.metadata.db_config.clone();
+    let store = distri_stores::InMemoryDurableStore::new();
+    let a = harness(
+        ScriptedLlm::new(vec![
+            invoke("pick a colour"),
+            call("call_pick", "pick", json!({})),
+        ]),
+        Opts {
+            store_config: Some(cfg.clone()),
+            store: Some(store.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let thread_id = a.thread_id.clone();
+    let req = request(
+        "message/send",
+        &thread_id,
+        None,
+        json!([{ "kind": "text", "text": "go" }]),
+    );
+    let resp = match a.service.handle(service_request(&a, req)).await {
+        Either::Right(r) => serde_json::to_value(r).unwrap(),
+        Either::Left(_) => panic!("message/send answers with JSON"),
+    };
+    assert_eq!(resp["result"]["status"]["state"], "inputRequired", "{resp}");
+    let pending = resp["result"]["metadata"]["pending_calls"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(pending.len(), 1, "only the child's client call: {resp}");
+    assert_eq!(pending[0]["id"], "call_pick");
+    assert_eq!(pending[0]["kind"], "client_tool");
+
+    let (root, child) = parked_tree(&store).await;
+    assert_eq!(resp["result"]["id"], root.as_str());
+    assert_eq!(pending[0]["task_id"], child.as_str());
+    assert_eq!(status(&a, &root).await, TaskStatus::InputRequired);
+    let sub = store.get("call_sub").await.unwrap().unwrap();
+    assert_eq!(sub.kind, distri_types::PendingCallKind::SubAgent);
+    assert!(
+        sub.deadline.is_none(),
+        "the parent waits as long as the child"
+    );
+    assert_eq!(sub.request["child_task_id"], child.as_str());
+    let pick = store.get("call_pick").await.unwrap().unwrap();
+    let deadline = (pick.deadline.expect("a deadline") - pick.created_at).num_seconds();
+    assert!((895..=905).contains(&deadline), "15 min: {deadline}");
+
+    // The child: a task of the root, one level down, running as the root.
+    let row = a
+        .orch
+        .stores
+        .task_store
+        .get_task(&child)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.parent_task_id.as_deref(), Some(root.as_str()));
+    let inputs = store.get_inputs(&child).await.unwrap().unwrap();
+    assert_eq!(inputs.principal.user_id, "u-1");
+    assert_eq!(inputs.principal.depth, 1);
+    assert_eq!(inputs.root_task_id.as_deref(), Some(root.as_str()));
+    assert_eq!(inputs.parent_call_id.as_deref(), Some("call_sub"));
+    assert_eq!(
+        inputs
+            .external_tools
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["pick"],
+        "the client's tools are stored with the child"
+    );
+
+    // The root's pending list has the child's call, not the engine's wait.
+    let listed = a
+        .orch
+        .list_task_pending_calls(&root)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        listed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+        vec!["call_pick"]
+    );
+    // A client never answers the sub-agent's wait.
+    let forged = a
+        .orch
+        .clone()
+        .complete_tool_call("call_sub", pick_result("call_sub", "forged"))
+        .await;
+    assert!(
+        matches!(forged, Err(CompleteToolError::NotFound(_))),
+        "{forged:?}"
+    );
+    assert_eq!(a.llm.calls(), 2);
+
+    // Server A goes away: its worker stops with its orchestrator.
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let mut b = harness(
+        ScriptedLlm::new(vec![
+            child_final("child: red"),
+            final_answer("parent: done"),
+        ]),
+        Opts {
+            store_config: Some(cfg),
+            store: Some(store.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    b.thread_id = thread_id;
+    let listed = b
+        .orch
+        .list_task_pending_calls(&root)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed.len(), 1, "B finds the call from the root");
+    b.orch
+        .clone()
+        .complete_tool_call(&listed[0].id, pick_result("call_pick", "red"))
+        .await
+        .unwrap();
+    wait_status(&b, &child, TaskStatus::Completed).await;
+    wait_status(&b, &root, TaskStatus::Completed).await;
+    assert_eq!(
+        b.llm.calls(),
+        2,
+        "B ran the child's and the parent's last steps"
+    );
+    assert!(tool_result_text(&b.llm.seen(1), "call_pick").contains("red"));
+    let sub_result = tool_result_text(&b.llm.seen(2), "call_sub");
+    assert!(sub_result.contains("child: red"), "{sub_result}");
+    let sub = store.get("call_sub").await.unwrap().unwrap();
+    assert_eq!(sub.status, PendingStatus::Completed);
+    assert_eq!(sub.completed_by.as_deref(), Some("sub_agent"));
+    assert!(b
+        .orch
+        .list_task_pending_calls(&root)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_empty());
+}
+
+/// T5822: the child's call has its deadline; the tick expires it, the child
+/// goes on with the timeout and the parent completes. The root's stream
+/// carries the child's events.
+#[tokio::test]
+async fn t5822_b_a_sub_agents_call_expires() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            invoke("pick a colour"),
+            call("call_pick", "pick", json!({})),
+            child_final("child: none"),
+            final_answer("parent: done"),
+        ]),
+        Opts {
+            timeout_secs: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (root_id, frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    assert_eq!(root, root_id);
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let report = h
+        .worker
+        .as_ref()
+        .unwrap()
+        .tick(chrono::Utc::now())
+        .await
+        .unwrap();
+    assert!(
+        report.expired.contains(&"call_pick".to_string()),
+        "{report:?}"
+    );
+    wait_status(&h, &child, TaskStatus::Completed).await;
+    wait_status(&h, &root, TaskStatus::Completed).await;
+    use distri_types::PendingCallStore;
+    assert_eq!(
+        h.store.get("call_pick").await.unwrap().unwrap().status,
+        PendingStatus::Expired
+    );
+    assert!(tool_result_text(&h.llm.seen(3), "call_pick").contains("timed out"));
+    let seen = serde_json::to_string(&*frames.lock().unwrap()).unwrap();
+    assert!(
+        seen.contains("call_pick") && seen.contains(&child),
+        "the root's stream carries the child's events"
+    );
+}
+
+/// T5822: a cancel of the root cascades to the child: both canceled, both
+/// calls canceled, nothing woken, a late answer refused.
+#[tokio::test]
+async fn t5822_c_cancel_cascades_to_the_sub_agent() {
+    use distri_types::PendingCallStore;
+    let h = harness(
+        ScriptedLlm::new(vec![invoke("pick"), call("call_pick", "pick", json!({}))]),
+        Opts::default(),
+    )
+    .await;
+    let (_root_id, _frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    h.orch.cancel_task(&root).await.unwrap();
+    assert_eq!(status(&h, &root).await, TaskStatus::Canceled);
+    assert_eq!(status(&h, &child).await, TaskStatus::Canceled);
+    for id in ["call_pick", "call_sub"] {
+        assert_eq!(
+            h.store.get(id).await.unwrap().unwrap().status,
+            PendingStatus::Canceled,
+            "{id}"
+        );
+    }
+    let late = h
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "x"))
+        .await;
+    assert!(
+        matches!(late, Err(CompleteToolError::Closed(_))),
+        "{late:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in [&root, &child] {
+        assert!(
+            h.store.get_entry_sync(id).unwrap().ready_at.is_none(),
+            "{id} not woken"
+        );
+    }
+    assert_eq!(h.llm.calls(), 2, "nothing resumed");
+}
+
+/// T5822: canceling only the child answers the parent's call with the
+/// cancel; the parent goes on and completes.
+#[tokio::test]
+async fn t5822_d_canceling_the_sub_agent_resumes_the_parent() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            invoke("pick"),
+            call("call_pick", "pick", json!({})),
+            final_answer("parent: without it"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (_root_id, _frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    h.orch.cancel_task(&child).await.unwrap();
+    assert_eq!(status(&h, &child).await, TaskStatus::Canceled);
+    wait_status(&h, &root, TaskStatus::Completed).await;
+    assert!(tool_result_text(&h.llm.seen(3), "call_sub").contains("canceled"));
 }

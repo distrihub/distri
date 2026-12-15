@@ -387,6 +387,17 @@ pub trait PendingCallStore: Send + Sync {
     /// Every call of the task, any status (oldest first).
     async fn list_for_task(&self, task_id: &str) -> anyhow::Result<Vec<PendingCall>>;
     async fn list_pending_for_thread(&self, thread_id: &str) -> anyhow::Result<Vec<PendingCall>>;
+    /// Calls still pending of `root_task_id` and of its descendant tasks
+    /// (`parent_task_id` links, at most `max_depth` levels below it), oldest
+    /// first, of `workspace_id` only (`None`: calls with no workspace). A
+    /// durable sub-agent's client calls are on its own task; the root's
+    /// caller finds them here (T5822).
+    async fn list_pending_in_tree(
+        &self,
+        root_task_id: &str,
+        workspace_id: Option<&str>,
+        max_depth: u32,
+    ) -> anyhow::Result<Vec<PendingCall>>;
     /// Expire every pending call whose deadline is before `now` (result
     /// `{"error":"timed out"}`) and wake its task. Returns the expired calls.
     async fn expire_due(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<PendingCall>>;
@@ -513,6 +524,22 @@ pub struct RunInputs {
     /// later segment fails clearly unless the host's resolver can (S1).
     #[serde(default)]
     pub caller_env_supplied: bool,
+    /// A durable sub-agent (T5822): the task at the top of its tree, whose
+    /// stream also carries its events and whose owner answers its calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_task_id: Option<String>,
+    /// A durable sub-agent: the parent's `SubAgent` pending call its end
+    /// completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
+    /// A durable sub-agent: the parent's run (usage attribution, span
+    /// nesting), as an inline child has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
+    /// A durable sub-agent: the message its first segment starts with (it is
+    /// saved on the child's task by that segment, like a request's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_message: Option<crate::Message>,
 }
 
 /// A step whose tool calls were dispatched but not all answered: the journal

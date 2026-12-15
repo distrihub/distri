@@ -424,6 +424,99 @@ where
     }
 }
 
+/// The tree listing (T5822): `make_task(id, thread, parent)` must create a
+/// task row with that parent. Each task's inputs name its parent too (the
+/// in-memory store reads the links from them).
+pub async fn run_tree<S, F, Fut>(store: &S, make_task: F)
+where
+    S: RunQueue + PendingCallStore,
+    F: Fn(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let id = || uuid::Uuid::new_v4().to_string();
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    let cid = |n: &str| format!("{n}-{run}");
+    let th = id();
+    let (root, child, grandchild, great, other) = (id(), id(), id(), id(), id());
+    for (t, parent) in [
+        (&root, None),
+        (&child, Some(&root)),
+        (&grandchild, Some(&child)),
+        (&great, Some(&grandchild)),
+        (&other, None),
+    ] {
+        make_task(t.clone(), th.clone(), parent.cloned()).await;
+        let mut inputs = RunInputs::default();
+        inputs.principal.workspace_id = Some("ws-1".to_string());
+        inputs.principal.parent_task_id = parent.cloned();
+        store.put_inputs(t, &inputs).await.expect("put_inputs");
+    }
+    for (n, t) in [
+        ("tr-root", &root),
+        ("tr-child", &child),
+        ("tr-grand", &grandchild),
+        ("tr-great", &great),
+        ("tr-other", &other),
+    ] {
+        store.create(new_call(&cid(n), t, &th)).await.unwrap();
+    }
+    // Another workspace's call on a task of the tree is never listed.
+    let mut foreign = new_call(&cid("tr-foreign"), &child, &th);
+    foreign.workspace_id = Some("ws-2".to_string());
+    store.create(foreign).await.unwrap();
+    // A closed call is not pending.
+    let done = cid("tr-done");
+    store.create(new_call(&done, &child, &th)).await.unwrap();
+    store
+        .complete(&done, CallResult(serde_json::json!({"ok": true})), "t")
+        .await
+        .unwrap();
+
+    // Calls made in the same millisecond tie on `created_at`: compare sets.
+    let ids = |calls: Vec<distri_types::PendingCall>| -> Vec<String> {
+        let mut ids: Vec<String> = calls.into_iter().map(|c| c.id).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    let listed = ids(store
+        .list_pending_in_tree(&root, Some("ws-1"), 2)
+        .await
+        .unwrap());
+    assert_eq!(
+        listed,
+        sorted(vec![cid("tr-root"), cid("tr-child"), cid("tr-grand")]),
+        "the root, its child and grandchild; not deeper than 2, not another tree, \
+         not another workspace, not closed"
+    );
+    let listed = ids(store
+        .list_pending_in_tree(&child, Some("ws-1"), 2)
+        .await
+        .unwrap());
+    assert_eq!(
+        listed,
+        sorted(vec![cid("tr-child"), cid("tr-grand"), cid("tr-great")]),
+        "a subtree from the child"
+    );
+    assert!(
+        store
+            .list_pending_in_tree(&root, Some("ws-2"), 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_pending_in_tree(&root, None, 2)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +525,7 @@ mod tests {
     async fn in_memory_conforms() {
         let store = crate::durable::InMemoryDurableStore::new();
         run_all(&store, |_t, _th| async {}).await;
+        run_tree(&store, |_t, _th, _p| async {}).await;
     }
 
     #[cfg(feature = "sqlite")]
@@ -451,6 +545,17 @@ mod tests {
                     .create_task(CreateTaskInput::local(&th).with_id(&t))
                     .await
                     .unwrap();
+            }
+        })
+        .await;
+        run_tree(&store, |t, th, parent| {
+            let tasks = &tasks;
+            async move {
+                let mut input = CreateTaskInput::local(&th).with_id(&t);
+                if let Some(p) = &parent {
+                    input = input.with_parent(p);
+                }
+                tasks.create_task(input).await.unwrap();
             }
         })
         .await;
