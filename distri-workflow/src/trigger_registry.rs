@@ -613,6 +613,7 @@ mod tests {
             methods: vec!["POST".into()],
             auth: WebhookAuth::None,
             response: Default::default(),
+            callback: None,
         }])
     }
 
