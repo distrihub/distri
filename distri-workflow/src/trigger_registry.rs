@@ -444,6 +444,7 @@ mod tests {
             methods: vec!["POST".into()],
             auth: WebhookAuth::None,
             response: Default::default(),
+            callback: None,
         }]);
         reg.register("agent-1", None, &def).await.unwrap();
 
@@ -516,6 +517,7 @@ mod tests {
             methods: vec![],
             auth: WebhookAuth::None,
             response: Default::default(),
+            callback: None,
         }]);
         reg.register("billing", None, &def).await.unwrap();
         assert!(reg.find_webhook("stripe").await.unwrap().is_some());
@@ -532,6 +534,7 @@ mod tests {
             methods: vec![],
             auth: WebhookAuth::None,
             response: Default::default(),
+            callback: None,
         }]);
         reg.register("api", None, &def_v1).await.unwrap();
         assert!(reg.find_webhook("v1").await.unwrap().is_some());
@@ -542,6 +545,7 @@ mod tests {
             methods: vec![],
             auth: WebhookAuth::None,
             response: Default::default(),
+            callback: None,
         }]);
         reg.register("api", None, &def_v2).await.unwrap();
         assert!(reg.find_webhook("v1").await.unwrap().is_none());

@@ -101,7 +101,11 @@ impl HttpFactoryConfig {
             // Platform API call — prepend base_url. A path is always below the
             // base URL: one that does not start with `/` (or `?`) gets one, so it
             // cannot run on into the base URL's host.
-            let sep = if path.starts_with('/') || path.starts_with('?') { "" } else { "/" };
+            let sep = if path.starts_with('/') || path.starts_with('?') {
+                ""
+            } else {
+                "/"
+            };
             format!("{}{}{}", self.base_url.trim_end_matches('/'), sep, path)
         } else {
             // Fallback: just use base_url (shouldn't normally happen)

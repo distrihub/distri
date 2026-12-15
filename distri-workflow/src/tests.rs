@@ -182,7 +182,14 @@ mod tests {
                      "temperature": 0.2}
         }));
         match &s.kind {
-            StepKind::Llm { prompt, system, output_schema, temperature, model, .. } => {
+            StepKind::Llm {
+                prompt,
+                system,
+                output_schema,
+                temperature,
+                model,
+                ..
+            } => {
                 assert_eq!(prompt, "Rate {item.title}");
                 assert_eq!(system.as_deref(), Some("be terse"));
                 assert!(output_schema.is_some());
@@ -205,7 +212,13 @@ mod tests {
                      "deadline_secs": 3600}
         }));
         match &s.kind {
-            StepKind::Person { ask, to, buttons, input_schema, deadline_secs } => {
+            StepKind::Person {
+                ask,
+                to,
+                buttons,
+                input_schema,
+                deadline_secs,
+            } => {
                 assert_eq!(ask, "Post {steps.d.title}?");
                 assert!(to.is_none());
                 assert_eq!(buttons, &vec!["Yes".to_string(), "No".to_string()]);
@@ -225,7 +238,9 @@ mod tests {
             "kind": {"type": "agent", "agent": "outreach_writer", "prompt": "draft {item.account}"}
         }));
         match &s.kind {
-            StepKind::AgentRun { agent_id, prompt, .. } => {
+            StepKind::AgentRun {
+                agent_id, prompt, ..
+            } => {
                 assert_eq!(agent_id, "outreach_writer");
                 assert_eq!(prompt, "draft {item.account}");
             }
@@ -282,9 +297,15 @@ mod tests {
         assert_eq!(resolve_template("{index}:{item.title}", &ctx), "1:T");
         assert_eq!(resolve_template("{steps.x.1.name}", &ctx), "b");
         assert_eq!(resolve_template("{account.name}", &ctx), "radish");
-        assert_eq!(resolve_value(&serde_json::json!("{index}"), &ctx), serde_json::json!(1));
+        assert_eq!(
+            resolve_value(&serde_json::json!("{index}"), &ctx),
+            serde_json::json!(1)
+        );
         // Unknown names stay as written.
-        assert_eq!(resolve_template("{nope.x} {steps.x.9.name}", &ctx), "{nope.x} {steps.x.9.name}");
+        assert_eq!(
+            resolve_template("{nope.x} {steps.x.9.name}", &ctx),
+            "{nope.x} {steps.x.9.name}"
+        );
     }
 
     #[test]
@@ -329,7 +350,8 @@ mod tests {
         assert_eq!(back.items.unwrap()[0].status, "completed");
         // Old rows (no items, no script calls) still read.
         let old: WorkflowStepState =
-            serde_json::from_value(serde_json::json!({"step_id": "s", "status": "completed"})).unwrap();
+            serde_json::from_value(serde_json::json!({"step_id": "s", "status": "completed"}))
+                .unwrap();
         assert!(old.items.is_none() && old.script_calls.is_empty());
     }
 }

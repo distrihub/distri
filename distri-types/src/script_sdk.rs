@@ -81,7 +81,11 @@ impl CodeSdkAccess {
         if has_port {
             return Some(host.to_string());
         }
-        let port = if scheme.eq_ignore_ascii_case("http") { 80 } else { 443 };
+        let port = if scheme.eq_ignore_ascii_case("http") {
+            80
+        } else {
+            443
+        };
         Some(format!("{host}:{port}"))
     }
 }

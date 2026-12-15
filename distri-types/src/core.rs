@@ -740,7 +740,8 @@ impl TaskOutput {
         let short = |s: String| (s.chars().count() <= Self::MAX_FIELD).then_some(s);
         let url = text("url").filter(|u| {
             let lower = u.trim().to_ascii_lowercase();
-            u.len() <= Self::MAX_URL && (lower.starts_with("https://") || lower.starts_with("http://"))
+            u.len() <= Self::MAX_URL
+                && (lower.starts_with("https://") || lower.starts_with("http://"))
         });
         Some(TaskOutput {
             kind: short(text("kind")?)?,

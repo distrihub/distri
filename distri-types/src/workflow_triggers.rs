@@ -81,6 +81,11 @@ pub enum WorkflowTrigger {
         auth: WebhookAuth,
         #[serde(default)]
         response: WebhookResponse,
+        /// Where the run's outcome is posted when it ends (done, failed,
+        /// timed out, declined), signed with the named connection's secret.
+        /// The host decides which addresses it will reach.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        callback: Option<WebhookCallback>,
     },
 
     /// Internal event-bus subscription. The workflow starts (or
@@ -128,10 +133,57 @@ pub enum WebhookAuth {
         header: String,
         /// Connection whose secret material verifies the header.
         connection_id: uuid::Uuid,
+        /// Header carrying the sender's unix timestamp. When set, a
+        /// delivery older or newer than `tolerance_secs` is refused (the
+        /// replay window).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp_header: Option<String>,
+        /// What the signature covers. `body` (the default) is today's
+        /// behaviour.
+        #[serde(default, skip_serializing_if = "HmacSigned::is_body")]
+        signed: HmacSigned,
+        /// Replay window in seconds; the host applies its default (300)
+        /// and its maximum (900).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tolerance_secs: Option<u64>,
+        /// Header carrying the sender's delivery id. A repeated id is
+        /// answered with the first delivery's task and starts nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id_header: Option<String>,
     },
     /// Bearer token in `Authorization`. Token comes from the
     /// referenced connection.
     BearerToken { connection_id: uuid::Uuid },
+}
+
+/// What an HMAC webhook signature covers.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum HmacSigned {
+    /// The raw body only.
+    #[default]
+    Body,
+    /// `<timestamp>.<body>` (Stripe-style).
+    TimestampDotBody,
+    /// `<timestamp><body>` with nothing between (Zendesk-style).
+    TimestampBody,
+}
+
+impl HmacSigned {
+    pub fn is_body(&self) -> bool {
+        matches!(self, HmacSigned::Body)
+    }
+}
+
+/// Where a webhook-started run posts its outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema, JsonSchema)]
+pub struct WebhookCallback {
+    /// The address posted to. The host refuses addresses it will not reach.
+    pub url: String,
+    /// Connection whose secret signs the callback.
+    pub connection_id: uuid::Uuid,
 }
 
 /// How the webhook HTTP response is shaped.
@@ -184,12 +236,83 @@ mod tests {
             auth: WebhookAuth::HmacHeader {
                 header: "X-Hub-Signature-256".into(),
                 connection_id: uuid::Uuid::new_v4(),
+                timestamp_header: None,
+                signed: HmacSigned::Body,
+                tolerance_secs: None,
+                id_header: None,
             },
             response: WebhookResponse::Ack,
+            callback: None,
         };
         let json = serde_json::to_value(&wt).unwrap();
         let back: WorkflowTrigger = serde_json::from_value(json).unwrap();
         assert_eq!(back, wt);
+    }
+
+    #[test]
+    fn old_webhook_definition_loads_and_writes_back_unchanged() {
+        let id = uuid::Uuid::new_v4();
+        let json = serde_json::json!({
+            "type": "webhook",
+            "path": "github",
+            "methods": ["POST"],
+            "auth": {"type": "hmac_header", "header": "X-Hub-Signature-256", "connection_id": id},
+            "response": {"type": "ack"}
+        });
+        let t: WorkflowTrigger = serde_json::from_value(json.clone()).unwrap();
+        match &t {
+            WorkflowTrigger::Webhook { auth, callback, .. } => {
+                assert!(callback.is_none());
+                assert_eq!(
+                    auth,
+                    &WebhookAuth::HmacHeader {
+                        header: "X-Hub-Signature-256".into(),
+                        connection_id: id,
+                        timestamp_header: None,
+                        signed: HmacSigned::Body,
+                        tolerance_secs: None,
+                        id_header: None,
+                    }
+                );
+            }
+            other => panic!("not a webhook: {other:?}"),
+        }
+        assert_eq!(serde_json::to_value(&t).unwrap(), json);
+    }
+
+    #[test]
+    fn webhook_replay_window_and_callback_round_trip() {
+        let json = serde_json::json!({
+            "type": "webhook",
+            "path": "desk",
+            "methods": [],
+            "auth": {
+                "type": "hmac_header",
+                "header": "X-Desk-Signature",
+                "connection_id": uuid::Uuid::new_v4(),
+                "timestamp_header": "X-Desk-Timestamp",
+                "signed": "timestamp_body",
+                "tolerance_secs": 600,
+                "id_header": "X-Desk-Delivery"
+            },
+            "response": {"type": "ack"},
+            "callback": {"url": "https://desk.example.com/hook", "connection_id": uuid::Uuid::new_v4()}
+        });
+        let t: WorkflowTrigger = serde_json::from_value(json.clone()).unwrap();
+        let WorkflowTrigger::Webhook {
+            auth: WebhookAuth::HmacHeader { signed, .. },
+            callback,
+            ..
+        } = &t
+        else {
+            panic!("not an hmac webhook");
+        };
+        assert_eq!(*signed, HmacSigned::TimestampBody);
+        assert_eq!(
+            callback.as_ref().unwrap().url,
+            "https://desk.example.com/hook"
+        );
+        assert_eq!(serde_json::to_value(&t).unwrap(), json);
     }
 
     #[test]
