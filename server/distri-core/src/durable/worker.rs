@@ -241,7 +241,7 @@ impl RunWorker {
             return None;
         }
 
-        let inputs = match rq.get_inputs(&task_id).await {
+        let mut inputs = match rq.get_inputs(&task_id).await {
             Ok(Some(i)) => i,
             Ok(None) => {
                 fail_task(
@@ -261,6 +261,15 @@ impl RunWorker {
                 return None;
             }
         };
+        // An end user's own run keeps only what its request may set now, even
+        // if it was stored before (T6046). A child's overrides are the engine's.
+        if inputs.principal.identity.is_end_user() && inputs.principal.parent_task_id.is_none() {
+            inputs.definition_overrides = inputs.definition_overrides.take().map(|o| {
+                o.for_end_user(|f| {
+                    f.name == crate::a2a::service::END_USER_HTTP_TOOL && f.factory_type == "http"
+                })
+            });
+        }
         let stored_state = rq
             .get_state(&task_id)
             .await

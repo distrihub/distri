@@ -959,9 +959,13 @@ impl StandardDefinition {
         }
 
         // Append dynamic tool factories
+        // They came with the run request, not from the agent's definition.
         if let Some(dynamic_tools) = overrides.dynamic_tools {
             let tools = self.tools.get_or_insert_with(ToolsConfig::default);
-            tools.dynamic.extend(dynamic_tools);
+            tools.dynamic.extend(dynamic_tools.into_iter().map(|mut f| {
+                f.caller_supplied = true;
+                f
+            }));
         }
     }
 }
@@ -2682,7 +2686,11 @@ mod sandbox_setting_tests {
             }));
             let tools = d.tools.unwrap();
             assert_eq!(tools.sandbox, Some(false), "{sandbox:?}");
-            assert_eq!(tools.builtin, vec!["final".to_string()], "the rest still applies");
+            assert_eq!(
+                tools.builtin,
+                vec!["final".to_string()],
+                "the rest still applies"
+            );
         }
         // On by default: an override may turn it off.
         let mut d = def(None);

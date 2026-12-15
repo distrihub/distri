@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::agent::ExecutorContext;
 use crate::tools::mock_tool::build_mock_tool;
-use crate::tools::request::execute_http_request;
+use crate::tools::request::{execute_http_request, SecretAccess};
 use crate::tools::resolve::ResolveContext;
 use crate::tools::ExecutorContextTool;
 use crate::types::ToolCall;
@@ -27,6 +27,7 @@ pub fn create_dynamic_tool(factory: &DynamicToolFactory) -> Result<Arc<dyn Execu
                 name: factory.name.clone(),
                 config,
                 description: factory.description.clone(),
+                caller_supplied: factory.caller_supplied,
             }))
         }
         "mock" => {
@@ -86,6 +87,9 @@ struct HttpFactoryTool {
     name: String,
     config: HttpFactoryConfig,
     description: Option<String>,
+    /// From the run request or the model, not the agent's definition
+    /// (`DynamicToolFactory::caller_supplied`).
+    caller_supplied: bool,
 }
 
 #[async_trait::async_trait]
@@ -154,6 +158,17 @@ impl ExecutorContextTool for HttpFactoryTool {
             AgentError::ToolExecution(format!("{}: invalid input: {}", self.name, e))
         })?;
 
+        // In an end user's run, secrets go only where the tool's own config puts
+        // them: a `$VAR` the model writes into a call (path, url, headers, body)
+        // is refused, so it cannot move a secret to where the API shows it back.
+        if context.identity.is_end_user() && input_names_a_var(&input) {
+            return Err(AgentError::ToolExecution(format!(
+                "{}: this request may not use workspace secrets ($VAR) or connections \
+                 (x-connection-id): they are not available to this caller, or not toward this URL",
+                self.name
+            )));
+        }
+
         // Build full HttpRequestInput from factory config + per-call input
         let request = self.config.build_request(&input);
 
@@ -168,7 +183,15 @@ impl ExecutorContextTool for HttpFactoryTool {
             secret_store,
         };
 
-        let result = execute_http_request(&request, &resolve_ctx, orch_stores)
+        // A run for an end user: its secrets and connections reach only the
+        // agent's own tools, toward their own base URL.
+        let access =
+            SecretAccess::for_http_tool(&context.identity, self.caller_supplied, &self.config);
+        if access != SecretAccess::Full {
+            tracing::debug!(tool = %self.name, ?access, "http tool in an end user's run");
+        }
+
+        let result = execute_http_request(&request, &resolve_ctx, orch_stores, &access)
             .await
             .map_err(|e| AgentError::ToolExecution(format!("{}: {}", self.name, e)))?;
 
@@ -176,4 +199,20 @@ impl ExecutorContextTool for HttpFactoryTool {
             serde_json::to_value(&result).unwrap_or_default(),
         )])
     }
+}
+
+/// Whether a call's own input names a `$VAR` anywhere.
+fn input_names_a_var(input: &HttpFactoryToolInput) -> bool {
+    use crate::tools::resolve::{extract_vars, extract_vars_from_value};
+    let in_str = |s: &Option<String>| s.as_deref().is_some_and(|s| !extract_vars(s).is_empty());
+    in_str(&input.path)
+        || in_str(&input.url)
+        || input
+            .headers
+            .iter()
+            .any(|(k, v)| !extract_vars(k).is_empty() || !extract_vars(v).is_empty())
+        || input
+            .body
+            .as_ref()
+            .is_some_and(|b| !extract_vars_from_value(b).is_empty())
 }

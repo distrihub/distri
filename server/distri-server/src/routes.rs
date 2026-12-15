@@ -1824,8 +1824,7 @@ pub async fn request_task_filter(
 /// Every `tag` of a raw query string, repeated or comma-separated.
 pub fn query_tags(query_string: &str) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
-    let pairs: Vec<(String, String)> =
-        serde_urlencoded::from_str(query_string).unwrap_or_default();
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query_string).unwrap_or_default();
     for (k, v) in pairs {
         if k == "tag" {
             for t in v.split(',').map(str::trim).filter(|t| !t.is_empty()) {
@@ -2431,12 +2430,27 @@ async fn update_agent(
 /// Accepts `HttpRequestInput`, resolves `$VAR_NAME` from secrets/connections,
 /// executes the request, and returns `HttpRequestResponse`. Secrets never
 /// appear in the response.
+///
+/// A caller that acts for an end user or an embed visitor (its `RunIdentity`,
+/// set by the host from the verified token) may not resolve the workspace's
+/// secrets or connections: such a request is refused.
 async fn proxy_request_handler(
+    req: HttpRequest,
     executor: web::Data<Arc<AgentOrchestrator>>,
     body: web::Json<distri_types::http_request::HttpRequestInput>,
 ) -> HttpResponse {
-    use distri_core::tools::request::execute_http_request;
+    use distri_core::tools::request::{execute_http_request, SecretAccess};
     use distri_core::tools::resolve::ResolveContext;
+
+    let end_user = req
+        .extensions()
+        .get::<distri_types::RunIdentity>()
+        .is_some_and(|i| i.is_end_user());
+    let access = if end_user {
+        SecretAccess::None
+    } else {
+        SecretAccess::Full
+    };
 
     let secret_store = executor.stores.secret_store.clone();
 
@@ -2445,7 +2459,7 @@ async fn proxy_request_handler(
         secret_store,
     };
 
-    match execute_http_request(&body, &resolve_ctx, Some(&executor.stores)).await {
+    match execute_http_request(&body, &resolve_ctx, Some(&executor.stores), &access).await {
         Ok(response) => HttpResponse::Ok().json(response),
         Err(e) => {
             tracing::warn!(error = ?e, "Request proxy failed");
@@ -3324,7 +3338,8 @@ mod tests {
 
     /// A task's event stream as the route builds its body: the run's events
     /// as SSE data.
-    fn parked_task_events() -> impl futures_util::Stream<Item = Result<sse::Event, std::convert::Infallible>> {
+    fn parked_task_events(
+    ) -> impl futures_util::Stream<Item = Result<sse::Event, std::convert::Infallible>> {
         futures_util::stream::once(async {
             Ok(sse::Event::Data(sse::Data::new("{\"working\":true}")))
         })

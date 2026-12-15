@@ -63,6 +63,17 @@ async fn call_tool_handler(
         .map(|c| (c.user_id(), c.workspace_id()))
         .unwrap_or_else(|| ("anonymous".to_string(), None));
 
+    // A tool called outside any run starts what it likes (agents, workers with
+    // the caller's instructions): not for a caller that acts for an end user.
+    if req
+        .extensions()
+        .get::<distri_types::RunIdentity>()
+        .is_some_and(|i| i.is_end_user())
+    {
+        return HttpResponse::Forbidden()
+            .json(json!({ "error": "tools cannot be called directly by an end user's token" }));
+    }
+
     let payload = payload.into_inner();
     let tool_call = ToolCall {
         tool_call_id: uuid::Uuid::new_v4().to_string(),

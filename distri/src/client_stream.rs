@@ -97,6 +97,7 @@ impl AgentStreamClient {
 
     pub fn register_http_tool(&mut self, name: &str, config: HttpFactoryConfig) {
         self.register_dynamic_tool(DynamicToolFactory {
+            caller_supplied: false,
             name: name.to_string(),
             factory_type: "http".to_string(),
             config: serde_json::to_value(config).expect("HttpFactoryConfig serialization"),

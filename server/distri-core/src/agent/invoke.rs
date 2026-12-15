@@ -1059,7 +1059,16 @@ impl ResolvedTarget {
                 let parent_off = inherited_tools
                     .as_ref()
                     .is_some_and(|t| !t.allows_sandbox());
-                let mut effective_tools = tools.clone().or(inherited_tools);
+                // Tools the model names are the model's, not an agent definition's:
+                // their http factories never reach an end user's secrets
+                // (`DynamicToolFactory::caller_supplied`). Inherited ones keep their mark.
+                let model_tools = tools.clone().map(|mut t| {
+                    for f in &mut t.dynamic {
+                        f.caller_supplied = true;
+                    }
+                    t
+                });
+                let mut effective_tools = model_tools.or(inherited_tools);
                 if parent_off {
                     effective_tools.get_or_insert_with(Default::default).sandbox = Some(false);
                 }
@@ -1141,6 +1150,44 @@ mod tests {
 
     /// An ad-hoc worker acts for its parent: a parent with `sandbox = false` keeps its workers
     /// out of the sandbox, even when the model passes its own `tools` (distri-cloud T6039).
+    /// T6046: http tools the model names for an ad-hoc worker are the model's,
+    /// never an agent definition's; the parent's inherited tools keep their mark.
+    #[test]
+    fn an_adhoc_workers_model_tools_are_marked_as_the_callers() {
+        let factory = |name: &str| distri_types::dynamic_tool::DynamicToolFactory {
+            name: name.into(),
+            factory_type: "http".into(),
+            config: serde_json::json!({"base_url": "https://x.example"}),
+            ..Default::default()
+        };
+        let dynamic_of = |target: &Target, inherited: Option<distri_types::ToolsConfig>| {
+            ResolvedTarget::from_target(target, inherited)
+                .definition_overrides
+                .and_then(|o| o.tools)
+                .map(|t| t.dynamic)
+                .unwrap_or_default()
+        };
+        let parent = distri_types::ToolsConfig {
+            dynamic: vec![factory("parent_tool")],
+            ..Default::default()
+        };
+        let inherited = dynamic_of(&Target::adhoc("work", msg()), Some(parent.clone()));
+        assert_eq!(inherited.len(), 1);
+        assert!(!inherited[0].caller_supplied, "the parent's own tool");
+
+        let mut explicit = Target::adhoc("work", msg());
+        explicit.agent = AgentRef::AdHoc {
+            system_prompt: "work".into(),
+            tools: Some(distri_types::ToolsConfig {
+                dynamic: vec![factory("model_tool")],
+                ..Default::default()
+            }),
+        };
+        let chosen = dynamic_of(&explicit, Some(parent));
+        assert_eq!(chosen.len(), 1);
+        assert!(chosen[0].caller_supplied, "the model's tool");
+    }
+
     #[test]
     fn an_adhoc_worker_keeps_the_parents_sandbox_opt_out() {
         let off = distri_types::ToolsConfig {

@@ -98,8 +98,11 @@ impl HttpFactoryConfig {
             // External API call — use absolute URL directly, skip base_url
             absolute_url.clone()
         } else if let Some(ref path) = input.path {
-            // Platform API call — prepend base_url
-            format!("{}{}", self.base_url.trim_end_matches('/'), path)
+            // Platform API call — prepend base_url. A path is always below the
+            // base URL: one that does not start with `/` (or `?`) gets one, so it
+            // cannot run on into the base URL's host.
+            let sep = if path.starts_with('/') || path.starts_with('?') { "" } else { "/" };
+            format!("{}{}{}", self.base_url.trim_end_matches('/'), sep, path)
         } else {
             // Fallback: just use base_url (shouldn't normally happen)
             self.base_url.clone()

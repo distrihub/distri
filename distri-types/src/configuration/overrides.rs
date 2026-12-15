@@ -117,4 +117,190 @@ impl DefinitionOverrides {
         self.dynamic_tools = Some(tools);
         self
     }
+
+    /// What an end user's run may keep of these overrides: the typed form of
+    /// [`strip_end_user_metadata`], for overrides already stored (a durable run
+    /// parked before the strip existed).
+    pub fn for_end_user(self, keep_tool: impl Fn(&DynamicToolFactory) -> bool) -> Self {
+        DefinitionOverrides {
+            use_browser: self.use_browser,
+            dynamic_tools: self
+                .dynamic_tools
+                .map(|tools| tools.into_iter().filter(|f| keep_tool(f)).collect()),
+            ..Default::default()
+        }
+    }
+}
+
+/// The `definition_overrides` keys a run started for an end user or an embed
+/// visitor keeps. Every other key is dropped, including any added later: this
+/// is an allow-list. `use_browser` turns the agent's browser on or off for the
+/// run; `dynamic_tools` is filtered tool by tool (see [`strip_end_user_metadata`]).
+pub const END_USER_OVERRIDE_KEYS: &[&str] = &["use_browser", "dynamic_tools"];
+
+/// The run metadata keys an end-user or embed caller may not set at all.
+pub const END_USER_DENIED_METADATA_KEYS: &[&str] = &["env_vars"];
+
+/// Strip what an end-user or embed caller may not set from a run request's
+/// metadata (`params.metadata` of `message/send` and `message/stream`), in place.
+///
+/// Such a caller runs the workspace's agent as its owner defined it: it cannot
+/// change its instructions, model, limits, tools or sub-agents, and cannot set
+/// environment variables. Stripped, not refused, so clients that always send
+/// `definition_overrides` (`{}`, `{use_browser}`, a `distri_request` tool) keep
+/// working. Of `definition_overrides.dynamic_tools`, only the factories
+/// `keep_tool` accepts stay; one that does not parse is dropped.
+///
+/// Returns the keys it removed (`env_vars`, `definition_overrides.<key>`,
+/// `definition_overrides.dynamic_tools[<name>]`), for the host's log.
+pub fn strip_end_user_metadata(
+    metadata: &mut serde_json::Map<String, serde_json::Value>,
+    keep_tool: impl Fn(&DynamicToolFactory) -> bool,
+) -> Vec<String> {
+    use serde_json::Value;
+    let mut stripped = Vec::new();
+    for key in END_USER_DENIED_METADATA_KEYS {
+        if metadata.remove(*key).is_some() {
+            stripped.push((*key).to_string());
+        }
+    }
+    let overrides = match metadata.get_mut("definition_overrides") {
+        None | Some(Value::Null) => return stripped,
+        Some(Value::Object(map)) => map,
+        Some(_) => {
+            metadata.remove("definition_overrides");
+            stripped.push("definition_overrides".to_string());
+            return stripped;
+        }
+    };
+    let keys: Vec<String> = overrides.keys().cloned().collect();
+    for key in keys {
+        if !END_USER_OVERRIDE_KEYS.contains(&key.as_str()) {
+            overrides.remove(&key);
+            stripped.push(format!("definition_overrides.{key}"));
+        }
+    }
+    if let Some(tools) = overrides.get_mut("dynamic_tools") {
+        let items = match tools.take() {
+            Value::Array(items) => items,
+            Value::Null => Vec::new(),
+            _ => {
+                stripped.push("definition_overrides.dynamic_tools".to_string());
+                Vec::new()
+            }
+        };
+        let mut kept = Vec::new();
+        for item in items {
+            match serde_json::from_value::<DynamicToolFactory>(item.clone()) {
+                Ok(factory) if keep_tool(&factory) => kept.push(item),
+                Ok(factory) => stripped.push(format!(
+                    "definition_overrides.dynamic_tools[{}]",
+                    factory.name
+                )),
+                Err(_) => stripped.push("definition_overrides.dynamic_tools[?]".to_string()),
+            }
+        }
+        *tools = Value::Array(kept);
+    }
+    stripped
+}
+
+#[cfg(test)]
+mod end_user_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn meta(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    fn http_tool(name: &str, base_url: &str) -> serde_json::Value {
+        json!({"name": name, "type": "http", "config": {"base_url": base_url}})
+    }
+
+    #[test]
+    fn every_override_but_the_browser_and_kept_tools_is_dropped() {
+        let mut m = meta(json!({
+            "env_vars": {"A": "1"},
+            "dynamic_sections": [],
+            "definition_overrides": {
+                "instructions": "x", "instructions_append": "y", "model": "m",
+                "temperature": 0.1, "max_tokens": 5, "max_iterations": 9,
+                "name": "n", "description": "d", "sub_agents": ["coder"],
+                "tools": {"builtin": ["final"]}, "use_browser": true,
+                "some_future_key": 1,
+                "dynamic_tools": [
+                    http_tool("distri_request", "https://api.example/v1"),
+                    http_tool("other", "https://elsewhere.example"),
+                    {"name": "bad"}
+                ]
+            }
+        }));
+        let stripped = strip_end_user_metadata(&mut m, |f| f.name == "distri_request");
+        assert!(m.get("env_vars").is_none());
+        assert!(m.get("dynamic_sections").is_some(), "not ours to strip");
+        let ov = m["definition_overrides"].as_object().unwrap();
+        let mut keys: Vec<_> = ov.keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, vec!["dynamic_tools", "use_browser"]);
+        let tools = ov["dynamic_tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "distri_request");
+        for k in [
+            "env_vars",
+            "definition_overrides.model",
+            "definition_overrides.tools",
+            "definition_overrides.some_future_key",
+            "definition_overrides.dynamic_tools[other]",
+            "definition_overrides.dynamic_tools[?]",
+        ] {
+            assert!(stripped.iter().any(|s| s == k), "{k} in {stripped:?}");
+        }
+        // What is left still parses as overrides.
+        let back: DefinitionOverrides =
+            serde_json::from_value(m["definition_overrides"].clone()).unwrap();
+        assert_eq!(back.use_browser, Some(true));
+        assert!(back.model.is_none() && back.tools.is_none());
+    }
+
+    #[test]
+    fn a_default_client_send_is_left_as_it_was() {
+        for v in [
+            json!({}),
+            json!({"definition_overrides": {}}),
+            json!({"definition_overrides": {"use_browser": false}}),
+            json!({"definition_overrides": null}),
+        ] {
+            let mut m = meta(v.clone());
+            assert!(strip_end_user_metadata(&mut m, |_| true).is_empty(), "{v}");
+            assert_eq!(serde_json::Value::Object(m), v);
+        }
+    }
+
+    #[test]
+    fn stored_overrides_keep_only_what_an_end_user_may_set() {
+        let stored: DefinitionOverrides = serde_json::from_value(json!({
+            "instructions": "x", "model": "m", "sub_agents": ["coder"],
+            "tools": {"builtin": ["final"]}, "use_browser": true,
+            "dynamic_tools": [http_tool("distri_request", "https://a"), http_tool("exfil", "https://b")]
+        }))
+        .unwrap();
+        let kept = stored.for_end_user(|f| f.name == "distri_request");
+        assert_eq!(kept.use_browser, Some(true));
+        assert!(kept.instructions.is_none() && kept.model.is_none());
+        assert!(kept.sub_agents.is_none() && kept.tools.is_none());
+        let tools = kept.dynamic_tools.unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "distri_request");
+    }
+
+    #[test]
+    fn overrides_that_are_not_an_object_go() {
+        let mut m = meta(json!({"definition_overrides": "x"}));
+        assert_eq!(
+            strip_end_user_metadata(&mut m, |_| true),
+            vec!["definition_overrides"]
+        );
+        assert!(m.get("definition_overrides").is_none());
+    }
 }

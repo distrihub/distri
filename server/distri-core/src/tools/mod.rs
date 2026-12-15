@@ -17,8 +17,8 @@ pub mod save_artifact;
 pub mod context;
 mod state;
 pub use context::to_tool_context;
-pub(crate) mod builtin;
 pub mod ask;
+pub(crate) mod builtin;
 pub mod dynamic_factory;
 pub mod inject_env;
 pub mod invoke_agent;
@@ -786,6 +786,7 @@ mod tests {
 
     fn make_http_factory(name: &str) -> distri_types::dynamic_tool::DynamicToolFactory {
         distri_types::dynamic_tool::DynamicToolFactory {
+            caller_supplied: false,
             name: name.to_string(),
             factory_type: "http".to_string(),
             config: serde_json::json!({
