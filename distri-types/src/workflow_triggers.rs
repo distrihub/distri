@@ -540,7 +540,9 @@ mod tests {
             "https://token@desk.example.com/hook",
             "ftp://desk.example.com",
             "not a url",
-            "https:///nohost",
+            // (`https:///x` is not one: the URL standard reads it as `https://x/`.)
+            "https://",
+            "https://:443/hook",
         ] {
             let err = cb(bad).validate().unwrap_err();
             assert!(
