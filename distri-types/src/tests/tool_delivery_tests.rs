@@ -29,9 +29,11 @@ fn core_tools_list_contains_essentials() {
 }
 
 #[test]
-fn call_agent_is_always_core() {
+fn invoke_agent_is_always_core() {
+    // `call_agent` was replaced by `invoke_agent`.
     let config = ToolsConfig::default();
-    assert!(config.is_core_tool("call_agent"));
+    assert!(config.is_core_tool("invoke_agent"));
+    assert!(!config.is_core_tool("call_agent"));
 }
 
 #[test]

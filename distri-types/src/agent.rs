@@ -3104,7 +3104,8 @@ tool_format = "json_l"
         assert!(config.is_core_tool("final"));
         assert!(config.is_core_tool("tool_search"));
         assert!(config.is_core_tool("Bash"));
-        assert!(config.is_core_tool("call_agent"));
+        assert!(config.is_core_tool("invoke_agent"));
+        assert!(!config.is_core_tool("call_agent"));
         assert!(!config.is_core_tool("browser__open"));
     }
 
