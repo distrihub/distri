@@ -728,9 +728,9 @@ mod tests {
 
     #[test]
     fn test_scratchpad_large_observation_issue() {
-        println!("=== TESTING LARGE DATA OBSERVATION IN SCRATCHPAD ===");
-
-        // Create a very large tool response observation (similar to search results)
+        // A large tool result (like search results). The latest result is kept
+        // whole on purpose (`as_observation` does no per-turn truncation; see
+        // its comment); older history is bounded by `compact_for_history`.
         let large_data = json!({
             "results": (0..100).map(|i| json!({
                 "id": i,
@@ -740,13 +740,9 @@ mod tests {
                 "biography": format!("Very long biography text that goes on and on for minister {} with lots of details about their career, education, achievements, and political history. This is intentionally verbose to demonstrate the issue with large content in scratchpad observations.", i),
             })).collect::<Vec<_>>()
         });
+        let serialized = serde_json::to_string(&large_data).unwrap();
 
-        println!(
-            "Large data size: {} bytes",
-            serde_json::to_string(&large_data).unwrap().len()
-        );
-
-        // Test 1: Direct Part::Data (BROKEN - causes scratchpad bloat)
+        // Latest result as a direct Part::Data: kept whole.
         let execution_result_data = ExecutionResult {
             step_id: "test-step-1".to_string(),
             parts: vec![Part::Data(large_data.clone())],
@@ -754,22 +750,30 @@ mod tests {
             reason: None,
             timestamp: 1234567890,
         };
-
         let observation_data = execution_result_data.as_observation();
-        println!(
-            "🚨 BROKEN: Direct Part::Data observation size: {} chars",
-            observation_data.len()
+        assert_eq!(
+            observation_data.trim(),
+            serialized,
+            "the latest tool result is kept whole"
         );
-        println!(
-            "Preview (first 200 chars): {}",
-            &observation_data.chars().take(200).collect::<String>()
-        );
+        assert!(observation_data.contains("Minister 99"));
+        assert!(!observation_data.contains("truncated"));
 
-        // Test 2: File metadata (GOOD - concise)
+        // Older history: the same result is compacted.
+        let history_observation = execution_result_data.compact_for_history().as_observation();
+        assert!(
+            history_observation.len() < 1_000,
+            "older history is compacted, got {} chars",
+            history_observation.len()
+        );
+        assert!(history_observation.contains("omitted from history"));
+        assert!(!history_observation.contains("Minister 99"));
+
+        // File metadata stays concise.
         let file_metadata = crate::filesystem::FileMetadata {
             file_id: "large-search-results.json".to_string(),
             relative_path: "thread123/task456/large-search-results.json".to_string(),
-            size: serde_json::to_string(&large_data).unwrap().len() as u64,
+            size: serialized.len() as u64,
             content_type: Some("application/json".to_string()),
             original_filename: Some("search_results.json".to_string()),
             created_at: chrono::Utc::now(),
@@ -778,7 +782,6 @@ mod tests {
             stats: None,
             preview: Some("JSON search results with 100 minister entries".to_string()),
         };
-
         let execution_result_file = ExecutionResult {
             step_id: "test-step-2".to_string(),
             parts: vec![Part::Artifact(file_metadata)],
@@ -786,48 +789,21 @@ mod tests {
             reason: None,
             timestamp: 1234567890,
         };
-
         let observation_file = execution_result_file.as_observation();
-        println!(
-            "✅ GOOD: File metadata observation size: {} chars",
-            observation_file.len()
-        );
-        println!("Content: {}", observation_file);
-
-        // Demonstrate the problem
-        println!("\n=== SCRATCHPAD IMPACT ===");
-        println!(
-            "❌ Direct approach adds {} chars to scratchpad (CAUSES LOOPS!)",
-            observation_data.len()
-        );
-        println!(
-            "✅ File metadata adds only {} chars to scratchpad",
-            observation_file.len()
-        );
-        println!(
-            "💡 Size reduction: {:.1}%",
-            (1.0 - (observation_file.len() as f64 / observation_data.len() as f64)) * 100.0
-        );
-
-        // This test shows the fix is working - observations are now truncated
-        assert!(observation_data.len() < 1000, "Large data is now truncated"); // Fixed expectation
+        assert!(observation_file.contains("large-search-results.json"));
         assert!(
             observation_file.len() < 300,
             "File metadata stays reasonably concise"
-        ); // Updated for detailed format
-
-        println!("\n🚨 CONCLUSION: as_observation() needs to truncate large Part::Data!");
+        );
     }
 
     #[test]
-    fn test_observation_truncation_fix() {
-        println!("=== TESTING OBSERVATION TRUNCATION FIX ===");
-
-        // Test large data truncation
+    fn test_observation_keeps_latest_result_whole() {
+        // Large JSON data: the latest result is not truncated.
         let large_data = json!({
             "big_array": (0..200).map(|i| format!("item_{}", i)).collect::<Vec<_>>()
         });
-
+        let serialized = serde_json::to_string(&large_data).unwrap();
         let execution_result = ExecutionResult {
             step_id: "test-truncation".to_string(),
             parts: vec![Part::Data(large_data)],
@@ -835,27 +811,14 @@ mod tests {
             reason: None,
             timestamp: 1234567890,
         };
-
         let observation = execution_result.as_observation();
-        println!("Truncated observation size: {} chars", observation.len());
-        println!("Content: {}", observation);
+        assert_eq!(observation.trim(), serialized);
+        assert!(observation.contains("item_199"));
+        assert!(!observation.contains("truncated"));
 
-        // Should be truncated and include total char count
-        assert!(
-            observation.len() < 600,
-            "Observation should be truncated to <600 chars"
-        );
-        assert!(
-            observation.contains("truncated"),
-            "Should indicate truncation"
-        );
-        assert!(
-            observation.contains("total chars"),
-            "Should show total char count"
-        );
-
-        // Test long text truncation
+        // Long text: kept whole too.
         let long_text = "This is a very long text. ".repeat(100);
+        assert!(long_text.len() > 2_000);
         let text_result = ExecutionResult {
             step_id: "test-text-truncation".to_string(),
             parts: vec![Part::Text(long_text.clone())],
@@ -863,21 +826,14 @@ mod tests {
             reason: None,
             timestamp: 1234567890,
         };
-
         let text_observation = text_result.as_observation();
-        println!("Text observation size: {} chars", text_observation.len());
-        assert!(
-            text_observation.len() < 1100,
-            "Text should be truncated to ~1000 chars"
-        );
-        if long_text.len() > 1000 {
-            assert!(
-                text_observation.contains("truncated"),
-                "Long text should be truncated"
-            );
-        }
+        assert_eq!(text_observation.trim(), long_text.trim());
+        assert!(!text_observation.contains("truncated"));
 
-        println!("✅ Observation truncation is working!");
+        // In older history the long text is capped.
+        let history_text = text_result.compact_for_history().as_observation();
+        assert!(history_text.contains("truncated"));
+        assert!(history_text.len() < long_text.len());
     }
 
     #[test]
