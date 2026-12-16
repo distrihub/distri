@@ -33,7 +33,8 @@ desk ──signed POST──▶ distri: support_triage                         �
    curl -s https://api.distri.dev/v1/connections \
      -H "x-api-key: $DISTRI_API_KEY" -H "x-workspace-id: $DISTRI_WORKSPACE_ID" \
      -H 'content-type: application/json' \
-     -d '{"name": "desk", "auth_scope": "workspace", "auth": {"type": "none"}}'
+     -d '{"name": "desk", "auth_scope": "workspace", "auth": {"type": "none"},
+          "skill_content": "The support desk: its secret signs the ticket webhook and the callback."}'
    ```
 
 3. **An https address for the callback**, on port 443: distri posts results only there. For a trial, run `desk/receiver.mjs` behind a reverse proxy or a tunnel you control.
