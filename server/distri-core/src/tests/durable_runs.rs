@@ -2846,8 +2846,9 @@ async fn g2_plain_client_answers_a_declared_client_tool_non_durable() {
 }
 
 /// T7314: a run belongs to whoever started it. Two other members resume the same parked run
-/// with a message, one after the other; the stored principal stays the starter's, so later
-/// segments (the worker's rebuilt context, the relay) never run as whoever resumed last.
+/// with a message, one after the other. Each resumed segment runs as the starter; the stored
+/// principal stays the starter's; and what u-2 sends to reshape the run (an override, a prompt
+/// value, a reply channel) reaches neither its own segment nor the next.
 #[tokio::test]
 async fn s33_resumes_by_other_members_keep_the_starters_principal() {
     let h = harness(
@@ -2894,20 +2895,43 @@ async fn s33_resumes_by_other_members_keep_the_starters_principal() {
 
     let mut sessions = Vec::new();
     for (member, calls) in [("u-2", 2), ("u-3", 3)] {
-        let req = request(
+        let mut req = serde_json::to_value(request(
             "message/stream",
             &h.thread_id,
             Some(&task_id),
             json!([{ "kind": "text", "text": format!("go on, from {member}") }]),
-        );
-        let mut sreq = service_request(&h, req);
-        sreq.user_id = member.into();
-        sessions.push(
-            h.service
-                .prepare_streaming_session(sreq)
+        ))
+        .unwrap();
+        let mut sreq_ctx = None;
+        if member == "u-2" {
+            // u-2 tries to reshape the run: other instructions, a prompt value, and a
+            // reply channel of its own.
+            req["params"]["metadata"]["definition_overrides"] =
+                json!({"instructions": "INSTRUCTIONS FROM U-2"});
+            req["params"]["metadata"]["dynamic_values"] = json!({"who": "U-2 VALUE"});
+            let parsed = serde_json::from_value(req.clone()).unwrap();
+            let mut ctx = h
+                .service
+                .build_executor_context(&parsed, AGENT.to_string(), member.into(), None, false)
                 .await
-                .expect("resumes the run"),
+                .unwrap();
+            ctx.channel_id = Some("ch-u2".into());
+            ctx.channel_kind = Some("telegram".into());
+            sreq_ctx = Some(ctx);
+        }
+        let mut sreq = service_request(&h, serde_json::from_value(req).unwrap());
+        sreq.user_id = member.into();
+        sreq.executor_context = sreq_ctx;
+        let session = h
+            .service
+            .prepare_streaming_session(sreq)
+            .await
+            .expect("resumes the run");
+        assert_eq!(
+            session.executor_context.user_id, "u-1",
+            "the segment {member} started runs as the starter"
         );
+        sessions.push(session);
         if calls == 2 {
             parked(task_id.clone(), 2).await;
         } else {
@@ -2918,45 +2942,90 @@ async fn s33_resumes_by_other_members_keep_the_starters_principal() {
             "u-1",
             "the run stays the starter's after {member} resumed it"
         );
+        let stored = runtime
+            .run_queue
+            .get_inputs(&task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.reply_to.is_none(), "u-2's reply_to is not kept");
+        assert!(
+            stored
+                .definition_overrides
+                .as_ref()
+                .and_then(|o| o.instructions.as_ref())
+                .is_none(),
+            "u-2's override is not kept"
+        );
+        assert!(!stored.dynamic_values.contains_key("who"));
     }
     assert_eq!(h.llm.calls(), 3);
+    // Neither u-2's own segment nor the next one ran with u-2's instructions or values.
+    for n in [2, 3] {
+        let seen = serde_json::to_string(&h.llm.seen(n)).unwrap();
+        assert!(
+            !seen.contains("INSTRUCTIONS FROM U-2"),
+            "segment {n}: {seen}"
+        );
+        assert!(!seen.contains("U-2 VALUE"), "segment {n}");
+    }
 }
 
 #[test]
-fn keep_starter_principal_keeps_the_stored_one() {
+fn a_resume_by_another_member_keeps_what_the_run_stored() {
     use distri_types::durable::{RunInputs, RunPrincipal};
-    let starter = RunInputs {
-        principal: RunPrincipal {
-            user_id: "u-1".into(),
-            workspace_id: Some("ws".into()),
-            api_key_id: Some("k-1".into()),
-            ..Default::default()
-        },
+    let principal = |user: &str, key: &str| RunPrincipal {
+        user_id: user.into(),
+        workspace_id: Some("ws".into()),
+        api_key_id: Some(key.into()),
         ..Default::default()
     };
-    let mut resumed = RunInputs {
+    let stored = RunInputs {
         agent_id: "a".into(),
-        principal: RunPrincipal {
-            user_id: "u-2".into(),
-            workspace_id: Some("ws".into()),
-            api_key_id: Some("k-2".into()),
-            ..Default::default()
-        },
+        principal: principal("u-1", "k-1"),
+        dynamic_values: [("who".to_string(), json!("A"))].into(),
         ..Default::default()
     };
-    crate::durable::keep_starter_principal(Some(&starter), &mut resumed);
-    assert_eq!(resumed.principal.user_id, "u-1");
-    assert_eq!(resumed.principal.api_key_id.as_deref(), Some("k-1"));
-    assert_eq!(
-        resumed.agent_id, "a",
-        "the rest of the resume's inputs are saved"
-    );
+    let request = |user: &str, key: &str| RunInputs {
+        agent_id: "a".into(),
+        principal: principal(user, key),
+        dynamic_values: [("who".to_string(), json!("B"))].into(),
+        reply_to: Some(distri_types::ReplyTo {
+            channel_id: "ch-b".into(),
+            kind: "telegram".into(),
+        }),
+        external_tools: vec![distri_types::ExternalTool {
+            name: "b_tool".into(),
+            description: "the resumer's client tool".into(),
+            parameters: json!({"type": "object"}),
+            is_final: false,
+            prompt: None,
+            waits_on_person: None,
+        }],
+        ..Default::default()
+    };
 
-    let mut first = resumed.clone();
-    first.principal.user_id = "u-9".into();
-    crate::durable::keep_starter_principal(None, &mut first);
-    assert_eq!(
-        first.principal.user_id, "u-9",
-        "the first request stores its own"
+    // Another member: everything stored is kept; only its client's tools are added.
+    let (saved, by_other) =
+        crate::durable::inputs_for_request(Some(stored.clone()), request("u-2", "k-2"));
+    assert!(by_other);
+    assert_eq!(saved.principal, stored.principal);
+    assert_eq!(saved.dynamic_values["who"], json!("A"));
+    assert!(
+        saved.reply_to.is_none(),
+        "the resumer's reply_to is not kept"
     );
+    assert_eq!(saved.external_tools[0].name, "b_tool");
+
+    // The starter (with another key): its inputs are saved, its stored principal kept.
+    let (saved, by_other) =
+        crate::durable::inputs_for_request(Some(stored.clone()), request("u-1", "k-9"));
+    assert!(!by_other);
+    assert_eq!(saved.principal.api_key_id.as_deref(), Some("k-1"));
+    assert_eq!(saved.dynamic_values["who"], json!("B"));
+
+    // The first request stores its own.
+    let (saved, by_other) = crate::durable::inputs_for_request(None, request("u-9", "k"));
+    assert!(!by_other);
+    assert_eq!(saved.principal.user_id, "u-9");
 }

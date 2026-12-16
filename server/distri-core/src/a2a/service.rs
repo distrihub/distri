@@ -1045,24 +1045,41 @@ impl A2AService {
             .get_or_create_task(&thread_id, &task_id)
             .await
             .map_err(session_err)?;
-        // The run belongs to whoever started it. A resume (by the starter or by another
-        // member who may act on the run) saves its own inputs, but keeps the principal the run
-        // stored at start: the relay, the durable worker's rebuilt context and every later
-        // segment run as the starter, never as whoever resumed last (T7314). A failed read
-        // fails the request rather than letting the resumer's principal replace the starter's.
+        // The run belongs to whoever started it (T7314). A failed read of what it stored
+        // fails the request rather than letting the resumer's inputs replace the starter's.
         let stored = runtime
             .run_queue
             .get_inputs(&task_id)
             .await
             .map_err(session_err)?;
-        let mut inputs = crate::durable::run_inputs_from_context(
+        let mut request_inputs = crate::durable::run_inputs_from_context(
             &exec_ctx,
             Some(&definition_overrides),
             caller_env_supplied,
         )
         .await;
-        runtime.resume_hook.on_store_inputs(&mut inputs).await;
-        crate::durable::keep_starter_principal(stored.as_ref(), &mut inputs);
+        runtime
+            .resume_hook
+            .on_store_inputs(&mut request_inputs)
+            .await;
+        let resumer = request_inputs.principal.user_id.clone();
+        let (inputs, by_other) = crate::durable::inputs_for_request(stored, request_inputs);
+        // Another member's resume runs as the starter, with what the run stored: the
+        // resumer is only the actor (its message), never the identity or the run's shape.
+        let (segment_ctx, segment_overrides) = if by_other {
+            tracing::info!(
+                target: "durable.resume",
+                task_id = %task_id,
+                resumer = %resumer,
+                starter = %inputs.principal.user_id,
+                "run resumed by another member; it continues as its starter"
+            );
+            let (ctx, seg_inputs) =
+                crate::durable::starter_context(orch.clone(), &runtime, &task_id, &inputs).await?;
+            (ctx, seg_inputs.definition_overrides.unwrap_or_default())
+        } else {
+            (exec_ctx, definition_overrides)
+        };
         let relay_owner = crate::agent::orchestrator::RelayOwner::new(
             inputs.principal.user_id.clone(),
             inputs
@@ -1092,8 +1109,9 @@ impl A2AService {
                 ))
             })?;
 
-        let (executor_context_arc, event_rx) = orch
-            .register_task(&task_id, &thread_id, exec_ctx)
+        let (executor_context_arc, event_rx) = relay_owner
+            .clone()
+            .scope(orch.register_task(&task_id, &thread_id, segment_ctx))
             .await
             .map_err(|e| AgentError::Session(format!("Failed to register task: {}", e)))?;
         orch.spawn_task_relay(task_id.clone(), event_rx, relay_owner);
@@ -1105,7 +1123,7 @@ impl A2AService {
             SegmentStart::Request {
                 message,
                 context: executor_context_arc.clone(),
-                overrides: Some(definition_overrides),
+                overrides: Some(segment_overrides),
                 kind,
             },
         );
