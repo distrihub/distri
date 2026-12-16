@@ -145,9 +145,10 @@ pub enum WebhookAuth {
         /// replay window; `timestamp_dot_body` and `timestamp_body` need `timestamp_header`.
         #[serde(default, skip_serializing_if = "HmacSigned::is_body")]
         signed: HmacSigned,
-        /// Replay window in seconds, 1 to [`MAX_TOLERANCE_SECS`] (900); none is the host's
-        /// default (300). Only with `timestamp_header`. 0 or more than 900 is refused at save;
-        /// a host also clamps it to that range before any timestamp arithmetic.
+        /// Replay window in seconds, 1 to [`MAX_TOLERANCE_SECS`] (900); none is
+        /// [`DEFAULT_TOLERANCE_SECS`] (300). Only with `timestamp_header`. 0 or more than 900 is
+        /// refused at save; a host reads the window through [`effective_tolerance_secs`], which
+        /// applies the default and clamps to that range before any timestamp arithmetic.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tolerance_secs: Option<u64>,
         /// Header carrying the sender's delivery id. A repeated id is answered with the first
