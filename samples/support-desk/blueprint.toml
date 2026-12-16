@@ -1,0 +1,17 @@
+name = "support-desk"
+title = "Support desk that asks a person"
+category = "support"
+about = "Your support desk sends each new ticket to distri by a signed webhook. A workflow reads it, looks the customer up in a support agent's open desk, drafts a refund and a reply, waits for someone in Support to approve, and posts the result back to your server, signed."
+prompt = "When my support desk gets a new ticket, look the customer up in the desk, draft a refund and a reply, ask Support to approve, then tell my server the result."
+
+[params.shop_name]
+ask = "What is the shop called?"
+example = "Northwind Coffee"
+
+[params.desk_connection_id]
+ask = "Which connection holds the desk's signing secret (its id)? Make one named desk first; see the README."
+example = "3f0c2a8e-5b1d-4c7a-9e2f-6d8b1a4c0e57"
+
+[params.callback_url]
+ask = "Where should distri post each ticket's result (an https address on your server)?"
+example = "https://shop.example.com/hooks/distri"
