@@ -2558,6 +2558,25 @@ impl AgentOrchestrator {
         task_store.update_task_status(task_id, status).await
     }
 
+    /// Whether the task's row is `Canceled`: a recorded stop (`cancel_task`).
+    /// A task the caller cannot read, or no row, is not canceled here.
+    /// Fails open: a read error (in a host, a task-local user missing) is
+    /// logged and answered "not canceled", so a run is never stopped by it.
+    pub async fn task_is_canceled(&self, task_id: &str) -> bool {
+        match self.stores.task_store.get_task(task_id).await {
+            Ok(Some(t)) => t.status == crate::types::TaskStatus::Canceled,
+            Ok(None) => false,
+            Err(e) => {
+                tracing::debug!(
+                    task_id,
+                    error = %e,
+                    "task_is_canceled: the row could not be read; taken as not canceled"
+                );
+                false
+            }
+        }
+    }
+
     /// Run compaction unconditionally for a given task. Used by the manual
     /// `/compact` endpoint and CLI slash command.
     ///
@@ -2730,6 +2749,10 @@ impl AgentOrchestrator {
                         "No pending external tool execution found for session: {tool_call_id}"
                     ));
                 }
+                // A stopped task takes no more results (distri#241).
+                if self.task_is_canceled(&task_id).await {
+                    return Err(format!("pending call {tool_call_id} is closed"));
+                }
             }
             None if self.tenant_scope.is_some() => {
                 return Err(format!(
@@ -2767,6 +2790,11 @@ impl AgentOrchestrator {
         tool_response: distri_types::ToolResponse,
         workflow_store: Arc<dyn distri_workflow::WorkflowStore>,
     ) -> Result<(), String> {
+        // A stopped run takes no more results and is not brought back
+        // (distri#241): the same refusal as every other call.
+        if self.task_is_canceled(run_task_id).await || self.task_is_canceled(wait_task_id).await {
+            return Err(format!("pending call {wait_task_id} is closed"));
+        }
         let steps = workflow_store
             .list_steps(run_task_id)
             .await
