@@ -466,6 +466,22 @@ pub trait TaskStore: Send + Sync {
     async fn create_task(&self, input: CreateTaskInput) -> anyhow::Result<Task>;
     async fn get_task(&self, task_id: &str) -> anyhow::Result<Option<Task>>;
     async fn update_task_status(&self, task_id: &str, status: TaskStatus) -> anyhow::Result<()>;
+    /// Set the status unless the task is `Canceled`: a stopped task is not
+    /// moved to Completed, Failed or anything else by the run it stopped
+    /// (distri#241). Returns whether the row was written. A store with a
+    /// database does it in one conditional `UPDATE`; this default reads,
+    /// then writes.
+    async fn update_task_status_unless_canceled(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+    ) -> anyhow::Result<bool> {
+        if matches!(self.get_task(task_id).await?, Some(t) if t.status == TaskStatus::Canceled) {
+            return Ok(false);
+        }
+        self.update_task_status(task_id, status).await?;
+        Ok(true)
+    }
     async fn add_event_to_task(&self, task_id: &str, event: AgentEvent) -> anyhow::Result<()>;
     async fn add_message_to_task(&self, task_id: &str, message: &Message) -> anyhow::Result<()>;
     async fn cancel_task(&self, task_id: &str) -> anyhow::Result<Task>;

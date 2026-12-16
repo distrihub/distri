@@ -121,6 +121,10 @@ pub struct ExecutorContext {
     pub usage: Arc<RwLock<ContextUsage>>,
     pub current_plan: Arc<RwLock<Option<AgentPlan>>>,
     pub task_status: Arc<RwLock<Option<crate::types::TaskStatus>>>,
+    /// The task id once [`Self::is_canceled`] has seen it canceled: a stop
+    /// is final, so later checks read no row (keyed by task id, since
+    /// child contexts share it).
+    pub canceled_seen: Arc<std::sync::OnceLock<String>>,
     pub final_result: Arc<RwLock<Option<Value>>>,
     pub current_step_id: Arc<RwLock<Option<String>>>,
     pub current_message_id: Arc<RwLock<Option<String>>>,
@@ -301,6 +305,7 @@ impl Default for ExecutorContext {
             usage: Arc::default(),
             current_plan: Arc::new(RwLock::new(None)),
             task_status: Arc::new(RwLock::new(None)),
+            canceled_seen: Arc::default(),
             final_result: Arc::new(RwLock::new(None)),
             current_step_id: Arc::new(RwLock::new(None)),
             current_message_id: Arc::new(RwLock::new(None)),
@@ -1017,15 +1022,20 @@ impl ExecutorContext {
     /// task's history after the stop (distri#241). The row covers a cancel
     /// whose signal did not reach this node.
     pub async fn is_canceled(&self) -> bool {
-        if let Some(signal) = &self.cancellation_signal {
-            if signal.is_cancelled().await {
-                return true;
-            }
+        if self.canceled_seen.get() == Some(&self.task_id) {
+            return true;
         }
-        match &self.orchestrator {
-            Some(orchestrator) => orchestrator.task_is_canceled(&self.task_id).await,
-            None => false,
+        let canceled = match &self.cancellation_signal {
+            Some(signal) if signal.is_cancelled().await => true,
+            _ => match &self.orchestrator {
+                Some(orchestrator) => orchestrator.task_is_canceled(&self.task_id).await,
+                None => false,
+            },
+        };
+        if canceled {
+            let _ = self.canceled_seen.set(self.task_id.clone());
         }
+        canceled
     }
 
     /// Convenience method to add a message to the task store. Nothing is
@@ -1071,31 +1081,40 @@ impl ExecutorContext {
     /// Update task status and emit event with latest state
     pub async fn update_status(&self, status: crate::types::TaskStatus) {
         if let Some(orchestrator) = &self.orchestrator {
-            // A canceled task stays canceled: the step in flight when it was
-            // stopped does not move it to Completed, Failed or InputRequired.
-            if status != crate::types::TaskStatus::Canceled
-                && orchestrator.task_is_canceled(&self.task_id).await
-            {
-                tracing::info!(
-                    task_id = %self.task_id,
-                    "task canceled: status {:?} not recorded",
-                    status
-                );
-                return;
-            }
             tracing::debug!(
                 "Updating task status to {:?} for task_id: {}",
                 status,
                 self.task_id
             );
 
-            // Update the task status in the store
-            if let Err(e) = orchestrator
-                .update_task_status(&self.task_id, status.clone())
-                .await
-            {
-                tracing::error!("Failed to update task status to {:?}: {}", status, e);
-                return;
+            // A canceled task stays canceled: the step in flight when it was
+            // stopped does not move it to Completed, Failed or InputRequired
+            // (distri#241). One conditional write, no read.
+            let task_store = orchestrator.stores.task_store.clone();
+            let written = if status == crate::types::TaskStatus::Canceled {
+                task_store
+                    .update_task_status(&self.task_id, status.clone())
+                    .await
+                    .map(|_| true)
+            } else {
+                task_store
+                    .update_task_status_unless_canceled(&self.task_id, status.clone())
+                    .await
+            };
+            match written {
+                Err(e) => {
+                    tracing::error!("Failed to update task status to {:?}: {}", status, e);
+                    return;
+                }
+                Ok(false) => {
+                    tracing::info!(
+                        task_id = %self.task_id,
+                        "task canceled: status {:?} not recorded",
+                        status
+                    );
+                    return;
+                }
+                Ok(true) => {}
             }
 
             tracing::debug!(
@@ -1476,6 +1495,7 @@ impl ExecutorContext {
             usage: self.usage.clone(),          // New usage tracking
             current_plan: self.current_plan.clone(), // Arc::clone
             task_status: self.task_status.clone(), // Arc::clone
+            canceled_seen: self.canceled_seen.clone(),
             final_result: self.final_result.clone(), // Arc::clone
             current_step_id: self.current_step_id.clone(), // Arc::clone
             current_message_id: self.current_message_id.clone(), // Arc::clone

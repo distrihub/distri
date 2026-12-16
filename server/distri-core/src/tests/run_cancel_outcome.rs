@@ -423,3 +423,134 @@ async fn a_fired_signal_takes_no_more_writes_from_its_run() {
         .await;
     assert!(matches!(stored, Err(AgentError::Canceled)));
 }
+
+/// distri#241: a `complete-tool` for a workflow wait of a canceled run is
+/// refused (closed): the wait is not completed and the run is not brought
+/// back to Running nor re-driven.
+#[tokio::test]
+async fn a_workflow_wait_of_a_canceled_run_is_refused() {
+    use distri_workflow::{
+        InMemoryWorkflowStore, WorkflowDefinition, WorkflowExecutionState, WorkflowStep,
+        WorkflowStepState, WorkflowStore,
+    };
+    let workflows = Arc::new(InMemoryWorkflowStore::new());
+    let orch = Arc::new(
+        AgentOrchestratorBuilder::default()
+            .with_store_config(test_store_config())
+            .with_workflow_store(workflows.clone())
+            .build()
+            .await
+            .expect("build"),
+    );
+    let thread = orch
+        .stores
+        .thread_store
+        .create_thread(CreateThreadRequest {
+            agent_id: "wf".to_string(),
+            title: None,
+            thread_id: None,
+            attributes: None,
+            user_id: None,
+            external_id: None,
+            channel_id: None,
+        })
+        .await
+        .expect("thread");
+    let run_id = format!("wfrun-{}", uuid::Uuid::new_v4());
+    let wait_id = format!("wait-{}", uuid::Uuid::new_v4());
+    let tasks = &orch.stores.task_store;
+    tasks
+        .create_task(
+            CreateTaskInput::local(&thread.id)
+                .with_id(&run_id)
+                .with_status(TaskStatus::InputRequired),
+        )
+        .await
+        .expect("run row");
+    tasks
+        .create_task(
+            CreateTaskInput::local(&thread.id)
+                .with_id(&wait_id)
+                .with_status(TaskStatus::InputRequired),
+        )
+        .await
+        .expect("wait row");
+    tasks
+        .update_parent_task(&wait_id, Some(&run_id))
+        .await
+        .expect("parent");
+    workflows
+        .create_run(WorkflowExecutionState::new(
+            &run_id,
+            "wf",
+            &thread.id,
+            "u-1",
+            WorkflowDefinition::new(vec![WorkflowStep::checkpoint("c", "Checkpoint", "ok")]),
+        ))
+        .await
+        .expect("run");
+    workflows
+        .upsert_step(
+            &run_id,
+            WorkflowStepState {
+                step_id: "wait".into(),
+                status: TaskStatus::InputRequired,
+                wait_task_id: Some(wait_id.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("step");
+    // Stop: the run and its wait are canceled.
+    tasks.cancel_task_cascade(&run_id).await.expect("cancel");
+
+    let late = orch
+        .clone()
+        .complete_tool_call(
+            &wait_id,
+            distri_types::ToolResponse::from_parts(
+                wait_id.clone(),
+                "wait".into(),
+                vec![distri_types::Part::Text("late".into())],
+            ),
+        )
+        .await;
+    assert!(
+        matches!(late, Err(crate::durable::CompleteToolError::Closed(_))),
+        "refused as closed, got {late:?}"
+    );
+    let row = |id: String| {
+        let orch = orch.clone();
+        async move {
+            orch.stores
+                .task_store
+                .get_task(&id)
+                .await
+                .expect("get")
+                .expect("row")
+                .status
+        }
+    };
+    assert_eq!(
+        row(run_id.clone()).await,
+        TaskStatus::Canceled,
+        "the run stays canceled"
+    );
+    assert_eq!(
+        row(wait_id.clone()).await,
+        TaskStatus::Canceled,
+        "the wait is not completed"
+    );
+    let step = workflows
+        .list_steps(&run_id)
+        .await
+        .expect("steps")
+        .into_iter()
+        .find(|s| s.step_id == "wait")
+        .expect("step");
+    assert_ne!(
+        step.status,
+        TaskStatus::Completed,
+        "the step takes no result"
+    );
+}

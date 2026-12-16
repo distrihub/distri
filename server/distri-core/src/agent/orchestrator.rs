@@ -2560,11 +2560,21 @@ impl AgentOrchestrator {
 
     /// Whether the task's row is `Canceled`: a recorded stop (`cancel_task`).
     /// A task the caller cannot read, or no row, is not canceled here.
+    /// Fails open: a read error (in a host, a task-local user missing) is
+    /// logged and answered "not canceled", so a run is never stopped by it.
     pub async fn task_is_canceled(&self, task_id: &str) -> bool {
-        matches!(
-            self.stores.task_store.get_task(task_id).await,
-            Ok(Some(t)) if t.status == crate::types::TaskStatus::Canceled
-        )
+        match self.stores.task_store.get_task(task_id).await {
+            Ok(Some(t)) => t.status == crate::types::TaskStatus::Canceled,
+            Ok(None) => false,
+            Err(e) => {
+                tracing::debug!(
+                    task_id,
+                    error = %e,
+                    "task_is_canceled: the row could not be read; taken as not canceled"
+                );
+                false
+            }
+        }
     }
 
     /// Run compaction unconditionally for a given task. Used by the manual
@@ -2780,6 +2790,11 @@ impl AgentOrchestrator {
         tool_response: distri_types::ToolResponse,
         workflow_store: Arc<dyn distri_workflow::WorkflowStore>,
     ) -> Result<(), String> {
+        // A stopped run takes no more results and is not brought back
+        // (distri#241): the same refusal as every other call.
+        if self.task_is_canceled(run_task_id).await || self.task_is_canceled(wait_task_id).await {
+            return Err(format!("pending call {wait_task_id} is closed"));
+        }
         let steps = workflow_store
             .list_steps(run_task_id)
             .await

@@ -269,6 +269,8 @@ struct Opts {
     late_orch: Option<Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>>,
     /// The host says the caller is not a person (a run's own token).
     not_a_person: bool,
+    /// The pending-call store the durable runtime uses, over `store`.
+    pending_calls: Option<Arc<dyn distri_types::PendingCallStore>>,
 }
 
 /// A host hook that refuses every caller as a person.
@@ -289,6 +291,7 @@ impl Default for Opts {
             store: None,
             late_orch: None,
             not_a_person: false,
+            pending_calls: None,
         }
     }
 }
@@ -315,7 +318,9 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
     if opts.durable {
         builder = builder.with_durable_runtime(DurableRuntime::new(
             Arc::new(store.clone()),
-            Arc::new(store.clone()),
+            opts.pending_calls
+                .clone()
+                .unwrap_or_else(|| Arc::new(store.clone()) as Arc<dyn distri_types::PendingCallStore>),
             Arc::new(distri_stores::InProcessWakeNotifier::new()),
             if opts.not_a_person {
                 Arc::new(NotAPersonHook) as Arc<dyn crate::durable::ResumeHook>
@@ -962,10 +967,7 @@ async fn s2c_a_stream_parked_on_its_client_stays_open_and_gets_the_answer() {
         )),
         "{seen:?}"
     );
-    assert!(
-        stream_closed(&seen).is_none(),
-        "the run ended it, not the limit"
-    );
+    assert!(stream_closed(&seen).is_none(), "the run ended it, not the limit");
 }
 
 /// A run parked on a person (an `ask_user` question, answered elsewhere) does
@@ -1011,8 +1013,7 @@ async fn s2d_an_idle_stream_not_waiting_on_its_client_ends_with_stream_closed() 
         "the run is parked, so the state says so: {closed:?}"
     );
     assert_eq!(
-        seen[seen.len() - 2]["result"]["metadata"]["type"],
-        "stream_closed",
+        seen[seen.len() - 2]["result"]["metadata"]["type"], "stream_closed",
         "it is the last frame: {seen:?}"
     );
     assert_eq!(status(&h, &task_id).await, TaskStatus::InputRequired);
@@ -1050,29 +1051,17 @@ async fn s2e_an_idle_stream_holds_while_its_run_is_woken_or_running() {
         .put_inputs(&task, &distri_types::RunInputs::default())
         .await
         .unwrap();
-    assert_eq!(
-        waiting_on_client(&orch, &task).await,
-        closed,
-        "in the queue, not ready"
-    );
+    assert_eq!(waiting_on_client(&orch, &task).await, closed, "in the queue, not ready");
 
     store.wake(&task, None).await.unwrap();
-    assert_eq!(
-        waiting_on_client(&orch, &task).await,
-        IdleCheck::Hold,
-        "woken"
-    );
+    assert_eq!(waiting_on_client(&orch, &task).await, IdleCheck::Hold, "woken");
 
     let claim = store
         .claim_task(&task, "w1", std::time::Duration::from_secs(60))
         .await
         .unwrap()
         .expect("claimed");
-    assert_eq!(
-        waiting_on_client(&orch, &task).await,
-        IdleCheck::Hold,
-        "running"
-    );
+    assert_eq!(waiting_on_client(&orch, &task).await, IdleCheck::Hold, "running");
 
     store.finish(&claim).await.unwrap();
     assert_eq!(waiting_on_client(&orch, &task).await, closed, "finished");
@@ -1944,7 +1933,6 @@ async fn s43_ask_user_is_refused_without_durable_runs() {
 }
 
 // Keep the unused-import lint quiet for helpers some scenarios skip.
-#[allow(dead_code)]
 // ── distri#241: Stop refuses in-flight results and late tool calls ──────────
 
 /// Two servers on one database and one durable store: `a` runs the task,
@@ -2211,6 +2199,161 @@ async fn t241_complete_tool_refused_for_a_canceled_task_without_durable_runs() {
     assert_eq!(status(&h, &task_id).await, TaskStatus::Canceled);
 }
 
+/// A pending-call store whose first `create` is preceded by a cancel on
+/// another server: the cancel's `cancel_for_task` runs before the call
+/// exists (the race in distri#241 gap 2).
+struct CancelBeforeCreate {
+    inner: distri_stores::InMemoryDurableStore,
+    canceler: Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+use distri_types::PendingCallStore as _;
+
+#[async_trait::async_trait]
+impl distri_types::PendingCallStore for CancelBeforeCreate {
+    async fn create(&self, call: distri_types::NewPendingCall) -> anyhow::Result<()> {
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let b = self.canceler.get().expect("server b").clone();
+            b.cancel_task(&call.task_id).await?;
+        }
+        self.inner.create(call).await
+    }
+    async fn complete(
+        &self,
+        id: &str,
+        result: distri_types::CallResult,
+        by: &str,
+    ) -> anyhow::Result<distri_types::CompleteOutcome> {
+        self.inner.complete(id, result, by).await
+    }
+    async fn close(
+        &self,
+        id: &str,
+        status: PendingStatus,
+        result: distri_types::CallResult,
+    ) -> anyhow::Result<distri_types::CompleteOutcome> {
+        self.inner.close(id, status, result).await
+    }
+    async fn get(&self, id: &str) -> anyhow::Result<Option<distri_types::PendingCall>> {
+        self.inner.get(id).await
+    }
+    async fn list_pending(&self, task_id: &str) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.list_pending(task_id).await
+    }
+    async fn list_for_task(&self, task_id: &str) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.list_for_task(task_id).await
+    }
+    async fn list_pending_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.list_pending_for_thread(thread_id).await
+    }
+    async fn expire_due(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.expire_due(now).await
+    }
+    async fn cancel_for_task(&self, task_id: &str) -> anyhow::Result<usize> {
+        self.inner.cancel_for_task(task_id).await
+    }
+    async fn claim_client(
+        &self,
+        id: &str,
+        instance: &str,
+        lease: Duration,
+    ) -> anyhow::Result<distri_types::ClientClaimOutcome> {
+        self.inner.claim_client(id, instance, lease).await
+    }
+}
+
+/// distri#241 (2), the race: the model has planned a client tool call and
+/// the step is opening it when the task is canceled on another server, so
+/// the cancel closes the task's calls before this one exists. The step
+/// reads the task again after opening its calls: the call ends canceled, no
+/// client is told to run it, the run does not park, and `complete-tool` is
+/// refused.
+#[tokio::test]
+async fn t241_a_call_opened_while_the_cancel_runs_is_closed() {
+    let mut cfg = test_store_config();
+    cfg.session.ephemeral = false;
+    cfg.session.db_config = cfg.metadata.db_config.clone();
+    let store = distri_stores::InMemoryDurableStore::new();
+    let canceler: Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>> = Default::default();
+    let b = harness(
+        ScriptedLlm::new(vec![]),
+        Opts {
+            store_config: Some(cfg.clone()),
+            store: Some(store.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let _ = canceler.set(b.orch.clone());
+    let a = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({})),
+            final_answer("should not run"),
+        ]),
+        Opts {
+            store_config: Some(cfg),
+            store: Some(store.clone()),
+            pending_calls: Some(Arc::new(CancelBeforeCreate {
+                inner: store.clone(),
+                canceler,
+                fired: Default::default(),
+            })),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, frames) = start(&a, "pick").await;
+    wait_for("stream close", || async {
+        frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["stream"] == "closed")
+    })
+    .await;
+
+    use distri_types::PendingCallStore;
+    assert_eq!(
+        store.get("call_pick").await.unwrap().expect("the call was opened").status,
+        PendingStatus::Canceled,
+        "the call opened after the cancel's cancel_for_task is closed"
+    );
+    assert_eq!(status(&a, &task_id).await, TaskStatus::Canceled);
+    let ev = events(&a, &task_id).await;
+    assert_eq!(count(&ev, is_parked), 0, "a canceled run does not park");
+    assert_eq!(
+        count(&ev, |e| matches!(e, AgentEventType::ToolCalls { .. })),
+        0,
+        "no client was told to run the call"
+    );
+    assert_eq!(
+        count(&ev, |e| matches!(
+            e,
+            AgentEventType::RunError { code: Some(c), .. } if c == "CANCELLED"
+        )),
+        1
+    );
+    let late = a
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "x"))
+        .await;
+    assert!(
+        matches!(late, Err(CompleteToolError::Closed(_))),
+        "complete-tool refused, got {late:?}"
+    );
+    assert_eq!(a.llm.calls(), 1);
+    assert_eq!(stored_steps(&a, &task_id).await, 0);
+}
+
+#[allow(dead_code)]
 fn _unused(_: AgentEvent) {}
 
 // ── A2A 1.0: standard vs event-stream mode, activation ──────────────────────
