@@ -20,19 +20,41 @@ pub async fn resolve_all(
     var_names: &[String],
     ctx: &ResolveContext,
 ) -> Result<HashMap<String, String>, String> {
-    let mut resolved = HashMap::new();
+    resolve_all_tracked(var_names, ctx).await.map(|r| r.values)
+}
+
+/// What [`resolve_all_tracked`] found: every value, and for each name that
+/// came from the secret store with an allowed-hosts list, that list (T7145).
+#[derive(Default)]
+pub struct Resolved {
+    pub values: HashMap<String, String>,
+    /// Secret name → the hosts it may go to. A secret whose store keeps no
+    /// list (`allowed_hosts: None`) is not here.
+    pub restricted: Vec<(String, Vec<String>)>,
+}
+
+/// [`resolve_all`], also saying which values are workspace secrets bound to
+/// hosts, so the caller checks the request's host before it sends them.
+pub async fn resolve_all_tracked(
+    var_names: &[String],
+    ctx: &ResolveContext,
+) -> Result<Resolved, String> {
+    let mut out = Resolved::default();
 
     for name in var_names {
         // 1. Check env_vars
         if let Some(val) = ctx.env_vars.get(name) {
-            resolved.insert(name.clone(), val.clone());
+            out.values.insert(name.clone(), val.clone());
             continue;
         }
 
         // 2. Check secret_store
         if let Some(ref store) = ctx.secret_store {
             if let Ok(Some(secret)) = store.get(name).await {
-                resolved.insert(name.clone(), secret.value.clone());
+                if let Some(hosts) = secret.allowed_hosts {
+                    out.restricted.push((name.clone(), hosts));
+                }
+                out.values.insert(name.clone(), secret.value);
                 continue;
             }
         }
@@ -40,7 +62,7 @@ pub async fn resolve_all(
         return Err(format!("unresolved variable: ${}", name));
     }
 
-    Ok(resolved)
+    Ok(out)
 }
 
 /// Resolve an OAuth token for a connection directly from stores.
