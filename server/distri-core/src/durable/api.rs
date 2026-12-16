@@ -314,6 +314,19 @@ impl AgentOrchestrator {
                 if !self.caller_can_read_task(&call.task_id).await {
                     return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
                 }
+                // A stopped task takes no more results, whenever its call was
+                // opened (one opened by the step in flight after the cancel
+                // too): the call is closed with the task's others (distri#241).
+                if self.task_is_canceled(&call.task_id).await {
+                    let _ = durable.pending_calls.cancel_for_task(&call.task_id).await;
+                    tracing::info!(
+                        target: "ext_tool.complete",
+                        tool_call_id = %tool_call_id,
+                        task_id = %call.task_id,
+                        "refused: the task is canceled"
+                    );
+                    return Err(CompleteToolError::Closed(tool_call_id.to_string()));
+                }
                 // A question or an approval takes only an answer that fits it,
                 // whichever way it arrives (`/answer`, `complete-tool`, A2A).
                 let asks_a_person = matches!(
@@ -378,6 +391,9 @@ impl AgentOrchestrator {
             Ok(()) => Ok(CompleteToolOutcome::Completed),
             Err(e) if e.starts_with("No pending external tool execution found") => {
                 Err(CompleteToolError::NotFound(tool_call_id.to_string()))
+            }
+            Err(e) if e == CompleteToolError::Closed(tool_call_id.to_string()).to_string() => {
+                Err(CompleteToolError::Closed(tool_call_id.to_string()))
             }
             Err(e) => Err(CompleteToolError::Other(e)),
         }

@@ -1005,9 +1005,34 @@ impl ExecutorContext {
         format!("{}/{}", usage.current_iteration, max_iterations)
     }
 
-    /// Convenience method to add a message to the task store
+    /// Whether this task is stopped: its cancellation signal fired or its row
+    /// is `Canceled`. A step already in flight when the task is canceled
+    /// asks this before each write, so its results never land in the
+    /// task's history after the stop (distri#241). The row covers a cancel
+    /// whose signal did not reach this node.
+    pub async fn is_canceled(&self) -> bool {
+        if let Some(signal) = &self.cancellation_signal {
+            if signal.is_cancelled().await {
+                return true;
+            }
+        }
+        match &self.orchestrator {
+            Some(orchestrator) => orchestrator.task_is_canceled(&self.task_id).await,
+            None => false,
+        }
+    }
+
+    /// Convenience method to add a message to the task store. Nothing is
+    /// written once the task is canceled ([`Self::is_canceled`]).
     /// Note: Caller must ensure task-local tenant context is set at service boundary
     pub async fn save_message(&self, message: &Message) {
+        if self.is_canceled().await {
+            tracing::info!(
+                task_id = %self.task_id,
+                "task canceled: message not saved"
+            );
+            return;
+        }
         if let Some(orchestrator) = &self.orchestrator {
             tracing::debug!(
                 "Saving message to thread_id: {}, task_id: {}, user_id: {}, workspace_id: {:?}",
@@ -1040,6 +1065,18 @@ impl ExecutorContext {
     /// Update task status and emit event with latest state
     pub async fn update_status(&self, status: crate::types::TaskStatus) {
         if let Some(orchestrator) = &self.orchestrator {
+            // A canceled task stays canceled: the step in flight when it was
+            // stopped does not move it to Completed, Failed or InputRequired.
+            if status != crate::types::TaskStatus::Canceled
+                && orchestrator.task_is_canceled(&self.task_id).await
+            {
+                tracing::info!(
+                    task_id = %self.task_id,
+                    "task canceled: status {:?} not recorded",
+                    status
+                );
+                return;
+            }
             tracing::debug!(
                 "Updating task status to {:?} for task_id: {}",
                 status,
@@ -1615,6 +1652,15 @@ impl ExecutorContext {
         result: &ExecutionResult,
         entry_kind: &str,
     ) -> Result<(), AgentError> {
+        // The step in flight when the task was canceled stores nothing.
+        if self.is_canceled().await {
+            tracing::info!(
+                task_id = %self.task_id,
+                step_id = %result.step_id,
+                "task canceled: step result not stored"
+            );
+            return Err(AgentError::Canceled);
+        }
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
         // A tool result is kept whole up to the run's budget (a share of
