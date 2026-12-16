@@ -313,8 +313,10 @@ impl AgentOrchestrator {
             .await;
         let me = self.clone();
         let id = run_task_id.to_string();
+        // The run's future is large: boxed, so the spawned task (and a debug build's worker
+        // stack, 2 MiB) holds a pointer, not the whole state machine (T5730).
         tokio::spawn(async move {
-            if let Err(e) = me.resume_workflow_run(id.clone()).await {
+            if let Err(e) = Box::pin(me.resume_workflow_run(id.clone())).await {
                 tracing::warn!(error = %e, run_task_id = %id, "workflow re-drive failed");
             }
         });
@@ -1241,7 +1243,8 @@ impl AgentOrchestrator {
                         parts: vec![Part::Text(brief)],
                         ..Default::default()
                     };
-                    let result = me.execute_stream(&agent, message, ctx, None).await;
+                    // Boxed: an agent run's future is too large for a debug worker's stack.
+                    let result = Box::pin(me.execute_stream(&agent, message, ctx, None)).await;
                     me.workflow_debug_bindings.remove(&task_id);
                     let text = match &result {
                         Ok(r) => r.content.clone().unwrap_or_default(),

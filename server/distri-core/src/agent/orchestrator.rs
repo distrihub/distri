@@ -1106,8 +1106,7 @@ impl AgentOrchestrator {
                     .tools
                     .as_ref()
                     .map_or(true, |t| t.allows_sandbox());
-                let (run_tools, replaced) =
-                    self.resolve_run_tools(&context, allows_sandbox).await;
+                let (run_tools, replaced) = self.resolve_run_tools(&context, allows_sandbox).await;
                 if !replaced.is_empty() {
                     resolved
                         .all_tools
@@ -2813,8 +2812,9 @@ impl AgentOrchestrator {
         // the existing WorkflowExecutionState and resumes.
         let self_for_spawn = self.clone();
         let run_task_id_owned = run_task_id.to_string();
+        // Boxed: the run's future is too large for a debug worker's stack (T5730).
         tokio::spawn(async move {
-            if let Err(e) = self_for_spawn.resume_workflow_run(run_task_id_owned).await {
+            if let Err(e) = Box::pin(self_for_spawn.resume_workflow_run(run_task_id_owned)).await {
                 tracing::warn!(error = %e, "workflow auto re-drive failed");
             }
         });

@@ -178,12 +178,14 @@ pub(crate) fn spawn_background_execution(
     workspace_id: Option<uuid::Uuid>,
 ) {
     tokio::spawn(with_user_and_workspace(user_id, workspace_id, async move {
-        let exec_fut = executor.execute_stream(
+        // Boxed: an agent's (or a workflow run's) future is too large to sit in the spawned
+        // task's frame on a debug worker's 2 MiB stack (T5730).
+        let exec_fut = Box::pin(executor.execute_stream(
             &agent_id,
             message,
             executor_context.clone(),
             definition_overrides,
-        );
+        ));
         run_and_settle(exec_fut, &executor_context, &task_id).await;
     }));
 }
