@@ -43,6 +43,9 @@ struct ScriptedLlm {
     fail_calls: Vec<usize>,
     calls: Mutex<usize>,
     seen: Mutex<Vec<Vec<Message>>>,
+    /// Per streamed call: the user in the host's (`distri_auth`) task-locals and the run
+    /// context's user.
+    who: Mutex<Vec<(Option<String>, String)>>,
     hook: Option<Hook>,
 }
 
@@ -62,6 +65,7 @@ impl ScriptedLlm {
             fail_calls: Vec::new(),
             calls: Mutex::new(0),
             seen: Mutex::new(Vec::new()),
+            who: Mutex::new(Vec::new()),
             hook: None,
         }
     }
@@ -99,6 +103,10 @@ impl LLMExecutorTrait for ScriptedExec {
         context: Arc<ExecutorContext>,
     ) -> Result<StreamResult, AgentError> {
         let n = *self.0.calls.lock().unwrap() + 1;
+        self.0.who.lock().unwrap().push((
+            distri_auth::context::current_user_id(),
+            context.user_id.clone(),
+        ));
         if let Some(hook) = &self.0.hook {
             hook(n, &context);
         }
@@ -2960,6 +2968,32 @@ async fn s33_resumes_by_other_members_keep_the_starters_principal() {
         assert!(!stored.dynamic_values.contains_key("who"));
     }
     assert_eq!(h.llm.calls(), 3);
+    // Every segment, the ones u-2 and u-3 started included, ran as the starter: in the
+    // host's user context and in the run context.
+    let who = h.llm.who.lock().unwrap().clone();
+    assert_eq!(who.len(), 3, "{who:?}");
+    for (n, (host_user, ctx_user)) in who.iter().enumerate() {
+        assert_eq!(
+            host_user.as_deref(),
+            Some("u-1"),
+            "segment {}: {who:?}",
+            n + 1
+        );
+        assert_eq!(ctx_user, "u-1", "segment {}: {who:?}", n + 1);
+    }
+    // The resumers are recorded on the run, as run-level `resume` ops.
+    let resumers: Vec<String> = events(&h, &task_id)
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEventType::StepOp { op, actor, .. } if op == "resume" => Some(actor),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resumers,
+        vec!["user:u-2".to_string(), "user:u-3".to_string()]
+    );
     // Neither u-2's own segment nor the next one ran with u-2's instructions or values.
     for n in [2, 3] {
         let seen = serde_json::to_string(&h.llm.seen(n)).unwrap();
@@ -3028,4 +3062,17 @@ fn a_resume_by_another_member_keeps_what_the_run_stored() {
     let (saved, by_other) = crate::durable::inputs_for_request(None, request("u-9", "k"));
     assert!(!by_other);
     assert_eq!(saved.principal.user_id, "u-9");
+
+    // A run that stored nothing: its owner comes from the task row.
+    let p2 = principal("u-2", "k-2");
+    assert!(!crate::durable::may_continue_without_inputs(
+        Some("u-1"),
+        &p2
+    ));
+    assert!(crate::durable::may_continue_without_inputs(
+        Some("u-2"),
+        &p2
+    ));
+    assert!(crate::durable::may_continue_without_inputs(None, &p2));
+    assert_eq!(crate::durable::actor_of(&p2), "user:u-2");
 }

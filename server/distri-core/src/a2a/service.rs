@@ -1062,7 +1062,21 @@ impl A2AService {
             .resume_hook
             .on_store_inputs(&mut request_inputs)
             .await;
+        // A run that stored no inputs takes its owner from the task row, never from the first
+        // request that resumes it.
+        if stored.is_none()
+            && !crate::durable::may_continue_without_inputs(
+                existing.as_ref().and_then(|t| t.started_by.as_deref()),
+                &request_inputs.principal,
+            )
+        {
+            return Err(AgentError::Validation(format!(
+                "Task {task_id} stored nothing to continue from; only the user who started it \
+                 can continue it"
+            )));
+        }
         let resumer = request_inputs.principal.user_id.clone();
+        let actor = crate::durable::actor_of(&request_inputs.principal);
         let (inputs, by_other) = crate::durable::inputs_for_request(stored, request_inputs);
         // Another member's resume runs as the starter, with what the run stored: the
         // resumer is only the actor (its message), never the identity or the run's shape.
@@ -1093,6 +1107,35 @@ impl A2AService {
             .put_inputs(&task_id, &inputs)
             .await
             .map_err(session_err)?;
+        if by_other {
+            // The resumer is recorded on the run (a run-level `resume` op, as a workflow
+            // run's), so who continued it is not lost when it runs as its starter.
+            let mut ev = distri_types::AgentEvent::with_context(
+                distri_types::AgentEventType::StepOp {
+                    step_id: String::new(),
+                    op: "resume".into(),
+                    actor,
+                    before: None,
+                    after: None,
+                    note: Some(format!(
+                        "resumed through A2A; the run continues as its starter user:{}",
+                        inputs.principal.user_id
+                    )),
+                },
+                thread_id.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                task_id.clone(),
+                inputs.agent_id.clone(),
+            );
+            ev.workspace_id = inputs.principal.workspace_id.clone();
+            ev.user_id = Some(inputs.principal.user_id.clone());
+            relay_owner
+                .clone()
+                .scope(task_store.add_event_to_task(&task_id, ev.clone()))
+                .await
+                .map_err(session_err)?;
+            let _ = orch.broadcaster().publish(&task_id, ev).await;
+        }
         runtime
             .run_queue
             .wake(&task_id, None)

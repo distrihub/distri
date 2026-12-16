@@ -369,6 +369,28 @@ pub async fn restore_state(ctx: &ExecutorContext, state: &RunState) {
     }
 }
 
+/// How a resumer is named on the run's record: `end_user:<key>` for an end user, else
+/// `user:<id>`.
+pub fn actor_of(principal: &RunPrincipal) -> String {
+    match &principal.identity.end_user_key {
+        Some(key) => format!("end_user:{key}"),
+        None => format!("user:{}", principal.user_id),
+    }
+}
+
+/// Whether the request may continue a run that stored no inputs: the task row names who
+/// started it (`started_by`, the member's id or the end user's key); with no inputs to
+/// rebuild the starter's context from, only the starter may. A row that names no one (a
+/// standalone server's) leaves it to the request.
+pub fn may_continue_without_inputs(started_by: Option<&str>, request: &RunPrincipal) -> bool {
+    match started_by {
+        None => true,
+        Some(owner) => {
+            owner == request.user_id || request.identity.end_user_key.as_deref() == Some(owner)
+        }
+    }
+}
+
 /// Whether `request` is the run's starter: the same user, workspace and end user as the
 /// principal the run stored (a different key or scope of the same person still is).
 pub fn is_starter(stored: &RunPrincipal, request: &RunPrincipal) -> bool {
