@@ -131,16 +131,32 @@ pub fn host_allowed(url: &str, hosts: &[String]) -> bool {
     let (Some(host), Some(port)) = (target.host_str(), target.port_or_known_default()) else {
         return false;
     };
-    hosts.iter().any(|entry| {
-        let entry = entry.trim();
-        if entry.is_empty() || entry.contains(['/', '@', '?', '#']) {
-            return false;
-        }
-        let Ok(allowed) = reqwest::Url::parse(&format!("https://{entry}")) else {
-            return false;
-        };
-        allowed.host_str() == Some(host) && allowed.port_or_known_default() == Some(port)
+    hosts.iter().filter_map(|e| parse_host_entry(e)).any(|(h, p)| h == host && p == port)
+}
+
+/// An allowed-hosts entry, normalized: the host as the URL standard reads
+/// it (lowercase, IDNA), with `:port` only when it is not 443. `None` when
+/// the entry is not a bare host or `host:port` (a scheme, a path, a user, a
+/// query, whitespace). Hosts store entries in this form.
+pub fn normalize_host_entry(entry: &str) -> Option<String> {
+    let (host, port) = parse_host_entry(entry)?;
+    Some(if port == 443 {
+        host
+    } else {
+        format!("{host}:{port}")
     })
+}
+
+fn parse_host_entry(entry: &str) -> Option<(String, u16)> {
+    let entry = entry.trim();
+    if entry.is_empty()
+        || entry.chars().any(char::is_whitespace)
+        || entry.contains(['/', '\\', '@', '?', '#'])
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(&format!("https://{entry}")).ok()?;
+    Some((parsed.host_str()?.to_string(), parsed.port_or_known_default()?))
 }
 
 /// The refusal for a request that names a secret or connection it may not use.

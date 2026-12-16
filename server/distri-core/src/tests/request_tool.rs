@@ -535,7 +535,7 @@ async fn test_request_tool_response_headers_filtered() {
 
 // ── Allowed hosts (T7145) ──────────────────────────────────────
 
-use crate::tools::request::{host_allowed, Limits, SECRET_HOST_REFUSED};
+use crate::tools::request::{host_allowed, normalize_host_entry, Limits, SECRET_HOST_REFUSED};
 
 fn hosts(list: &[&str]) -> Vec<String> {
     list.iter().map(|h| h.to_string()).collect()
@@ -565,6 +565,17 @@ fn host_allowed_matches_https_host_and_port() {
 fn host_allowed_ignores_entries_that_are_not_hosts() {
     for entry in ["https://crm.example.com", "crm.example.com/path", "user@crm.example.com", "", "  "] {
         assert!(!host_allowed("https://crm.example.com/", &hosts(&[entry])), "{entry:?}");
+    }
+}
+
+#[test]
+fn host_entries_normalize_as_the_check_reads_them() {
+    assert_eq!(normalize_host_entry(" CRM.Example.com ").as_deref(), Some("crm.example.com"));
+    assert_eq!(normalize_host_entry("crm.example.com:443").as_deref(), Some("crm.example.com"));
+    assert_eq!(normalize_host_entry("crm.example.com:8443").as_deref(), Some("crm.example.com:8443"));
+    assert_eq!(normalize_host_entry("[::1]:8443").as_deref(), Some("[::1]:8443"));
+    for bad in ["https://crm.example.com", "crm.example.com/x", "a b", "u@crm.example.com", "crm.example.com\\x", "", "crm.example.com:99999"] {
+        assert_eq!(normalize_host_entry(bad), None, "{bad:?}");
     }
 }
 
