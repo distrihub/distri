@@ -184,6 +184,8 @@ impl AgentExecutor {
                         ExecutionStatus::Success
                     };
                 }
+                // A stopped task's step ends as canceled, not failed.
+                Err(AgentError::Canceled) => return Err(AgentError::Canceled),
                 Err(e) => {
                     status = ExecutionStatus::Failed;
                     reason = Some(e.to_string());
@@ -711,6 +713,18 @@ pub async fn execute_tool_calls_with_timeout(
     // BEFORE the ToolCalls event (a client claims it as soon as it sees the
     // event). Nothing waits in memory: the step parks.
     let durable = context.durable.clone().filter(|_| !context.dry_run);
+    // A canceled task opens no call (distri#241): the step in flight when
+    // the task was stopped ends here, before any call reaches a client.
+    let opens_calls = tool_tuples
+        .iter()
+        .any(|(tool, _)| tool.is_external() || tool.waits_on_person().is_some());
+    if opens_calls && !context.dry_run && context.is_canceled().await {
+        tracing::info!(
+            task_id = %context.task_id,
+            "task canceled: no pending call opened"
+        );
+        return Err(AgentError::Canceled);
+    }
     if let Some(d) = &durable {
         let deadline_secs = d
             .deadline_secs
@@ -786,6 +800,21 @@ pub async fn execute_tool_calls_with_timeout(
             } else if tool.replay_safe() {
                 replay_safe.push(tool_call.tool_call_id.clone());
             }
+        }
+        // The cancel may have run while the calls were being recorded: its
+        // `cancel_for_task` missed them. The task is canceled before its
+        // calls are closed, so reading it now closes that gap.
+        if !pending.is_empty() && context.is_canceled().await {
+            let _ = d
+                .runtime
+                .pending_calls
+                .cancel_for_task(&context.task_id)
+                .await;
+            tracing::info!(
+                task_id = %context.task_id,
+                "task canceled while its calls were opened: closed them"
+            );
+            return Err(AgentError::Canceled);
         }
         d.set_dispatch(pending, replay_safe).await;
     }

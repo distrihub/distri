@@ -2558,6 +2558,15 @@ impl AgentOrchestrator {
         task_store.update_task_status(task_id, status).await
     }
 
+    /// Whether the task's row is `Canceled`: a recorded stop (`cancel_task`).
+    /// A task the caller cannot read, or no row, is not canceled here.
+    pub async fn task_is_canceled(&self, task_id: &str) -> bool {
+        matches!(
+            self.stores.task_store.get_task(task_id).await,
+            Ok(Some(t)) if t.status == crate::types::TaskStatus::Canceled
+        )
+    }
+
     /// Run compaction unconditionally for a given task. Used by the manual
     /// `/compact` endpoint and CLI slash command.
     ///
@@ -2729,6 +2738,10 @@ impl AgentOrchestrator {
                     return Err(format!(
                         "No pending external tool execution found for session: {tool_call_id}"
                     ));
+                }
+                // A stopped task takes no more results (distri#241).
+                if self.task_is_canceled(&task_id).await {
+                    return Err(format!("pending call {tool_call_id} is closed"));
                 }
             }
             None if self.tenant_scope.is_some() => {

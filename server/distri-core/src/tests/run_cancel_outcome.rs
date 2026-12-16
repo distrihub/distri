@@ -336,3 +336,90 @@ async fn cancel_of_a_detached_child_after_its_root_finished_stops_it() {
         "the root stays done"
     );
 }
+
+/// distri#241: once the task's row is `Canceled`, the run writes nothing
+/// more: no step result, no message, and no status over the cancel. The
+/// signal need not reach this context (the cancel landed on another node):
+/// the row is read before each write.
+#[tokio::test]
+async fn a_canceled_row_takes_no_more_writes_from_its_run() {
+    let run = running_task("t241-row").await;
+    // A context of the same task with no signal wired (another node's run).
+    let ctx = ExecutorContext {
+        thread_id: run.ctx.thread_id.clone(),
+        task_id: run.task_id.clone(),
+        agent_id: "test".to_string(),
+        orchestrator: Some(run.orch.clone()),
+        ..Default::default()
+    };
+    assert!(!ctx.is_canceled().await);
+    run.orch
+        .stores
+        .task_store
+        .cancel_task_cascade(&run.task_id)
+        .await
+        .expect("cancel row");
+    assert!(ctx.is_canceled().await, "the row says canceled");
+
+    let stored = ctx
+        .store_execution_result(&distri_types::ExecutionResult {
+            step_id: "s1".into(),
+            status: distri_types::ExecutionStatus::Success,
+            parts: vec![distri_types::Part::Text("late".into())],
+            timestamp: 0,
+            reason: None,
+        })
+        .await;
+    assert!(matches!(stored, Err(AgentError::Canceled)), "{stored:?}");
+    let entries = run
+        .orch
+        .stores
+        .scratchpad_store
+        .get_entries(&ctx.thread_id, &run.task_id, None)
+        .await
+        .expect("entries");
+    assert!(entries.is_empty(), "no step result stored: {entries:?}");
+
+    ctx.save_message(&distri_types::Message::final_answer(
+        &run.task_id,
+        "late".into(),
+    ))
+    .await;
+    let history = run
+        .orch
+        .stores
+        .task_store
+        .get_history(&ctx.thread_id, None)
+        .await
+        .expect("history");
+    let messages = history
+        .iter()
+        .filter(|(t, _)| t.id == run.task_id)
+        .flat_map(|(_, m)| m)
+        .filter(|m| matches!(m, distri_types::TaskMessage::Message(_)))
+        .count();
+    assert_eq!(messages, 0, "no message saved after the cancel");
+
+    ctx.update_status(TaskStatus::Completed).await;
+    assert_eq!(status(&run).await, TaskStatus::Canceled, "stays canceled");
+}
+
+/// distri#241: the signal alone (row not yet read) also stops the writes.
+#[tokio::test]
+async fn a_fired_signal_takes_no_more_writes_from_its_run() {
+    let run = running_task("t241-signal").await;
+    assert!(!run.ctx.is_canceled().await);
+    run.orch.cancel_task(&run.task_id).await.expect("cancel");
+    assert!(run.ctx.is_canceled().await);
+    let stored = run
+        .ctx
+        .store_execution_result(&distri_types::ExecutionResult {
+            step_id: "s1".into(),
+            status: distri_types::ExecutionStatus::Success,
+            parts: vec![],
+            timestamp: 0,
+            reason: None,
+        })
+        .await;
+    assert!(matches!(stored, Err(AgentError::Canceled)));
+}
