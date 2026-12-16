@@ -11,7 +11,8 @@ use distri_types::http_request::{HttpMethod, HttpRequestInput, HttpRequestRespon
 
 use crate::connections::{ConnectionResolver, DefaultResolver, ResolveCtx};
 use crate::tools::resolve::{
-    extract_vars, extract_vars_from_value, resolve_all, substitute_string, ResolveContext,
+    extract_vars, extract_vars_from_value, resolve_all, resolve_all_tracked, substitute_string,
+    ResolveContext,
 };
 
 /// Useful response headers to include (skip noise like cache-control, x-powered-by).
@@ -33,8 +34,9 @@ const USEFUL_HEADERS: &[&str] = &[
 /// may go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretAccess {
-    /// Anything, anywhere: a run in its owner's own scope (a member, an API
-    /// key, a schedule, a bot).
+    /// Any variable, any URL: a run in its owner's own scope (a member, an
+    /// API key, a schedule, a bot). A secret bound to hosts still goes only
+    /// to them (T7145), whatever the access.
     Full,
     /// An http tool in a run that acts for an end user (see [`Limits`]).
     Limited(Limits),
@@ -110,6 +112,9 @@ fn origin_of(url: &str) -> Option<String> {
     Some(parsed.origin().ascii_serialization())
 }
 
+// Where a secret may be sent (T7145): see `distri_types::secret_hosts`.
+pub use distri_types::secret_hosts::{host_allowed, normalize_host_entry};
+
 /// The refusal for a request that names a secret or connection it may not use.
 const SECRETS_REFUSED: &str = "this request may not use workspace secrets ($VAR) or connections \
      (x-connection-id): they are not available to this caller, or not toward this URL";
@@ -174,12 +179,25 @@ pub async fn execute_http_request(
     };
 
     // 3. Resolve variables
-    let resolved = resolve_all(&all_vars, resolve_ctx)
+    let tracked = resolve_all_tracked(&all_vars, resolve_ctx)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
+    let resolved = tracked.values;
 
     // 4. Substitute resolved values
     let url = substitute_string(&input.url, &resolved);
+    // A workspace secret bound to hosts goes only to them, whoever wrote the
+    // request (T7145). Checked on the URL as sent; redirects are off below.
+    for (name, hosts) in &tracked.restricted {
+        if !host_allowed(&url, hosts) {
+            // The host as written, before substitution: a refusal never
+            // shows a value, even one that sits in the URL's host.
+            let host = distri_types::secret_hosts::named_host(&input.url);
+            tracing::warn!(secret = %name, %host, "secret not allowed for this host: request refused");
+            anyhow::bail!(distri_types::secret_hosts::refusal(&format!("${name}"), hosts, &host));
+        }
+    }
+    let bound_to_hosts = !tracked.restricted.is_empty();
     if let Some(allowed) = &allowed_origin {
         if allowed.is_none() || &origin_of(&url) != allowed {
             anyhow::bail!(if uses_secrets {
@@ -245,7 +263,12 @@ pub async fn execute_http_request(
     // 7. Build and send request
     // Outside the owner's scope a redirect may not leave the origin: the
     // secrets checked for the first URL would otherwise follow it.
-    let client = if *access == SecretAccess::Full {
+    let client = if bound_to_hosts {
+        // A redirect would take the secret to a host it was not checked for.
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?
+    } else if *access == SecretAccess::Full {
         reqwest::Client::new()
     } else {
         reqwest::Client::builder()
@@ -284,10 +307,12 @@ pub async fn execute_http_request(
         }
     }
 
+    // A transport error names the URL it failed on, secrets and all: drop it.
     let response = request
         .timeout(std::time::Duration::from_secs(120))
         .send()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
 
     // 8. Read response
     let status = response.status().as_u16();

@@ -56,7 +56,7 @@ pub use durable::{
     RunPrincipal, RunQueue, WaitingOn, WakeNotifier, card_supports_durable_runs,
     durable_runs_extension, set_durable_runs_extension,
 };
-pub use runs::{RunListQuery, RunListResponse, RunState, RunSummary, RunTaskRow};
+pub use runs::{RunListQuery, RunListResponse, RunOrder, RunState, RunSummary, RunTaskRow};
 
 mod mcp;
 pub use mcp::{McpServerMetadata, TransportType};
@@ -129,6 +129,7 @@ pub mod dynamic_tool;
 pub mod http_request;
 pub mod mock_tool;
 pub mod resolve;
+pub mod secret_hosts;
 pub mod script_tool;
 pub mod wire;
 

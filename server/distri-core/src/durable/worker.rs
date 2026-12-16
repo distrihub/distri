@@ -12,6 +12,7 @@ use distri_types::durable::{Claim, ParkOutcome, RunState, MAX_SEGMENT_ATTEMPTS};
 use distri_types::{AgentEvent, AgentEventType, Message, MessageRole, TaskStatus};
 use futures::StreamExt;
 
+use super::sub_agent::ChildEnd;
 use super::{context_from_inputs, restore_state, DurableRun, DurableRuntime, SegmentKind};
 use crate::a2a::stream::{run_until_cancelled, RunEnd};
 use crate::agent::ExecutorContext;
@@ -43,6 +44,9 @@ pub struct TickReport {
     /// Parked tasks with nothing left pending that no completion woke
     /// ([`RunQueue::wake_stranded`]), made ready again.
     pub stranded: Vec<String>,
+    /// Parents whose `SubAgent` call an ended child had left open, settled
+    /// and woken ([`AgentOrchestrator::reconcile_sub_agents`]).
+    pub settled: Vec<String>,
 }
 
 /// Claims and runs segments for one orchestrator.
@@ -146,9 +150,21 @@ impl RunWorker {
                 "durable tick woke stranded parked tasks"
             );
         }
+        // A sub-agent's end that did not reach its parent's call (T5822).
+        let settled = match self.orchestrator.upgrade() {
+            Some(orch) => match orch.reconcile_sub_agents().await {
+                Ok(ids) => ids,
+                Err(e) => {
+                    tracing::warn!(error = %e, "durable tick: sub-agent reconciliation failed");
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
         let mut woken: Vec<String> = expired.iter().map(|c| c.task_id.clone()).collect();
         woken.extend(reaped.iter().cloned());
         woken.extend(stranded.iter().cloned());
+        woken.extend(settled.iter().cloned());
         woken.sort();
         woken.dedup();
         for task_id in &woken {
@@ -158,6 +174,7 @@ impl RunWorker {
             expired: expired.into_iter().map(|c| c.id).collect(),
             reaped,
             stranded,
+            settled,
         })
     }
 
@@ -235,9 +252,9 @@ impl RunWorker {
                 &orch,
                 &task_id,
                 &format!("run stopped after {} crashed attempts", claim.attempt),
+                Some(claim),
             )
             .await;
-            let _ = rq.finish(claim).await;
             return None;
         }
 
@@ -248,9 +265,9 @@ impl RunWorker {
                     &orch,
                     &task_id,
                     "the run has no stored inputs to resume from",
+                    Some(claim),
                 )
                 .await;
-                let _ = rq.finish(claim).await;
                 return None;
             }
             Err(e) => {
@@ -331,8 +348,7 @@ async fn run_segment_inner(
                 .before_resume(&task_id, &mut inputs, &mut ctx)
                 .await
             {
-                fail_task(&orch, &task_id, &e.to_string()).await;
-                let _ = rq.finish(&claim).await;
+                fail_task(&orch, &task_id, &e.to_string(), Some(&claim)).await;
                 return None;
             }
             if inputs.caller_env_supplied && ctx.env_vars.read().await.is_empty() {
@@ -341,9 +357,9 @@ async fn run_segment_inner(
                     &task_id,
                     "this run was started with caller-supplied env vars, which are not stored; \
                      it cannot continue after waiting",
+                    Some(&claim),
                 )
                 .await;
-                let _ = rq.finish(&claim).await;
                 return None;
             }
             let thread_id = ctx.thread_id.clone();
@@ -359,14 +375,32 @@ async fn run_segment_inner(
             };
             // `ctx` is rebuilt from the stored inputs: the run's own principal.
             let owner = crate::agent::orchestrator::RelayOwner::of(&ctx);
-            orch.spawn_task_relay(task_id.clone(), event_rx, owner);
-            let message = triggering_user_message(&orch, &thread_id, &task_id).await;
-            (
-                ctx,
-                message,
-                inputs.definition_overrides.clone(),
-                SegmentKind::Resume,
-            )
+            // A durable sub-agent's events also reach its root's stream.
+            orch.spawn_task_relay_also(
+                task_id.clone(),
+                inputs.root_task_id.clone(),
+                event_rx,
+                owner,
+            );
+            // A durable sub-agent's first segment starts with its message,
+            // like a request's (T5822).
+            match inputs.start_message.clone() {
+                Some(message) if stored_state.segments == 0 => (
+                    ctx,
+                    message,
+                    inputs.definition_overrides.clone(),
+                    SegmentKind::Fresh,
+                ),
+                _ => {
+                    let message = triggering_user_message(&orch, &thread_id, &task_id).await;
+                    (
+                        ctx,
+                        message,
+                        inputs.definition_overrides.clone(),
+                        SegmentKind::Resume,
+                    )
+                }
+            }
         }
     };
 
@@ -438,7 +472,8 @@ async fn run_segment_inner(
     match end {
         RunEnd::Canceled => {
             let _ = runtime.pending_calls.cancel_for_task(&task_id).await;
-            let _ = rq.finish(&claim).await;
+            orch.settle_sub_agent_parent(&task_id, Some(&inputs), ChildEnd::Canceled, Some(&claim))
+                .await;
             None
         }
         RunEnd::Failed(e) => {
@@ -452,10 +487,18 @@ async fn run_segment_inner(
                 })
                 .await;
             }
-            let _ = rq.finish(&claim).await;
+            // Its children run for nothing now.
+            orch.cancel_sub_agents_of_failed(&task_id).await;
+            orch.settle_sub_agent_parent(
+                &task_id,
+                Some(&inputs),
+                ChildEnd::Failed(e.to_string()),
+                Some(&claim),
+            )
+            .await;
             None
         }
-        RunEnd::Finished(_) => {
+        RunEnd::Finished(result) => {
             let parked = run.parked.lock().await.take();
             run.sync_from_context(&ctx).await;
             match parked {
@@ -468,7 +511,24 @@ async fn run_segment_inner(
                     }
                 },
                 None => {
-                    let _ = rq.finish(&claim).await;
+                    // As an inline child: its `final` result, else its answer.
+                    let content = match ctx.get_final_result().await {
+                        Some(v) => v,
+                        None => result
+                            .content
+                            .clone()
+                            .map(serde_json::Value::String)
+                            .unwrap_or(serde_json::Value::Null),
+                    };
+                    // Finished, and a durable child's parent call completed,
+                    // in one write.
+                    orch.settle_sub_agent_parent(
+                        &task_id,
+                        Some(&inputs),
+                        ChildEnd::Finished { content },
+                        Some(&claim),
+                    )
+                    .await;
                     let state = run.state.lock().await.clone();
                     runtime
                         .resume_hook
@@ -506,8 +566,15 @@ pub(crate) async fn triggering_user_message(
 }
 
 /// Fail a task that has no live segment: status Failed and one terminal
-/// `RunError` on its topic and in its log.
-pub(crate) async fn fail_task(orch: &AgentOrchestrator, task_id: &str, message: &str) {
+/// `RunError` on its topic and in its log; the children it waits on are
+/// canceled; `claim` (when held) is finished, and a durable sub-agent's
+/// parent gets the failure as its call's answer, in one write.
+pub(crate) async fn fail_task(
+    orch: &AgentOrchestrator,
+    task_id: &str,
+    message: &str,
+    claim: Option<&Claim>,
+) {
     let _ = orch
         .stores
         .task_store
@@ -523,6 +590,9 @@ pub(crate) async fn fail_task(orch: &AgentOrchestrator, task_id: &str, message: 
         },
     )
     .await;
+    orch.cancel_sub_agents_of_failed(task_id).await;
+    orch.settle_sub_agent_parent(task_id, None, ChildEnd::Failed(message.to_string()), claim)
+        .await;
 }
 
 /// Publish and persist a terminal event for a task without a live segment.
@@ -560,6 +630,11 @@ pub(crate) async fn publish_terminal(
         .task_store
         .add_event_to_task(task_id, event.clone())
         .await;
+    // A durable sub-agent's terminal event reaches its root's stream too.
+    let root = orch.durable_root_of(task_id).await;
+    if root != task_id {
+        let _ = orch.broadcaster().publish(&root, event.clone()).await;
+    }
     let _ = orch.broadcaster().publish(task_id, event).await;
     let _ = orch.coordinator().complete_task(task_id).await;
 }

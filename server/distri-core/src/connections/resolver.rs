@@ -787,6 +787,7 @@ mod tests {
                     value,
                     created_at: chrono::Utc::now(),
                     updated_at: chrono::Utc::now(),
+                    allowed_hosts: None,
                 }
             }))
         }
@@ -801,6 +802,7 @@ mod tests {
                 value: s.value,
                 created_at: chrono::Utc::now(),
                 updated_at: chrono::Utc::now(),
+                allowed_hosts: None,
             })
         }
         async fn update(

@@ -161,6 +161,14 @@ pub struct RunListQuery {
     /// Only runs where the root or any descendant is in this state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<RunState>,
+    /// Several states, comma-separated (`done,failed,canceled`): only runs where the root
+    /// or any descendant is in one of them. With `state` too, a run must match both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub states: Option<String>,
+    /// `updated` (newest activity anywhere in the run first; the default) or `ended_at`
+    /// (newest finished root first, runs not ended last).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<RunOrder>,
     /// Roots per page. Default 20, max 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -168,7 +176,63 @@ pub struct RunListQuery {
     pub offset: Option<u32>,
 }
 
+/// How `GET /v1/runs` orders its page.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RunOrder {
+    /// Newest activity anywhere in the run first.
+    #[default]
+    Updated,
+    /// Newest finished root first; runs whose root has not ended last.
+    EndedAt,
+}
+
 impl RunListQuery {
+    /// The states a run must have one of (root or descendant), from `state` and `states`:
+    /// `None` for no state filter; `Err` names a state that does not parse. With both, the
+    /// states in both (an empty list matches nothing).
+    pub fn wanted_states(&self) -> Result<Option<Vec<RunState>>, String> {
+        let mut listed: Option<Vec<RunState>> = None;
+        if let Some(raw) = self.states.as_deref() {
+            let mut v: Vec<RunState> = Vec::new();
+            for name in raw.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                let s = RunState::parse(name).ok_or_else(|| format!("unknown state {name:?}"))?;
+                if !v.contains(&s) {
+                    v.push(s);
+                }
+            }
+            if !v.is_empty() {
+                listed = Some(v);
+            }
+        }
+        Ok(match (self.state, listed) {
+            (None, None) => None,
+            (Some(one), None) => Some(vec![one]),
+            (None, Some(v)) => Some(v),
+            (Some(one), Some(v)) => Some(v.into_iter().filter(|s| *s == one).collect()),
+        })
+    }
+
+    /// The `tasks.status` values of [`Self::wanted_states`] (unparseable states: none).
+    pub fn wanted_statuses(&self) -> Option<Vec<String>> {
+        let states = match self.wanted_states() {
+            Ok(s) => s?,
+            Err(_) => return Some(Vec::new()),
+        };
+        Some(
+            states
+                .iter()
+                .flat_map(|s| s.task_statuses().iter().map(|x| x.to_string()))
+                .collect(),
+        )
+    }
+
+    pub fn order(&self) -> RunOrder {
+        self.order.unwrap_or_default()
+    }
+
     /// Page size after defaulting and clamping.
     pub fn page_size(&self) -> u32 {
         self.limit
@@ -287,6 +351,8 @@ pub fn task_agent_id(
 /// match `query`, orders roots by newest activity anywhere in the run and
 /// returns the rows of `limit + 1` runs (the extra one sets `has_more`).
 pub fn page_run_rows(rows: Vec<RunTaskRow>, query: &RunListQuery) -> Vec<RunTaskRow> {
+    // An unparseable `states` matches nothing (the route refuses it first).
+    let wanted = query.wanted_states().unwrap_or_else(|_| Some(Vec::new()));
     let parent_of: HashMap<String, Option<String>> = rows
         .iter()
         .map(|r| (r.task.id.clone(), r.task.parent_task_id.clone()))
@@ -333,11 +399,34 @@ pub fn page_run_rows(rows: Vec<RunTaskRow>, query: &RunListQuery) -> Vec<RunTask
                 .agent_id
                 .as_deref()
                 .is_none_or(|a| root.is_some_and(|r| r.agent_id.as_deref() == Some(a)));
-            let state_ok = query.state.is_none_or(|s| g.statuses.contains(&s));
+            let state_ok = wanted
+                .as_ref()
+                .is_none_or(|w| g.statuses.iter().any(|s| w.contains(s)));
             thread_ok && agent_ok && state_ok
         })
         .collect();
-    kept.sort_by(|a, b| b.1.last_at.cmp(&a.1.last_at).then_with(|| a.0.cmp(&b.0)));
+    match query.order() {
+        RunOrder::Updated => {
+            kept.sort_by(|a, b| b.1.last_at.cmp(&a.1.last_at).then_with(|| a.0.cmp(&b.0)))
+        }
+        // The in-memory rows carry no end time: an ended root's last update is its end.
+        RunOrder::EndedAt => {
+            let ended_at = |root_id: &str, g: &Group| -> Option<i64> {
+                g.rows
+                    .iter()
+                    .find(|r| r.task.id == root_id)
+                    .filter(|r| RunState::from(&r.task.status).is_terminal())
+                    .map(|r| r.task.updated_at)
+            };
+            kept.sort_by(|a, b| {
+                let (ea, eb) = (ended_at(&a.0, &a.1), ended_at(&b.0, &b.1));
+                // Some(newer) first, None last.
+                eb.cmp(&ea)
+                    .then_with(|| b.1.last_at.cmp(&a.1.last_at))
+                    .then_with(|| a.0.cmp(&b.0))
+            })
+        }
+    }
     kept.into_iter()
         .skip(query.page_offset() as usize)
         .take(query.page_size() as usize + 1)
@@ -378,9 +467,30 @@ pub fn into_run_list(
     activity: &HashMap<String, TaskActivity>,
     query: &RunListQuery,
 ) -> RunListResponse {
+    // The store's order of the roots (a root's row comes before its children's in its
+    // run's group, and runs come in page order).
+    let ids: std::collections::HashSet<String> = rows.iter().map(|r| r.task.id.clone()).collect();
+    let mut root_rank: HashMap<String, usize> = HashMap::new();
+    for r in &rows {
+        let is_root = r
+            .task
+            .parent_task_id
+            .as_deref()
+            .is_none_or(|p| !ids.contains(p));
+        if is_root {
+            let next = root_rank.len();
+            root_rank.entry(r.task.id.clone()).or_insert(next);
+        }
+    }
     let mut runs = build_run_tree(rows, activity);
     let limit = query.page_size() as usize;
     let has_more = runs.len() > limit;
+    if query.order() == RunOrder::EndedAt {
+        // Finished order as the store paged it, not the needs-input-first display order.
+        runs.sort_by_key(|r| root_rank.get(&r.task_id).copied().unwrap_or(usize::MAX));
+        runs.truncate(limit);
+        return RunListResponse { runs, has_more };
+    }
     if has_more {
         // The store paged by newest activity; drop the extra run by that same
         // order, not by the needs-input-first display order.
@@ -808,6 +918,74 @@ mod tests {
 
         let sub = subtree_rows(rows, "a1");
         assert_eq!(sub.len(), 1);
+    }
+
+    #[test]
+    fn several_states_and_the_finished_order() {
+        let rows = vec![
+            task("a", None, TaskStatus::Completed, 100),
+            task("b", None, TaskStatus::Running, 300),
+            task("c", None, TaskStatus::Failed, 200),
+            task("d", None, TaskStatus::Canceled, 50),
+            task("d1", Some("d"), TaskStatus::InputRequired, 400),
+        ];
+        let roots = |q: &RunListQuery| -> Vec<String> {
+            into_run_list(page_run_rows(rows.clone(), q), &HashMap::new(), q)
+                .runs
+                .into_iter()
+                .map(|r| r.task_id)
+                .collect()
+        };
+        let q = RunListQuery {
+            states: Some("done, failed".into()),
+            ..Default::default()
+        };
+        let mut got = roots(&q);
+        got.sort();
+        assert_eq!(got, vec!["a", "c"]);
+        // A descendant's state counts, as with `state`.
+        let q = RunListQuery {
+            states: Some("needs_input,failed".into()),
+            ..Default::default()
+        };
+        let mut got = roots(&q);
+        got.sort();
+        assert_eq!(got, vec!["c", "d"]);
+        // `state` and `states` together: both.
+        let q = RunListQuery {
+            state: Some(RunState::Failed),
+            states: Some("done,failed".into()),
+            ..Default::default()
+        };
+        assert_eq!(roots(&q), vec!["c"]);
+        let q = RunListQuery {
+            states: Some("done,finished".into()),
+            ..Default::default()
+        };
+        assert!(q.wanted_states().is_err());
+        assert!(roots(&q).is_empty(), "an unknown state matches nothing");
+
+        // Finished order: newest end first, not ended last, even waiting on a person.
+        let q = RunListQuery {
+            order: Some(RunOrder::EndedAt),
+            ..Default::default()
+        };
+        assert_eq!(roots(&q), vec!["c", "a", "d", "b"]);
+        let q = RunListQuery {
+            order: Some(RunOrder::EndedAt),
+            limit: Some(2),
+            ..Default::default()
+        };
+        let resp = into_run_list(page_run_rows(rows.clone(), &q), &HashMap::new(), &q);
+        assert!(resp.has_more);
+        let ids: Vec<&str> = resp.runs.iter().map(|r| r.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["c", "a"]);
+        // The wire reads both.
+        let q: RunListQuery =
+            serde_json::from_value(serde_json::json!({"states": "done,failed", "order": "ended_at"}))
+                .unwrap();
+        assert_eq!(q.order(), RunOrder::EndedAt);
+        assert_eq!(q.wanted_states().unwrap().unwrap().len(), 2);
     }
 
     #[test]

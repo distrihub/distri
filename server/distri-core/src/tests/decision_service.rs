@@ -28,6 +28,7 @@ impl SecretStore for Secrets {
             value: value.clone(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            allowed_hosts: None,
         }))
     }
     async fn create(&self, _secret: NewSecret) -> anyhow::Result<SecretRecord> {

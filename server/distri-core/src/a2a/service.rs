@@ -487,10 +487,10 @@ impl A2AService {
             updated_task.status.state = distri_a2a::TaskState::InputRequired;
             updated_task.status.message = Some(mapper.input_required_message(&pending_ids));
             let durable_active = extensions.is_active(DistriExtension::DurableRuns);
-            if let (true, Some(durable)) = (durable_active, &self.orchestrator.durable) {
-                let pending = durable
-                    .pending_calls
-                    .list_pending(&task_id)
+            if durable_active && self.orchestrator.durable.is_some() {
+                // Its own calls and its durable sub-agents' (T5822).
+                let pending = orchestrator
+                    .tree_client_calls(&task_id)
                     .await
                     .unwrap_or_default();
                 let mut meta = distri_a2a::Metadata::new();
@@ -1035,7 +1035,14 @@ impl A2AService {
         }
 
         let kind = if parked {
+            let open = runtime
+                .pending_calls
+                .list_pending(&task_id)
+                .await
+                .unwrap_or_default();
             let _ = runtime.pending_calls.cancel_for_task(&task_id).await;
+            // The durable sub-agents it waited on go with the wait (T5822).
+            orch.cancel_sub_agents_of(&open).await;
             SegmentKind::ResumeWithMessage
         } else {
             SegmentKind::Fresh
@@ -1045,37 +1052,108 @@ impl A2AService {
             .get_or_create_task(&thread_id, &task_id)
             .await
             .map_err(session_err)?;
-        // The relay writes as the run's owner: on a resume, the principal the run stored when
-        // it started (read before this request's inputs replace it), not whoever resumed it.
-        let stored_owner = runtime
+        // The run belongs to whoever started it (T7314). A failed read of what it stored
+        // fails the request rather than letting the resumer's inputs replace the starter's.
+        let stored = runtime
             .run_queue
             .get_inputs(&task_id)
             .await
-            .ok()
-            .flatten()
-            .map(|i| {
-                crate::agent::orchestrator::RelayOwner::new(
-                    i.principal.user_id,
-                    i.principal
-                        .workspace_id
-                        .as_deref()
-                        .and_then(|w| uuid::Uuid::parse_str(w).ok()),
-                )
-            });
-        let relay_owner =
-            stored_owner.unwrap_or_else(|| crate::agent::orchestrator::RelayOwner::of(&exec_ctx));
-        let mut inputs = crate::durable::run_inputs_from_context(
+            .map_err(session_err)?;
+        let mut request_inputs = crate::durable::run_inputs_from_context(
             &exec_ctx,
             Some(&definition_overrides),
             caller_env_supplied,
         )
         .await;
-        runtime.resume_hook.on_store_inputs(&mut inputs).await;
+        runtime
+            .resume_hook
+            .on_store_inputs(&mut request_inputs)
+            .await;
+        // A run that stored no inputs takes its owner from the task row, never from the first
+        // request that resumes it; the host says whether the request is that owner in person.
+        let continues = match (&stored, &existing) {
+            (None, Some(task)) => {
+                runtime
+                    .resume_hook
+                    .continues_in_person(task, &request_inputs.principal)
+                    .await
+            }
+            _ => true,
+        };
+        if !continues {
+            return Err(AgentError::Validation(format!(
+                "Task {task_id} stored nothing to continue from; only the user who started it \
+                 can continue it"
+            )));
+        }
+        let resumer = request_inputs.principal.user_id.clone();
+        let actor = crate::durable::actor_of(&request_inputs.principal);
+        let client_tools = request_inputs.external_tools.clone();
+        let (inputs, by_other) = crate::durable::inputs_for_request(stored, request_inputs);
+        // Another member's resume runs as the starter, with what the run stored: the
+        // resumer is only the actor (its message), never the identity or the run's shape.
+        let (segment_ctx, segment_overrides) = if by_other {
+            tracing::info!(
+                target: "durable.resume",
+                task_id = %task_id,
+                resumer = %resumer,
+                starter = %inputs.principal.user_id,
+                "run resumed by another member; it continues as its starter"
+            );
+            let (ctx, seg_inputs) = crate::durable::starter_context(
+                orch.clone(),
+                &runtime,
+                &task_id,
+                &inputs,
+                client_tools,
+            )
+            .await?;
+            (ctx, seg_inputs.definition_overrides.unwrap_or_default())
+        } else {
+            (exec_ctx, definition_overrides)
+        };
+        let relay_owner = crate::agent::orchestrator::RelayOwner::new(
+            inputs.principal.user_id.clone(),
+            inputs
+                .principal
+                .workspace_id
+                .as_deref()
+                .and_then(|w| uuid::Uuid::parse_str(w).ok()),
+        );
         runtime
             .run_queue
             .put_inputs(&task_id, &inputs)
             .await
             .map_err(session_err)?;
+        if by_other {
+            // The resumer is recorded on the run (a run-level `resume` op, as a workflow
+            // run's), so who continued it is not lost when it runs as its starter.
+            let mut ev = distri_types::AgentEvent::with_context(
+                distri_types::AgentEventType::StepOp {
+                    step_id: String::new(),
+                    op: "resume".into(),
+                    actor,
+                    before: None,
+                    after: None,
+                    note: Some(format!(
+                        "resumed through A2A; the run continues as its starter user:{}",
+                        inputs.principal.user_id
+                    )),
+                },
+                thread_id.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                task_id.clone(),
+                inputs.agent_id.clone(),
+            );
+            ev.workspace_id = inputs.principal.workspace_id.clone();
+            ev.user_id = Some(inputs.principal.user_id.clone());
+            relay_owner
+                .clone()
+                .scope(task_store.add_event_to_task(&task_id, ev.clone()))
+                .await
+                .map_err(session_err)?;
+            let _ = orch.broadcaster().publish(&task_id, ev).await;
+        }
         runtime
             .run_queue
             .wake(&task_id, None)
@@ -1092,8 +1170,9 @@ impl A2AService {
                 ))
             })?;
 
-        let (executor_context_arc, event_rx) = orch
-            .register_task(&task_id, &thread_id, exec_ctx)
+        let (executor_context_arc, event_rx) = relay_owner
+            .clone()
+            .scope(orch.register_task(&task_id, &thread_id, segment_ctx))
             .await
             .map_err(|e| AgentError::Session(format!("Failed to register task: {}", e)))?;
         orch.spawn_task_relay(task_id.clone(), event_rx, relay_owner);
@@ -1105,7 +1184,7 @@ impl A2AService {
             SegmentStart::Request {
                 message,
                 context: executor_context_arc.clone(),
-                overrides: Some(definition_overrides),
+                overrides: Some(segment_overrides),
                 kind,
             },
         );
@@ -1477,9 +1556,14 @@ impl A2AService {
                 // input-required state.
                 if let (AgentEventType::RunParked { pending, .. }, true, false) = (
                     &event.event,
-                    event.task_id == task_id && event.parent_task_id.is_none(),
+                    // The root's own park, or a durable sub-agent's (T5822).
+                    (event.task_id == task_id && event.parent_task_id.is_none())
+                        || (event.task_id != task_id && event.parent_task_id.is_some()),
                     mapper.envelope_active(&event),
                 ) {
+                    if pending.is_empty() {
+                        continue;
+                    }
                     let sr = mapper.input_required_status(pending);
                     yield Ok::<_, std::convert::Infallible>(frame(&sr));
                 }
@@ -1795,7 +1879,8 @@ pub async fn waiting_on_client(
     let Some(durable) = &orchestrator.durable else {
         return non_durable_wait(orchestrator, task_id).await;
     };
-    let Ok(calls) = durable.pending_calls.list_pending(task_id).await else {
+    // The task's calls and its durable sub-agents' (T5822).
+    let Ok(calls) = orchestrator.tree_pending_calls(task_id).await else {
         return IdleCheck::Hold;
     };
     let open: Vec<_> = calls
@@ -1814,15 +1899,25 @@ pub async fn waiting_on_client(
     if client.iter().any(|c| hold_until(c) > now) {
         return IdleCheck::Hold;
     }
-    match durable.run_queue.get_entry(task_id).await {
-        Ok(Some(e)) => {
-            let leased = e.lease_owner.is_some() && e.lease_until.is_some_and(|u| u > now);
-            if e.ready_at.is_some() || leased {
-                return IdleCheck::Hold;
+    // The task, and the sub-agents it waits on, running or about to.
+    let mut running: Vec<String> = vec![task_id.to_string()];
+    running.extend(
+        open.iter()
+            .filter(|c| c.kind == distri_types::PendingCallKind::SubAgent)
+            .filter_map(|c| c.request.get("child_task_id").and_then(|v| v.as_str()))
+            .map(String::from),
+    );
+    for id in &running {
+        match durable.run_queue.get_entry(id).await {
+            Ok(Some(e)) => {
+                let leased = e.lease_owner.is_some() && e.lease_until.is_some_and(|u| u > now);
+                if e.ready_at.is_some() || leased {
+                    return IdleCheck::Hold;
+                }
             }
+            Ok(None) => {}
+            Err(_) => return IdleCheck::Hold,
         }
-        Ok(None) => {}
-        Err(_) => return IdleCheck::Hold,
     }
     IdleCheck::Close {
         reason: if client.is_empty() {
@@ -1931,10 +2026,20 @@ pub async fn live_wait(
     event: &AgentEvent,
     dry_run: bool,
 ) -> Option<Vec<String>> {
-    if event.task_id != task_id || event.parent_task_id.is_some() {
+    // The root's own events, and a durable sub-agent's park relayed on the
+    // root's topic (its client calls are the root's caller's to answer,
+    // T5822).
+    let own = event.task_id == task_id && event.parent_task_id.is_none();
+    let descendant_park = event.task_id != task_id
+        && event.parent_task_id.is_some()
+        && matches!(event.event, AgentEventType::RunParked { .. });
+    if !own && !descendant_park {
         return None;
     }
     match &event.event {
+        // A park on durable sub-agents alone names no call: the run goes on
+        // in them.
+        AgentEventType::RunParked { pending, .. } if pending.is_empty() => None,
         AgentEventType::RunParked { pending, .. } => park_is_current(pending_calls, pending)
             .await
             .then(|| pending.clone()),
@@ -2035,7 +2140,9 @@ impl A2AService {
         if let (AnswerParts::Results(results), Some(durable)) = (&answer, &orch.durable) {
             for r in results {
                 if let Ok(Some(c)) = durable.pending_calls.get(&r.tool_call_id).await {
-                    answered_before |= c.task_id == task_id;
+                    // Its own call, or a durable sub-agent's (T5822).
+                    answered_before |=
+                        c.task_id == task_id || orch.durable_root_of(&c.task_id).await == task_id;
                 }
             }
         }

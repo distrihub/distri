@@ -386,7 +386,7 @@ impl AgentOrchestrator {
     }
 
     /// Look up the agent's StandardDefinition + run `decide_dispatch`.
-    async fn plan_for_target(
+    pub(crate) async fn plan_for_target(
         self: &Arc<Self>,
         invocation: &Invocation,
         target: &Target,
@@ -438,7 +438,7 @@ impl AgentOrchestrator {
     /// doesn't resolve (loopback dispatch from a non-standard caller),
     /// in which case the AdHoc worker falls back to `_adhoc_base.md`'s
     /// declared defaults.
-    async fn parent_tools_for_inheritance(
+    pub(crate) async fn parent_tools_for_inheritance(
         self: &Arc<Self>,
         parent_ctx: &Arc<ExecutorContext>,
     ) -> Option<distri_types::ToolsConfig> {
@@ -655,6 +655,24 @@ impl AgentOrchestrator {
 
         let ids: Vec<String> = cancelled.iter().map(|t| t.id.clone()).collect();
         self.cancel_durable(&ids).await;
+        // A durable sub-agent canceled on its own (its parent goes on): its
+        // parent's call is answered with the cancel and the parent resumes.
+        // Inside the canceled subtree nothing is resumed.
+        for task in &cancelled {
+            let parent_canceled = task
+                .parent_task_id
+                .as_ref()
+                .is_some_and(|p| ids.contains(p));
+            if !parent_canceled {
+                self.settle_sub_agent_parent(
+                    &task.id,
+                    None,
+                    crate::durable::sub_agent::ChildEnd::Canceled,
+                    None,
+                )
+                .await;
+            }
+        }
         let coordinator = self.coordinator();
         for task in &cancelled {
             // Errors from coordinator.cancel are best-effort: the
@@ -717,6 +735,33 @@ impl AgentOrchestrator {
         origin: &ChildRun,
         parent_ctx: &Arc<ExecutorContext>,
     ) -> Result<Arc<ExecutorContext>, AgentError> {
+        let child = self.child_context(resolved, origin, parent_ctx).await?;
+        let child_ctx = Arc::new(self.with_own_event_topic(child));
+
+        self.stores
+            .task_store
+            .create_task(
+                CreateTaskInput::local(&child_ctx.thread_id)
+                    .with_id(&child_ctx.task_id)
+                    .with_status(distri_types::TaskStatus::Running)
+                    .with_parent(&parent_ctx.task_id)
+                    .with_invocation(invocation_blob.clone()),
+            )
+            .await
+            .map_err(|e| AgentError::Session(format!("failed to persist child task: {e}")))?;
+
+        Ok(child_ctx)
+    }
+
+    /// The context a local child runs with: a new task of the parent's
+    /// thread, pinned to the target's version, in the agent's own
+    /// environment. Fails for a `name@N` with no such version.
+    pub(crate) async fn child_context(
+        self: &Arc<Self>,
+        resolved: &ResolvedTarget,
+        origin: &ChildRun,
+        parent_ctx: &Arc<ExecutorContext>,
+    ) -> Result<ExecutorContext, AgentError> {
         let agent = resolved.agent_ref(parent_ctx);
         let mut child = parent_ctx.new_task(&resolved.agent_id).await;
         child.agent_version_no = agent.version_no();
@@ -734,21 +779,7 @@ impl AgentOrchestrator {
             Err(e @ AgentError::AgentVersionNotFound { .. }) => return Err(e),
             Err(_) => {}
         }
-        let child_ctx = Arc::new(self.with_own_event_topic(child));
-
-        self.stores
-            .task_store
-            .create_task(
-                CreateTaskInput::local(&child_ctx.thread_id)
-                    .with_id(&child_ctx.task_id)
-                    .with_status(distri_types::TaskStatus::Running)
-                    .with_parent(&parent_ctx.task_id)
-                    .with_invocation(invocation_blob.clone()),
-            )
-            .await
-            .map_err(|e| AgentError::Session(format!("failed to persist child task: {e}")))?;
-
-        Ok(child_ctx)
+        Ok(child)
     }
 
     /// Single-target Remote + Independent dispatch. Persists the row
@@ -994,6 +1025,14 @@ pub(crate) struct ResolvedTarget {
 }
 
 impl ResolvedTarget {
+    /// The overrides the child runs with (an ad-hoc worker's prompt and
+    /// tools, a skill fork's overlay).
+    pub(crate) fn definition_overrides(
+        &self,
+    ) -> Option<distri_types::configuration::DefinitionOverrides> {
+        self.definition_overrides.clone()
+    }
+
     /// The reference the child runs: the target's own pin, else — when it
     /// names the parent's own agent (a skill fork) — the parent's pin.
     pub(crate) fn agent_ref(&self, parent_ctx: &ExecutorContext) -> distri_types::AgentRef {
@@ -1108,7 +1147,7 @@ fn filter_for_subtask(mut tools: distri_types::ToolsConfig) -> distri_types::Too
     tools
 }
 
-fn ensure_independent_context(invocation: &Invocation) -> Result<(), AgentError> {
+pub(crate) fn ensure_independent_context(invocation: &Invocation) -> Result<(), AgentError> {
     if !matches!(
         invocation.context,
         distri_types::invocation::ContextScope::Independent

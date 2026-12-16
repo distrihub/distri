@@ -1803,6 +1803,121 @@ impl ModelProvider {
         }
     }
 
+    /// The value this provider holds in its endpoint-secret slot (a URL, or
+    /// Azure AI Foundry's resource name), read-only twin of
+    /// [`Self::base_url_slot_mut`].
+    pub fn endpoint_setting(&self) -> Option<&str> {
+        match self {
+            Self::AzureAiFoundry { resource, .. } => Some(resource),
+            Self::AzureOpenAI { base_url, .. }
+            | Self::AwsBedrock { base_url, .. }
+            | Self::GoogleVertex { base_url, .. }
+            | Self::Gemini { base_url, .. }
+            | Self::OpenAICompatible { base_url, .. }
+            | Self::AlibabaCloud { base_url, .. } => Some(base_url),
+            Self::OpenAI {} | Self::Anthropic { .. } | Self::ZAi { .. } | Self::FalAi { .. } => None,
+        }
+    }
+
+    /// Whether this provider's stored key `key_name` (whose record carries
+    /// `allowed_hosts`) may be sent where this provider would send it now
+    /// (T7145). The one rule for a provider key, wherever it is read: the
+    /// store keeps no list (`None`); or the endpoint is the provider's
+    /// default; or it is the endpoint stored in the provider's endpoint
+    /// secret (an admin's setting); or every host it goes to is on the list.
+    /// Otherwise the refusal, which names the key and never its value.
+    pub async fn check_key_destination(
+        &self,
+        key_name: &str,
+        allowed_hosts: &Option<Vec<String>>,
+        secret_store: &dyn crate::stores::SecretStore,
+    ) -> Result<(), String> {
+        let Some(hosts) = allowed_hosts else {
+            return Ok(());
+        };
+        if self.at_default_endpoint() {
+            return Ok(());
+        }
+        if let Some(endpoint_key) = self.endpoint_secret()
+            && let Some(current) = self.endpoint_setting()
+            && let Ok(Some(stored)) = secret_store.get(endpoint_key).await
+            && !current.trim().is_empty()
+            && stored.value.trim().trim_end_matches('/') == current.trim().trim_end_matches('/')
+        {
+            return Ok(());
+        }
+        let urls = self.key_destinations();
+        match urls
+            .iter()
+            .find(|url| !crate::secret_hosts::host_allowed(url, hosts))
+        {
+            None if !urls.is_empty() => Ok(()),
+            refused => {
+                let host = refused
+                    .map(|url| crate::secret_hosts::named_host(url))
+                    .unwrap_or_else(|| "this provider's endpoint".to_string());
+                tracing::warn!(
+                    secret = %key_name,
+                    provider = %self.provider_id(),
+                    %host,
+                    "provider key not allowed for this endpoint: not sent"
+                );
+                Err(crate::secret_hosts::refusal(&format!("${key_name}"), hosts, &host))
+            }
+        }
+    }
+
+    /// Every URL this provider sends its api_key to, as configured now.
+    /// Empty for a provider with no key slot. Azure AI Foundry sends it to
+    /// both its chat and its image host.
+    pub fn key_destinations(&self) -> Vec<String> {
+        match self {
+            ModelProvider::OpenAI {} => vec![Self::openai_base_url()],
+            ModelProvider::FalAi { .. } => vec![Self::fal_ai_base_url().to_string()],
+            ModelProvider::AzureAiFoundry { .. } => {
+                let mut urls: Vec<String> =
+                    [self.completion_url(), self.image_url()].into_iter().flatten().collect();
+                urls.dedup();
+                urls
+            }
+            ModelProvider::Anthropic { base_url, .. } => vec![
+                base_url
+                    .clone()
+                    .unwrap_or_else(|| "https://api.anthropic.com".to_string()),
+            ],
+            ModelProvider::ZAi { base_url, .. }
+            | ModelProvider::Gemini { base_url, .. }
+            | ModelProvider::OpenAICompatible { base_url, .. }
+            | ModelProvider::AlibabaCloud { base_url, .. }
+            | ModelProvider::AzureOpenAI { base_url, .. }
+            | ModelProvider::AwsBedrock { base_url, .. }
+            | ModelProvider::GoogleVertex { base_url, .. } => vec![base_url.clone()],
+        }
+    }
+
+    /// True when this provider's endpoint is the one distri builds in for
+    /// it (or it has no configurable endpoint at all), so its key goes only
+    /// to the provider itself.
+    pub fn at_default_endpoint(&self) -> bool {
+        let same = |a: &str, b: &str| a.trim().trim_end_matches('/') == b.trim_end_matches('/');
+        match self {
+            ModelProvider::OpenAI {} | ModelProvider::FalAi { .. } => true,
+            ModelProvider::Anthropic { base_url, .. } => base_url
+                .as_deref()
+                .is_none_or(|u| u.trim().is_empty() || same(u, "https://api.anthropic.com")),
+            ModelProvider::ZAi { base_url, .. } => same(base_url, &Self::zai_base_url()),
+            ModelProvider::Gemini { base_url, .. } => same(base_url, &Self::gemini_base_url()),
+            ModelProvider::AlibabaCloud { base_url, .. } => {
+                same(base_url, &Self::alibaba_cloud_base_url())
+            }
+            ModelProvider::OpenAICompatible { .. }
+            | ModelProvider::AzureOpenAI { .. }
+            | ModelProvider::AzureAiFoundry { .. }
+            | ModelProvider::AwsBedrock { .. }
+            | ModelProvider::GoogleVertex { .. } => false,
+        }
+    }
+
     /// `(base_url, api_key)` for this provider — call after `hydrate_creds`.
     /// `base_url` is the OpenAI-compatible endpoint to probe; used by the
     /// `/providers/test` validation flow.
@@ -2076,16 +2191,78 @@ impl ModelSettings {
         &mut self,
         secret_store: &dyn crate::stores::SecretStore,
     ) -> Result<(), String> {
+        self.hydrate_creds_inner(secret_store, false).await
+    }
+
+    /// [`Self::hydrate_creds`] for model settings an admin wrote (the
+    /// workspace's default model and its provider entries), whose endpoint
+    /// is trusted like the endpoint secret. An agent's own model settings,
+    /// which any member may edit, go through [`Self::hydrate_creds`], which
+    /// fills a stored key only for an endpoint the key may be sent to.
+    pub async fn hydrate_creds_admin_set(
+        &mut self,
+        secret_store: &dyn crate::stores::SecretStore,
+    ) -> Result<(), String> {
+        self.hydrate_creds_inner(secret_store, true).await
+    }
+
+    async fn hydrate_creds_inner(
+        &mut self,
+        secret_store: &dyn crate::stores::SecretStore,
+        endpoint_trusted: bool,
+    ) -> Result<(), String> {
         let provider_label = self.inner.provider.provider_id().to_string();
         let api_key_secret = self.inner.provider.api_key_secret();
         let endpoint_secret = self.inner.provider.endpoint_secret();
 
-        // api_key — fill if the slot is currently None.
-        if let Some(slot) = self.inner.provider.api_key_slot_mut()
-            && slot.is_none()
+        // base_url — fill if the slot is currently empty AND the
+        // provider exposes an endpoint_secret. Hard-error for
+        // endpoint-required providers when the secret is missing.
+        // Filled first, so the api_key below knows where it would go.
+        if let Some(endpoint_key) = endpoint_secret
+            && let Some(slot) = self.inner.provider.base_url_slot_mut()
         {
+            if slot.is_empty() {
+                match secret_store.get(endpoint_key).await {
+                    Ok(Some(secret)) => *slot = secret.value,
+                    Ok(None) => {
+                        return Err(format!(
+                            "{} secret not set for provider '{}'. \
+                                 Configure the workspace's '{}' provider \
+                                 (POST /v1/providers) before pinning a model \
+                                 with this provider prefix.",
+                            endpoint_key, provider_label, provider_label
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "failed to fetch {} for provider '{}': {e}",
+                            endpoint_key, provider_label
+                        ));
+                    }
+                }
+            }
+        }
+
+        // api_key — fill if the slot is currently None, and only when the
+        // key may be sent where this provider would send it.
+        if self.inner.provider.api_key_slot_mut().is_some_and(|slot| slot.is_none()) {
             match secret_store.get(api_key_secret).await {
-                Ok(Some(secret)) => *slot = Some(secret.value),
+                Ok(Some(secret)) => {
+                    if !endpoint_trusted {
+                        self.inner
+                            .provider
+                            .check_key_destination(
+                                api_key_secret,
+                                &secret.allowed_hosts,
+                                secret_store,
+                            )
+                            .await?;
+                    }
+                    if let Some(slot) = self.inner.provider.api_key_slot_mut() {
+                        *slot = Some(secret.value);
+                    }
+                }
                 Ok(None) => tracing::warn!(
                     "{} secret not found for provider '{}'",
                     api_key_secret,
@@ -2097,33 +2274,6 @@ impl ModelSettings {
                     provider_label,
                     e
                 ),
-            }
-        }
-
-        // base_url — fill if the slot is currently empty AND the
-        // provider exposes an endpoint_secret. Hard-error for
-        // endpoint-required providers when the secret is missing.
-        if let Some(endpoint_key) = endpoint_secret
-            && let Some(slot) = self.inner.provider.base_url_slot_mut()
-            && slot.is_empty()
-        {
-            match secret_store.get(endpoint_key).await {
-                Ok(Some(secret)) => *slot = secret.value,
-                Ok(None) => {
-                    return Err(format!(
-                        "{} secret not set for provider '{}'. \
-                                 Configure the workspace's '{}' provider \
-                                 (POST /v1/providers) before pinning a model \
-                                 with this provider prefix.",
-                        endpoint_key, provider_label, provider_label
-                    ));
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "failed to fetch {} for provider '{}': {e}",
-                        endpoint_key, provider_label
-                    ));
-                }
             }
         }
 

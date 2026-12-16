@@ -153,7 +153,7 @@ impl OpenAIResponsesLLMExecutor {
         // Resolve base_url and api_key from the existing provider, same as the completions path
         let (base_url, api_key) = match &ms.inner.provider {
             ModelProvider::OpenAI {} => {
-                let api_key = secret_resolver.resolve_or_empty("OPENAI_API_KEY").await;
+                let api_key = secret_resolver.resolve_provider_key(&ms.inner.provider).await?;
                 (ModelProvider::openai_base_url(), api_key)
             }
             ModelProvider::OpenAICompatible {
@@ -162,7 +162,7 @@ impl OpenAIResponsesLLMExecutor {
                 let key = if let Some(key) = api_key {
                     key.clone()
                 } else {
-                    secret_resolver.resolve_or_empty("OPENAI_API_KEY").await
+                    secret_resolver.resolve_provider_key(&ms.inner.provider).await?
                 };
                 (base_url.clone(), key)
             }
@@ -175,9 +175,7 @@ impl OpenAIResponsesLLMExecutor {
                 let resolved_key = if let Some(key) = api_key {
                     key.clone()
                 } else {
-                    secret_resolver
-                        .resolve_or_empty("AZURE_OPENAI_API_KEY")
-                        .await
+                    secret_resolver.resolve_provider_key(&ms.inner.provider).await?
                 };
                 // Azure uses api-key header instead of Bearer auth
                 headers.insert("api-key".to_string(), resolved_key);
@@ -194,7 +192,7 @@ impl OpenAIResponsesLLMExecutor {
                 let key = if let Some(key) = api_key {
                     key.clone()
                 } else {
-                    secret_resolver.resolve_or_empty("DASHSCOPE_API_KEY").await
+                    secret_resolver.resolve_provider_key(&ms.inner.provider).await?
                 };
                 (base_url.clone(), key)
             }
@@ -203,9 +201,7 @@ impl OpenAIResponsesLLMExecutor {
                 let key = if let Some(key) = api_key {
                     key.clone()
                 } else {
-                    secret_resolver
-                        .resolve_or_empty(provider.api_key_secret())
-                        .await
+                    secret_resolver.resolve_provider_key(provider).await?
                 };
                 // Same auth as the completions path: `api-key` header plus Bearer.
                 if !key.is_empty() {

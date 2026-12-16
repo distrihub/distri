@@ -165,6 +165,21 @@ impl InvokeAgentInput {
     }
 }
 
+/// The invocation a wait-mode `invoke_agent` call asks for, or `None` (a
+/// background call, or an input the tool itself refuses with its error). In
+/// durable mode such a call runs as a durable child task (T5822).
+pub(crate) fn wait_invocation(
+    input: &Value,
+    parent_runtime: &RuntimeMode,
+    tool_call_id: &str,
+) -> Option<Invocation> {
+    let raw: InvokeAgentInput = serde_json::from_value(input.clone()).ok()?;
+    if raw.mode != InvokeMode::Wait {
+        return None;
+    }
+    raw.into_invocation(parent_runtime, tool_call_id).ok()
+}
+
 /// Generate the LLM-facing JSON Schema by deriving it from
 /// [`InvokeAgentInput`]. Single source of truth — the schema can never
 /// drift from the deserializer.
