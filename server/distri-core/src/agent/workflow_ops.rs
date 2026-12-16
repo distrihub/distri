@@ -259,11 +259,15 @@ impl AgentOrchestrator {
         );
         ev.workspace_id = state.workspace_id.clone();
         ev.user_id = Some(state.user_id.clone());
-        if let Err(e) = self
-            .stores
-            .task_store
-            .add_event_to_task(&state.run_task_id, ev.clone())
-            .await
+        // The run's task belongs to its owner: the op's caller (an answering member, a
+        // deadline tick) may not read it under its own scope, so write as the owner.
+        if let Err(e) = as_run_owner(
+            state,
+            self.stores
+                .task_store
+                .add_event_to_task(&state.run_task_id, ev.clone()),
+        )
+        .await
         {
             tracing::warn!(error = %e, run_task_id = %state.run_task_id, "workflow op event not recorded");
         }
@@ -297,11 +301,19 @@ impl AgentOrchestrator {
 
     /// Set the run's task (and the store's listable status) to `status`.
     async fn set_workflow_status(&self, run_task_id: &str, status: TaskStatus) {
-        let _ = self
+        let state = match self.workflow_store.as_ref() {
+            Some(store) => store.get_run(run_task_id).await.ok().flatten(),
+            None => None,
+        };
+        let update = self
             .stores
             .task_store
-            .update_task_status(run_task_id, status.clone())
-            .await;
+            .update_task_status(run_task_id, status.clone());
+        // As the run's owner, like `record_run_event`.
+        let _ = match state.as_ref() {
+            Some(state) => as_run_owner(state, update).await,
+            None => update.await,
+        };
         if let Some(store) = self.workflow_store.as_ref() {
             let _ = store.set_run_status(run_task_id, &status).await;
         }
@@ -313,8 +325,10 @@ impl AgentOrchestrator {
             .await;
         let me = self.clone();
         let id = run_task_id.to_string();
+        // The run's future is large: boxed, so the spawned task (and a debug build's worker
+        // stack, 2 MiB) holds a pointer, not the whole state machine (T5730).
         tokio::spawn(async move {
-            if let Err(e) = me.resume_workflow_run(id.clone()).await {
+            if let Err(e) = Box::pin(me.resume_workflow_run(id.clone())).await {
                 tracing::warn!(error = %e, run_task_id = %id, "workflow re-drive failed");
             }
         });
@@ -545,7 +559,21 @@ impl AgentOrchestrator {
                         distri_workflow::StepKind::Person { input_schema, .. },
                         Some(PauseReason::Person),
                         _,
-                    ) => person_answer(output, actor, input_schema.as_ref())?,
+                    ) => {
+                        // A person step is answered by a person, as `/answer` requires.
+                        let call_id = state
+                            .paused
+                            .as_ref()
+                            .map(|p| p.pending_call_id.as_str())
+                            .unwrap_or(step_id);
+                        self.require_person(call_id).await.map_err(|e| match e {
+                            crate::durable::CompleteToolError::NotAPerson(_) => {
+                                StepOpError::NotAPerson
+                            }
+                            other => internal(other),
+                        })?;
+                        person_answer(output, actor, input_schema.as_ref())?
+                    }
                     // A client tool that waits on a person: the same rules as `/answer` and
                     // complete-tool (a person answers, in the question's or approval's shape).
                     (_, Some(PauseReason::ClientTool), Some(call)) => {
@@ -1241,7 +1269,8 @@ impl AgentOrchestrator {
                         parts: vec![Part::Text(brief)],
                         ..Default::default()
                     };
-                    let result = me.execute_stream(&agent, message, ctx, None).await;
+                    // Boxed: an agent run's future is too large for a debug worker's stack.
+                    let result = Box::pin(me.execute_stream(&agent, message, ctx, None)).await;
                     me.workflow_debug_bindings.remove(&task_id);
                     let text = match &result {
                         Ok(r) => r.content.clone().unwrap_or_default(),
@@ -1760,4 +1789,19 @@ impl ExecutorContextTool for WorkflowStateSetTool {
         .await;
         Ok(vec![Part::Data(doc)])
     }
+}
+
+/// Run `fut` under the run owner's task-locals, both the `distri_types` and the
+/// `distri_auth` ones (a host's task store may read either).
+async fn as_run_owner<F: std::future::Future>(state: &WorkflowExecutionState, fut: F) -> F::Output {
+    let workspace = state
+        .workspace_id
+        .as_deref()
+        .and_then(|w| uuid::Uuid::parse_str(w).ok());
+    distri_auth::context::with_user_and_workspace(
+        state.user_id.clone(),
+        workspace,
+        distri_types::context::with_user_and_workspace(state.user_id.clone(), workspace, fut),
+    )
+    .await
 }

@@ -177,7 +177,8 @@ impl AgentOrchestrator {
                 let blob = invocation_blob.clone();
                 let handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
                     distri_auth::context::with_user_and_workspace(user_id, ws_uuid, async move {
-                        orch.dispatch_target_sync(target, &invocation, &blob, &parent)
+                        // Boxed: the sub-agent's loop is a large future (T5730).
+                        Box::pin(orch.dispatch_target_sync(target, &invocation, &blob, &parent))
                             .await
                     }),
                 ));
@@ -216,8 +217,14 @@ impl AgentOrchestrator {
                         user_id,
                         ws_uuid,
                         async move {
-                            orch.dispatch_target_sync(target, &invocation, &blob, &parent_ctx)
-                                .await
+                            // Boxed, as the single-target call is.
+                            Box::pin(orch.dispatch_target_sync(
+                                target,
+                                &invocation,
+                                &blob,
+                                &parent_ctx,
+                            ))
+                            .await
                         },
                     )));
                 }
@@ -560,12 +567,13 @@ impl AgentOrchestrator {
             user_id,
             ws_uuid,
             async move {
-                let run = orch.call_agent_stream(
+                // Boxed: the detached loop is a large future (T5730).
+                let run = Box::pin(orch.call_agent_stream(
                     &agent_id,
                     message,
                     child_ctx.clone(),
                     definition_overrides,
-                );
+                ));
                 // Canceled: the loop is dropped and the child's own topic gets
                 // its one CANCELLED terminal event, so followers see it end.
                 if let crate::a2a::stream::RunEnd::Failed(e) =
