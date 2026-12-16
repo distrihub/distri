@@ -1085,11 +1085,12 @@ impl ExecutorContext {
             // stopped does not move it to Completed, Failed or InputRequired
             // (distri#241). One conditional write, no read.
             let task_store = orchestrator.stores.task_store.clone();
+            use distri_types::stores::StatusWrite;
             let written = if status == crate::types::TaskStatus::Canceled {
                 task_store
                     .update_task_status(&self.task_id, status.clone())
                     .await
-                    .map(|_| true)
+                    .map(|_| StatusWrite::Written)
             } else {
                 task_store
                     .update_task_status_unless_canceled(&self.task_id, status.clone())
@@ -1100,7 +1101,7 @@ impl ExecutorContext {
                     tracing::error!("Failed to update task status to {:?}: {}", status, e);
                     return;
                 }
-                Ok(false) => {
+                Ok(StatusWrite::Canceled) => {
                     tracing::info!(
                         task_id = %self.task_id,
                         "task canceled: status {:?} not recorded",
@@ -1108,7 +1109,16 @@ impl ExecutorContext {
                     );
                     return;
                 }
-                Ok(true) => {}
+                // No row (a context with no stored task): nothing to write,
+                // the run's own status is still kept, as before.
+                Ok(StatusWrite::Missing) => {
+                    tracing::debug!(
+                        task_id = %self.task_id,
+                        "no task row: status {:?} kept in memory only",
+                        status
+                    );
+                }
+                Ok(StatusWrite::Written) => {}
             }
 
             tracing::debug!(
