@@ -769,6 +769,14 @@ pub(crate) async fn run_agent_child(
     }
     child.run_id = uuid::Uuid::new_v4().to_string();
     child.event_tx = None;
+    // The workspace's default model when the run's context carries none, as the llm step
+    // resolves it: an agent with no model of its own runs on it.
+    if child.default_model_settings.is_none() {
+        match orchestrator.effective_default_model_settings(None).await {
+            Ok(m) => child.default_model_settings = m,
+            Err(e) => return Ok(StepResult::failed(&format!("agent_run: {e}"))),
+        }
+    }
     if let Some(chain) = nested_chain {
         let mut meta = child.tool_metadata.clone().unwrap_or_default();
         meta.insert(WORKFLOW_CHAIN_KEY.to_string(), serde_json::json!(chain));

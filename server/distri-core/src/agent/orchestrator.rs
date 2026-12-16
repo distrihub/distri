@@ -2890,6 +2890,19 @@ impl AgentOrchestrator {
             user_id.clone(),
             workspace_uuid,
             async move {
+                // The workspace's default model, as the first run had it (a request injects it
+                // there): read inside the owner's scope, so a host's per-workspace default
+                // applies. Without it an `agent_run` step after the pause finds no model.
+                let default_model_settings = match self_inner
+                    .effective_default_model_settings(None)
+                    .await
+                {
+                    Ok(m) => m,
+                    Err(e) => {
+                        tracing::warn!(error = %e, run_task_id = %run_task_id_for_ctx, "workflow re-drive: no default model");
+                        None
+                    }
+                };
                 let exec_ctx = crate::agent::ExecutorContext {
                     thread_id: thread_id.clone(),
                     task_id: run_task_id_for_ctx.clone(),
@@ -2899,6 +2912,7 @@ impl AgentOrchestrator {
                     session_id: thread_id.clone(),
                     orchestrator: Some(self_inner.clone()),
                     identity,
+                    default_model_settings,
                     ..Default::default()
                 };
 
