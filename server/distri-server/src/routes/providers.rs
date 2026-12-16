@@ -101,6 +101,7 @@ async fn upsert_provider(
     ),
     responses(
         (status = 200, description = "Provider deleted"),
+        (status = 404, description = "No such provider; nothing deleted"),
         (status = 500, description = "Internal server error")
     )
 )]
@@ -111,8 +112,15 @@ async fn delete_provider(
     let provider_id = path.into_inner();
     match store.delete_provider(&provider_id).await {
         Ok(()) => HttpResponse::Ok().json(json!({"deleted": true})),
+        Err(err)
+            if err
+                .downcast_ref::<distri_types::stores::ProviderNotFound>()
+                .is_some() =>
+        {
+            HttpResponse::NotFound().json(json!({"error": "Provider not found"}))
+        }
         Err(err) => {
-            tracing::error!(error = ?err, provider = %provider_id, "Failed to delete provider");
+            tracing::error!(error = ?err, "Failed to delete provider");
             HttpResponse::InternalServerError().json(json!({"error": "Failed to delete provider"}))
         }
     }

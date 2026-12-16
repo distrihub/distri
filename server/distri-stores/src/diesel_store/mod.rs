@@ -4011,19 +4011,45 @@ where
     }
 
     async fn delete_provider(&self, provider_id: &str) -> Result<()> {
-        // Delete the provider's secrets (all keys prefixed `{PROVIDER_ID}_`).
+        use distri_types::stores::{ProviderNotFound, ProviderSecretScope, provider_delete_scope};
+
+        let mut settings = self.load_settings().await?;
+
+        // Only a provider in the catalog or defined in the settings; its own
+        // keys, never another provider's or a reserved key (T6755).
+        let settings_ids: Vec<&str> = settings
+            .custom_providers
+            .iter()
+            .map(|p| p.id.as_str())
+            .chain(settings.connection_providers.iter().map(|p| p.id.as_str()))
+            .chain(settings.custom_models.iter().map(|m| m.provider.as_str()))
+            .collect();
+        let catalog = distri_types::ModelProvider::all_provider_definitions();
+        let Some(scope) = provider_delete_scope(provider_id, &catalog, &settings_ids) else {
+            return Err(ProviderNotFound.into());
+        };
         {
             use crate::schema::secrets::dsl::*;
-            let pattern = format!("{}_%", provider_id.to_uppercase());
             let mut conn = self.conn().await?;
-            diesel::delete(secrets.filter(key.like(pattern)))
-                .execute(&mut conn)
-                .await?;
+            let keys: Vec<String> = match scope {
+                ProviderSecretScope::Exact(keys) => keys,
+                ProviderSecretScope::Prefix(rule) => secrets
+                    .select(key)
+                    .load::<String>(&mut conn)
+                    .await?
+                    .into_iter()
+                    .filter(|k| rule.owns(k))
+                    .collect(),
+            };
+            if !keys.is_empty() {
+                diesel::delete(secrets.filter(key.eq_any(&keys)))
+                    .execute(&mut conn)
+                    .await?;
+            }
         }
 
         // Drop the provider (and its models / connection config) from settings,
         // and clear default_model if it pointed at this provider.
-        let mut settings = self.load_settings().await?;
         let mut changed = false;
 
         let before = settings.custom_providers.len();

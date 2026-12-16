@@ -1327,6 +1327,104 @@ pub struct TestProviderResponse {
     pub error: Option<String>,
 }
 
+/// `delete_provider` named a provider that is neither in the provider catalog
+/// nor defined in the settings. Nothing was deleted; the route answers 404.
+#[derive(Debug, thiserror::Error)]
+#[error("provider not found")]
+pub struct ProviderNotFound;
+
+/// Which secrets deleting a provider may remove (see [`provider_delete_scope`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProviderSecretScope {
+    /// A catalog provider: exactly the keys its catalog entry lists.
+    Exact(Vec<String>),
+    /// A provider defined in settings (custom, connection): its own
+    /// `{ID}_…` keys, less those another known provider owns.
+    Prefix(ProviderKeyPrefix),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProviderKeyPrefix {
+    /// `{PROVIDER_ID}_`
+    pub prefix: String,
+    /// `{OTHER_ID}_` of every other known provider whose prefix starts with
+    /// this one (`custom_a` must not take `custom_a_b`'s keys).
+    pub exclude_prefixes: Vec<String>,
+    /// Every key a catalog provider lists.
+    pub exclude_keys: std::collections::HashSet<String>,
+}
+
+impl ProviderKeyPrefix {
+    /// Whether `key` is this provider's own secret.
+    pub fn owns(&self, key: &str) -> bool {
+        key.starts_with(&self.prefix)
+            && key.len() > self.prefix.len()
+            && !is_reserved_secret_key(key)
+            && !self.exclude_keys.contains(key)
+            && !self.exclude_prefixes.iter().any(|p| key.starts_with(p))
+    }
+}
+
+/// A provider id is ASCII letters, digits, `_` and `-`, starting with a
+/// letter or digit. Anything else names no provider.
+pub fn is_valid_provider_id(id: &str) -> bool {
+    id.len() <= 128
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Reserved secret keys (`_webhook.…` and the like) belong to the platform,
+/// never to a provider.
+pub fn is_reserved_secret_key(key: &str) -> bool {
+    key.starts_with('_') || key.contains('.')
+}
+
+/// What deleting `provider_id` may remove, or `None` when it names no
+/// provider: not in `catalog` and not among `settings_provider_ids` (the
+/// ids of the custom providers, connection providers and custom models in
+/// the settings).
+pub fn provider_delete_scope(
+    provider_id: &str,
+    catalog: &[crate::ProviderSecretDefinition],
+    settings_provider_ids: &[&str],
+) -> Option<ProviderSecretScope> {
+    if !is_valid_provider_id(provider_id) {
+        return None;
+    }
+    if let Some(def) = catalog.iter().find(|d| d.id == provider_id) {
+        return Some(ProviderSecretScope::Exact(
+            def.keys
+                .iter()
+                .map(|k| k.key.clone())
+                .filter(|k| !is_reserved_secret_key(k))
+                .collect(),
+        ));
+    }
+    if !settings_provider_ids.contains(&provider_id) {
+        return None;
+    }
+    let prefix = format!("{}_", provider_id.to_uppercase());
+    let exclude_prefixes = catalog
+        .iter()
+        .map(|d| d.id.as_str())
+        .chain(settings_provider_ids.iter().copied())
+        .filter(|id| *id != provider_id)
+        .map(|id| format!("{}_", id.to_uppercase()))
+        .filter(|p| p.starts_with(&prefix) && p.len() > prefix.len())
+        .collect();
+    let exclude_keys = catalog
+        .iter()
+        .flat_map(|d| d.keys.iter().map(|k| k.key.clone()))
+        .collect();
+    Some(ProviderSecretScope::Prefix(ProviderKeyPrefix {
+        prefix,
+        exclude_prefixes,
+        exclude_keys,
+    }))
+}
+
 #[async_trait]
 pub trait ProviderStore: Send + Sync {
     async fn upsert_provider(
@@ -1334,6 +1432,9 @@ pub trait ProviderStore: Send + Sync {
         req: UpsertProviderRequest,
     ) -> anyhow::Result<UpsertProviderResponse>;
 
+    /// Deletes one provider's own secrets and settings. A provider id that
+    /// is neither in the catalog nor in the settings deletes nothing and
+    /// fails with [`ProviderNotFound`].
     async fn delete_provider(&self, provider_id: &str) -> anyhow::Result<()>;
 
     async fn get_default_model(&self) -> anyhow::Result<Option<String>>;
@@ -2755,5 +2856,51 @@ mod task_activity_tests {
         let v = serde_json::to_value(&a).unwrap();
         assert_eq!(v["agent_id"], "w");
         assert_eq!(v["title"], "T");
+    }
+}
+
+#[cfg(test)]
+mod provider_delete_scope_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_and_unknown_ids_name_no_provider() {
+        let catalog = crate::ModelProvider::all_provider_definitions();
+        for id in [
+            "", "_", "%", "a%", "\\", "-x", "a.b", "OPENAI", "nope", "custom_x",
+        ] {
+            assert!(provider_delete_scope(id, &catalog, &[]).is_none(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn a_catalog_provider_is_its_exact_keys() {
+        let catalog = crate::ModelProvider::all_provider_definitions();
+        assert_eq!(
+            provider_delete_scope("openai", &catalog, &[]),
+            Some(ProviderSecretScope::Exact(vec!["OPENAI_API_KEY".into()]))
+        );
+        let Some(ProviderSecretScope::Exact(keys)) =
+            provider_delete_scope("workers_ai", &catalog, &[])
+        else {
+            panic!("workers_ai is in the catalog");
+        };
+        assert!(keys.contains(&"CLOUDFLARE_API_TOKEN".to_string()));
+    }
+
+    #[test]
+    fn a_settings_provider_owns_its_prefix_less_siblings() {
+        let catalog = crate::ModelProvider::all_provider_definitions();
+        let Some(ProviderSecretScope::Prefix(rule)) =
+            provider_delete_scope("custom_a", &catalog, &["custom_a", "custom_a_b"])
+        else {
+            panic!("custom_a is in the settings");
+        };
+        assert!(rule.owns("CUSTOM_A_API_KEY"));
+        assert!(!rule.owns("CUSTOM_A_B_API_KEY"));
+        assert!(!rule.owns("CUSTOMXAXAPI_KEY"));
+        assert!(!rule.owns("CUSTOM_A_"));
+        assert!(!rule.owns("CUSTOM_A_.x"));
+        assert!(!rule.owns("OPENAI_API_KEY"));
     }
 }

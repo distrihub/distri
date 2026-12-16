@@ -248,3 +248,121 @@ async fn stored_default_model_resolves_through_the_provider_store_trait() {
         ref other => panic!("expected OpenAICompatible, got {other:?}"),
     }
 }
+
+// ── T6755: deleting a provider removes only that provider's secrets ──
+
+const SEEDED: &[&str] = &[
+    "OPENAI_API_KEY",
+    "OPENAI_ORG_NOTE",
+    "ANTHROPIC_API_KEY",
+    "UNRELATED_TOKEN",
+    "AB_KEY",
+    "CUSTOM_A_API_KEY",
+    "CUSTOM_A_B_API_KEY",
+    "CUSTOMXAXAPI_KEY",
+    "_webhook.telegram.secret",
+];
+
+async fn seeded_store() -> DieselStoreBuilder<SqliteConnectionWrapper> {
+    let store = test_store().await;
+    let mut req = upsert_req("__seed__");
+    for k in SEEDED {
+        req.secrets.insert(k.to_string(), "v".to_string());
+    }
+    let provider = |id: &str| CustomProviderConfig {
+        id: id.to_string(),
+        name: id.to_string(),
+        base_url: "https://example.invalid/v1".to_string(),
+        project_id: None,
+    };
+    store.provider_store().upsert_provider(req).await.unwrap();
+    for id in ["custom_a", "custom_a_b"] {
+        let mut req = upsert_req(id);
+        req.config = Some(provider(id));
+        store.provider_store().upsert_provider(req).await.unwrap();
+    }
+    store
+}
+
+async fn present(store: &DieselStoreBuilder<SqliteConnectionWrapper>) -> Vec<&'static str> {
+    let secret_store = store.secret_store();
+    let mut out = Vec::new();
+    for k in SEEDED {
+        if secret_store.get(k).await.unwrap().is_some() {
+            out.push(*k);
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn delete_provider_unknown_ids_delete_nothing() {
+    let store = seeded_store().await;
+    let provider_store = store.provider_store();
+    for id in [
+        "",
+        "_",
+        "%",
+        "a%",
+        "\\",
+        "a_",
+        "OPENAI",
+        "openai%",
+        "open_i",
+        "nope",
+        "custom_missing",
+    ] {
+        let err = provider_store
+            .delete_provider(id)
+            .await
+            .expect_err("an unknown provider id must fail");
+        assert!(
+            err.downcast_ref::<distri_types::stores::ProviderNotFound>()
+                .is_some(),
+            "{id:?}: {err}"
+        );
+    }
+    assert_eq!(present(&store).await, SEEDED.to_vec());
+}
+
+#[tokio::test]
+async fn delete_provider_catalog_removes_exactly_its_keys() {
+    let store = seeded_store().await;
+    store
+        .provider_store()
+        .delete_provider("openai")
+        .await
+        .unwrap();
+    let expected: Vec<&str> = SEEDED
+        .iter()
+        .copied()
+        .filter(|k| *k != "OPENAI_API_KEY")
+        .collect();
+    assert_eq!(present(&store).await, expected);
+}
+
+#[tokio::test]
+async fn delete_provider_custom_spares_siblings_and_reserved_keys() {
+    let store = seeded_store().await;
+    store
+        .provider_store()
+        .delete_provider("custom_a")
+        .await
+        .unwrap();
+    let expected: Vec<&str> = SEEDED
+        .iter()
+        .copied()
+        .filter(|k| *k != "CUSTOM_A_API_KEY")
+        .collect();
+    assert_eq!(present(&store).await, expected);
+    let ids: Vec<String> = store
+        .provider_store()
+        .load_settings()
+        .await
+        .unwrap()
+        .custom_providers
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(ids, vec!["custom_a_b".to_string()]);
+}
