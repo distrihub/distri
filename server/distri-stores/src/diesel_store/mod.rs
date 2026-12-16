@@ -1968,6 +1968,29 @@ where
         Ok(())
     }
 
+    async fn update_task_status_unless_canceled(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+    ) -> Result<bool> {
+        let mut connection = self.conn().await?;
+        let changeset = TaskStatusChangeset {
+            status: task_status_to_str(&status),
+            updated_at: Utc::now().timestamp_millis(),
+        };
+        let canceled = task_status_to_str(&TaskStatus::Canceled);
+        let written = diesel::update(
+            tasks::table
+                .find(task_id)
+                .filter(tasks::status.ne(canceled)),
+        )
+        .set(&changeset)
+        .execute(&mut connection)
+        .await
+        .context("failed to update task status")?;
+        Ok(written > 0)
+    }
+
     async fn update_parent_task(&self, task_id: &str, parent_task_id: Option<&str>) -> Result<()> {
         let mut connection = self.conn().await?;
         diesel::update(tasks::table.find(task_id))
