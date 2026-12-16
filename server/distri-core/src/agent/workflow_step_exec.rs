@@ -770,11 +770,15 @@ pub(crate) async fn run_agent_child(
     child.run_id = uuid::Uuid::new_v4().to_string();
     child.event_tx = None;
     // The workspace's default model when the run's context carries none, as the llm step
-    // resolves it: an agent with no model of its own runs on it.
+    // resolves it: an agent with no model of its own runs on it. A default that cannot be read
+    // is not the step's failure (its agent may have its own model): warn and go on without
+    // one, as `resume_workflow_run` does.
     if child.default_model_settings.is_none() {
         match orchestrator.effective_default_model_settings(None).await {
             Ok(m) => child.default_model_settings = m,
-            Err(e) => return Ok(StepResult::failed(&format!("agent_run: {e}"))),
+            Err(e) => {
+                tracing::warn!(error = %e, step = %step_id, "agent step: no default model");
+            }
         }
     }
     if let Some(chain) = nested_chain {

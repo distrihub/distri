@@ -4,7 +4,9 @@
 //! The next step, `agent_run`, runs an agent with no model of its own: it must get the
 //! workspace's default model (here from the host's `ModelPolicy`), as the first segment
 //! would have, and the run completes. Before, the re-drive's context carried no default model
-//! and the step failed with "No model configured".
+//! and the step failed with "No model configured". Also: the re-drive's context itself carries
+//! the default (read once for the run, not per step); an agent with its own model keeps it;
+//! a run in another workspace never gets this one's default.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -95,8 +97,12 @@ impl LlmExecutorFactory for Factory {
     }
 }
 
-/// The host's per-workspace default model: `gpt-4.1-mini` for [`WS`] only.
-struct WorkspaceDefault;
+/// The host's per-workspace default model: `gpt-4.1-mini` for [`WS`] only; every workspace it
+/// is asked for is noted.
+#[derive(Default)]
+struct WorkspaceDefault {
+    asked: Mutex<Vec<String>>,
+}
 
 #[async_trait::async_trait]
 impl distri_types::ModelPolicy for WorkspaceDefault {
@@ -108,6 +114,7 @@ impl distri_types::ModelPolicy for WorkspaceDefault {
         workspace_id: &str,
         _secret_store: Option<&dyn distri_types::stores::SecretStore>,
     ) -> Option<ModelSettings> {
+        self.asked.lock().unwrap().push(workspace_id.to_string());
         (workspace_id == WS).then(|| ModelSettings {
             model: "gpt-4.1-mini".into(),
             inner: Default::default(),
@@ -117,21 +124,26 @@ impl distri_types::ModelPolicy for WorkspaceDefault {
 
 // ── harness ─────────────────────────────────────────────────────────────────
 
+/// Another workspace: the host keeps no default for it.
+const OTHER_WS: &str = "6f1c1d1e-0000-4000-8000-0000000000bb";
+
 struct Harness {
     orch: Arc<AgentOrchestrator>,
     store: Arc<InMemoryWorkflowStore>,
     script: Arc<Script>,
+    policy: Arc<WorkspaceDefault>,
 }
 
 async fn harness() -> Harness {
     let store = Arc::new(InMemoryWorkflowStore::new());
     let script = Arc::new(Script::default());
+    let policy = Arc::new(WorkspaceDefault::default());
     let orch = Arc::new(
         AgentOrchestratorBuilder::default()
             .with_store_config(test_store_config())
             .with_workflow_store(store.clone())
             .with_llm_executor_factory(Arc::new(Factory(script.clone())))
-            .with_model_policy(Arc::new(WorkspaceDefault))
+            .with_model_policy(policy.clone())
             .build()
             .await
             .unwrap(),
@@ -148,18 +160,22 @@ async fn harness() -> Harness {
         orch,
         store,
         script,
+        policy,
     }
 }
 
-/// A standard agent with no `[model_settings]`: it runs on the workspace's default.
-async fn register_writer(orch: &Arc<AgentOrchestrator>) {
-    let md = "---\nname = \"writer\"\ndescription = \"writes the reply\"\nmax_iterations = 4\n\
-              tool_format = \"provider\"\n---\nWrite the reply.\n";
-    let def = parse_agent_markdown_content(md).await.unwrap();
-    assert!(
-        def.model_settings.is_none(),
-        "the writer has no model of its own"
+/// A standard agent `name`; `model`: its own `[model_settings]`, else none (it runs on the
+/// workspace's default).
+async fn register_agent(orch: &Arc<AgentOrchestrator>, name: &str, model: Option<&str>) {
+    let own = model
+        .map(|m| format!("[model_settings]\nmodel = \"{m}\"\n"))
+        .unwrap_or_default();
+    let md = format!(
+        "---\nname = \"{name}\"\ndescription = \"writes the reply\"\nmax_iterations = 4\n\
+         tool_format = \"provider\"\n{own}---\nWrite the reply.\n"
     );
+    let def = parse_agent_markdown_content(&md).await.unwrap();
+    assert_eq!(def.model_settings.is_some(), model.is_some());
     orch.stores
         .agent_store
         .register(AgentConfig::StandardAgent(def))
@@ -167,22 +183,24 @@ async fn register_writer(orch: &Arc<AgentOrchestrator>) {
         .unwrap();
 }
 
-async fn register_desk(orch: &Arc<AgentOrchestrator>) {
+/// `desk`: a client tool step, then one `agent_run` step per agent in `agents`, in order.
+async fn register_desk(orch: &Arc<AgentOrchestrator>, agents: &[&str]) {
+    let mut steps = vec![json!({"id": "look", "label": "Look up",
+         "kind": {"type": "client_tool", "tool": "lookup_customer",
+                  "input": {"email": "{input.email}"}}})];
+    let mut after = "look".to_string();
+    for (i, agent) in agents.iter().enumerate() {
+        let id = format!("write{i}");
+        steps.push(json!({"id": id, "label": "Write", "depends_on": [after],
+             "kind": {"type": "agent_run", "agent_id": agent,
+                      "prompt": "Reply to {steps.look.name}"}}));
+        after = id;
+    }
     let def = WorkflowAgentDefinition {
         name: "desk".into(),
         description: "test".into(),
         version: "0.1.0".into(),
-        definition: json!({
-            "id": "desk",
-            "steps": [
-                {"id": "look", "label": "Look up",
-                 "kind": {"type": "client_tool", "tool": "lookup_customer",
-                          "input": {"email": "{input.email}"}}},
-                {"id": "write", "label": "Write", "depends_on": ["look"],
-                 "kind": {"type": "agent_run", "agent_id": "writer",
-                          "prompt": "Reply to {steps.look.name}"}}
-            ]
-        }),
+        definition: json!({"id": "desk", "steps": steps}),
         input_schema: None,
         triggers: vec![],
         channels: None,
@@ -220,23 +238,14 @@ async fn wait_ended(orch: &Arc<AgentOrchestrator>, task_id: &str) -> TaskStatus 
     status(orch, task_id).await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_re_driven_workflow_keeps_the_workspaces_default_model() {
-    let h = harness().await;
-    register_writer(&h.orch).await;
-    register_desk(&h.orch).await;
-    h.script
-        .answers
-        .lock()
-        .unwrap()
-        .push_back("Dear Ada".into());
-
-    // The run starts as a triggered run does, with no model in its context, and parks.
+/// Start `desk` in `workspace` as a triggered run does (no model in its context); it parks at
+/// the client tool. Returns the run's task id.
+async fn start(h: &Harness, workspace: &str) -> String {
     let mut ctx = ExecutorContext::default();
     ctx.orchestrator = Some(h.orch.clone());
     ctx.stores = Some(h.orch.stores.clone());
     ctx.agent_id = "desk".into();
-    ctx.workspace_id = Some(WS.into());
+    ctx.workspace_id = Some(workspace.into());
     ctx.user_id = "u-owner".into();
     ctx.task_id = uuid::Uuid::new_v4().to_string();
     ctx.thread_id = uuid::Uuid::new_v4().to_string();
@@ -251,16 +260,19 @@ async fn a_re_driven_workflow_keeps_the_workspaces_default_model() {
         .execute("desk", msg, Arc::new(ctx), None)
         .await
         .expect("workflow runs");
+    task
+}
+
+/// The client's result for the run's one open call: it re-drives the run. Waits for the end.
+async fn complete(h: &Harness, task: &str) -> TaskStatus {
     let calls: Vec<PendingCall> = h
         .orch
         .workflow_pending_calls
-        .list_pending(&pause_task_key(&task))
+        .list_pending(&pause_task_key(task))
         .await
         .unwrap();
     assert_eq!(calls.len(), 1, "parked at the client tool: {calls:?}");
     let call = calls.into_iter().next().unwrap();
-
-    // The client's result re-drives the run; the agent step runs on the workspace's default.
     let done = h
         .orch
         .clone()
@@ -275,8 +287,23 @@ async fn a_re_driven_workflow_keeps_the_workspaces_default_model() {
         .await
         .unwrap();
     assert_eq!(done, CompleteToolOutcome::Completed);
-    let ended = wait_ended(&h.orch, &task).await;
-    let write = h.store.get_step(&task, "write").await.unwrap();
+    wait_ended(&h.orch, task).await
+}
+
+fn models(h: &Harness) -> Vec<String> {
+    h.script.models.lock().unwrap().clone()
+}
+
+// ── tests ───────────────────────────────────────────────────────────────────
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_re_driven_workflow_keeps_the_workspaces_default_model() {
+    let h = harness().await;
+    register_agent(&h.orch, "writer", None).await;
+    register_desk(&h.orch, &["writer"]).await;
+    let task = start(&h, WS).await;
+    let ended = complete(&h, &task).await;
+    let write = h.store.get_step(&task, "write0").await.unwrap();
     assert_eq!(
         ended,
         TaskStatus::Completed,
@@ -285,8 +312,58 @@ async fn a_re_driven_workflow_keeps_the_workspaces_default_model() {
     let write = write.expect("the agent step ran");
     assert_eq!(write.status, TaskStatus::Completed, "{write:?}");
     assert_eq!(
-        h.script.models.lock().unwrap().as_slice(),
+        models(&h),
         ["gpt-4.1-mini".to_string()],
         "the writer ran once, on the workspace's default model"
+    );
+}
+
+/// The re-drive's own context carries the default (`resume_workflow_run`), not only each agent
+/// step's fallback: three model-less agent steps after the pause read the host's default once
+/// between them (the fallback alone would read it once per step).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_re_drive_reads_the_default_once_for_the_whole_run() {
+    let h = harness().await;
+    register_agent(&h.orch, "writer", None).await;
+    register_desk(&h.orch, &["writer", "writer", "writer"]).await;
+    let task = start(&h, WS).await;
+    let before = h.policy.asked.lock().unwrap().len();
+    assert_eq!(complete(&h, &task).await, TaskStatus::Completed);
+    let asked = h.policy.asked.lock().unwrap()[before..].to_vec();
+    assert_eq!(models(&h), vec!["gpt-4.1-mini".to_string(); 3]);
+    assert!(
+        asked.len() < 3,
+        "the re-drive reads the default for the run, not each step: {asked:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_with_its_own_model_keeps_it_after_a_re_drive() {
+    let h = harness().await;
+    register_agent(&h.orch, "writer", Some("own-model")).await;
+    register_desk(&h.orch, &["writer"]).await;
+    let task = start(&h, WS).await;
+    assert_eq!(complete(&h, &task).await, TaskStatus::Completed);
+    assert_eq!(models(&h), ["own-model".to_string()]);
+}
+
+/// The default is the run's own workspace's: a run in another workspace, for which the host
+/// keeps none, never gets this one's.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_workspace_gets_nothing_from_this_ones_default() {
+    let h = harness().await;
+    register_agent(&h.orch, "writer", None).await;
+    register_desk(&h.orch, &["writer"]).await;
+    let task = start(&h, OTHER_WS).await;
+    let ended = complete(&h, &task).await;
+    let asked = h.policy.asked.lock().unwrap().clone();
+    assert!(
+        asked.iter().any(|w| w == OTHER_WS) && !asked.iter().any(|w| w == WS),
+        "only the run's own workspace is asked: {asked:?}"
+    );
+    assert!(
+        !models(&h).iter().any(|m| m == "gpt-4.1-mini"),
+        "{ended:?}: {:?}",
+        models(&h)
     );
 }
