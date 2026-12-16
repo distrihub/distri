@@ -3103,16 +3103,243 @@ fn a_resume_by_another_member_keeps_what_the_run_stored() {
 
     // A run that stored nothing: its owner comes from the task row.
     let p2 = principal("u-2", "k-2");
+    let in_person = RunPrincipal {
+        api_key_id: None,
+        token_type: Some("main".into()),
+        ..p2.clone()
+    };
     assert!(!crate::durable::may_continue_without_inputs(
         Some("u-1"),
-        &p2
+        &in_person
     ));
     assert!(crate::durable::may_continue_without_inputs(
         Some("u-2"),
-        &p2
+        &in_person
     ));
     assert!(crate::durable::may_continue_without_inputs(None, &p2));
     assert_eq!(crate::durable::actor_of(&p2), "user:u-2");
+}
+
+/// The default rule for a run that stored no inputs: a user continues it only acting in
+/// person; each credential issued on its behalf is refused on its own; an end user
+/// continues it by its key.
+#[test]
+fn continuing_without_inputs_by_default_needs_the_starter_in_person() {
+    use distri_types::durable::RunPrincipal;
+    let owner = RunPrincipal {
+        user_id: "u-1".into(),
+        workspace_id: Some("ws".into()),
+        auth_scope: Some("workspace".into()),
+        token_type: Some("main".into()),
+        ..Default::default()
+    };
+    let may = |p: &RunPrincipal| crate::durable::may_continue_without_inputs(Some("u-1"), p);
+
+    assert!(may(&owner), "the starter in person");
+    assert!(
+        may(&RunPrincipal {
+            auth_scope: None,
+            ..owner.clone()
+        }),
+        "no scope recorded"
+    );
+    assert!(
+        !crate::durable::may_continue_without_inputs(Some("u-2"), &owner),
+        "another user in person"
+    );
+
+    // One field at a time.
+    let refused: Vec<(&str, RunPrincipal)> = vec![
+        (
+            "no token type recorded",
+            RunPrincipal {
+                token_type: None,
+                ..owner.clone()
+            },
+        ),
+        (
+            "a run token",
+            RunPrincipal {
+                token_type: Some("short".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "a refresh token",
+            RunPrincipal {
+                token_type: Some("refresh".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "an unknown token type",
+            RunPrincipal {
+                token_type: Some("other".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "an end-user scope",
+            RunPrincipal {
+                auth_scope: Some("user".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "an unknown scope",
+            RunPrincipal {
+                auth_scope: Some("other".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "an end user's key",
+            RunPrincipal {
+                identity: distri_types::RunIdentity::end_user("eu-1"),
+                ..owner.clone()
+            },
+        ),
+        (
+            "an end user's external id",
+            RunPrincipal {
+                end_user_external_id: Some("ext-1".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "a public (embed) client",
+            RunPrincipal {
+                public_client_id: Some("pc-1".into()),
+                ..owner.clone()
+            },
+        ),
+        (
+            "an API key",
+            RunPrincipal {
+                api_key_id: Some("k-1".into()),
+                ..owner.clone()
+            },
+        ),
+    ];
+    for (what, p) in &refused {
+        assert!(!may(p), "{what} carrying the starter's user id");
+    }
+
+    // An end user who started the run continues it by its key; another end user does not.
+    let end_user = RunPrincipal {
+        auth_scope: Some("user".into()),
+        token_type: Some("short".into()),
+        identity: distri_types::RunIdentity::end_user("eu-1"),
+        ..owner.clone()
+    };
+    assert!(crate::durable::may_continue_without_inputs(
+        Some("eu-1"),
+        &end_user
+    ));
+    assert!(!crate::durable::may_continue_without_inputs(
+        Some("eu-2"),
+        &end_user
+    ));
+    // A row that names no starter leaves it to the request.
+    assert!(crate::durable::may_continue_without_inputs(None, &end_user));
+}
+
+/// Through the service: the default rule needs the host's token fields, and a host that
+/// implements `ResumeHook::continues_in_person` decides with the task row and the principal.
+#[tokio::test]
+async fn continuing_without_inputs_asks_the_host() {
+    struct RefuseAll(Mutex<Vec<(Option<String>, String)>>);
+    #[async_trait::async_trait]
+    impl crate::durable::ResumeHook for RefuseAll {
+        async fn continues_in_person(
+            &self,
+            task: &distri_types::Task,
+            request: &distri_types::durable::RunPrincipal,
+        ) -> bool {
+            self.0
+                .lock()
+                .unwrap()
+                .push((task.started_by.clone(), request.user_id.clone()));
+            false
+        }
+    }
+    struct InPerson;
+    #[async_trait::async_trait]
+    impl crate::durable::ResumeHook for InPerson {
+        async fn on_store_inputs(&self, inputs: &mut distri_types::durable::RunInputs) {
+            inputs.principal.token_type = Some("main".into());
+            inputs.principal.auth_scope = Some("workspace".into());
+        }
+    }
+    async fn row(h: &Harness, task_id: &str, started_by: &str) {
+        h.orch
+            .stores
+            .task_store
+            .create_task(
+                distri_types::stores::CreateTaskInput::local(h.thread_id.clone())
+                    .with_id(task_id)
+                    .with_fields(distri_types::TaskFields {
+                        started_by: Some(started_by.into()),
+                        ..Default::default()
+                    }),
+            )
+            .await
+            .expect("task row");
+    }
+    async fn send(h: &Harness, task_id: &str) -> Result<(), String> {
+        let req = request(
+            "message/stream",
+            &h.thread_id,
+            Some(task_id),
+            json!([{ "kind": "text", "text": "go" }]),
+        );
+        h.service
+            .prepare_streaming_session(service_request(h, req))
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    // The default rule, with a host that records no token fields: refused, even on the
+    // request's (`u-1`) own row.
+    let h = harness(ScriptedLlm::new(vec![final_answer("one")]), Opts::default()).await;
+    row(&h, "t-own", "u-1").await;
+    let err = send(&h, "t-own").await.expect_err("no token type recorded");
+    assert!(err.contains("stored nothing to continue from"), "{err}");
+
+    // The default rule, with a host that fills them for a person: its own row, not another
+    // user's.
+    let h = harness(
+        ScriptedLlm::new(vec![final_answer("one")]),
+        Opts {
+            resume_hook: Some(Arc::new(InPerson)),
+            ..Default::default()
+        },
+    )
+    .await;
+    row(&h, "t-other", "u-2").await;
+    let err = send(&h, "t-other").await.expect_err("another user's run");
+    assert!(err.contains("stored nothing to continue from"), "{err}");
+    row(&h, "t-own", "u-1").await;
+    send(&h, "t-own").await.expect("its own run");
+
+    // A host that refuses: the starter's own id is not enough, and the host saw the row.
+    let hook = Arc::new(RefuseAll(Mutex::new(vec![])));
+    let h = harness(
+        ScriptedLlm::new(vec![final_answer("one")]),
+        Opts {
+            resume_hook: Some(hook.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    row(&h, "t-own", "u-1").await;
+    let err = send(&h, "t-own").await.expect_err("the host refused");
+    assert!(err.contains("stored nothing to continue from"), "{err}");
+    assert_eq!(
+        *hook.0.lock().unwrap(),
+        vec![(Some("u-1".to_string()), "u-1".to_string())]
+    );
 }
 
 /// T7314 (fresh review): the starter resumes with another key (here a narrower caller); the
