@@ -280,22 +280,7 @@ impl AgentLoop {
             // Check cancellation signal between iterations for cooperative abort
             if let Some(ref signal) = context.cancellation_signal {
                 if signal.is_cancelled().await {
-                    tracing::info!(
-                        "Agent loop cancelled for task_id: {}, agent_id: {}",
-                        context.task_id,
-                        context.agent_id
-                    );
-                    context
-                        .update_status(crate::types::TaskStatus::Canceled)
-                        .await;
-                    context
-                        .emit(AgentEventType::RunError {
-                            message: "Task cancelled".to_string(),
-                            code: Some("CANCELLED".to_string()),
-                            usage: Some(context.get_step_usage().await),
-                        })
-                        .await;
-                    return Err(AgentError::Canceled);
+                    return Err(end_canceled(&context).await);
                 }
             }
 
@@ -528,12 +513,21 @@ impl AgentLoop {
 
             self.hooks.on_step_start(&step).await?;
 
+            // The plan may have come back after the task was stopped: run
+            // none of its tools (distri#241).
+            if context.is_canceled().await {
+                return Err(end_canceled(&context).await);
+            }
+
             let result = match self
                 .executor
                 .execute_step_stream(&step, context.clone())
                 .await
             {
                 Ok(result) => result,
+                // Canceled under the step (distri#241): the run ends Canceled
+                // with its one CANCELLED event (`run_until_cancelled`).
+                Err(AgentError::Canceled) => return Err(end_canceled(&context).await),
                 Err(e) => {
                     // Emit RunError event for critical failures like LLM errors
                     tracing::error!("Step execution failed: {}", e);
@@ -1160,4 +1154,28 @@ impl AgentLoop {
 
         Ok(())
     }
+}
+
+/// End a canceled run: the task is recorded Canceled and its one terminal
+/// `RunError { code: CANCELLED }` goes out (once: a run seen canceled
+/// twice emits it once).
+async fn end_canceled(context: &Arc<ExecutorContext>) -> AgentError {
+    if context.get_status().await != Some(crate::types::TaskStatus::Canceled) {
+        tracing::info!(
+            "Agent loop cancelled for task_id: {}, agent_id: {}",
+            context.task_id,
+            context.agent_id
+        );
+        context
+            .update_status(crate::types::TaskStatus::Canceled)
+            .await;
+        context
+            .emit(AgentEventType::RunError {
+                message: "Task cancelled".to_string(),
+                code: Some("CANCELLED".to_string()),
+                usage: Some(context.get_step_usage().await),
+            })
+            .await;
+    }
+    AgentError::Canceled
 }

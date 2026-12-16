@@ -415,6 +415,17 @@ pub struct MessageFilter {
 }
 
 // Task Store trait for A2A task management
+/// What [`TaskStore::update_task_status_unless_canceled`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusWrite {
+    /// The status was written.
+    Written,
+    /// The task is canceled: nothing was written.
+    Canceled,
+    /// No such task (in the caller's scope): nothing was written.
+    Missing,
+}
+
 #[async_trait]
 pub trait TaskStore: Send + Sync {
     /// Build (but do not persist) a Task row from a [`CreateTaskInput`]. The
@@ -466,6 +477,24 @@ pub trait TaskStore: Send + Sync {
     async fn create_task(&self, input: CreateTaskInput) -> anyhow::Result<Task>;
     async fn get_task(&self, task_id: &str) -> anyhow::Result<Option<Task>>;
     async fn update_task_status(&self, task_id: &str, status: TaskStatus) -> anyhow::Result<()>;
+    /// Set the status unless the task is `Canceled`: a stopped task is not
+    /// moved to Completed, Failed or anything else by the run it stopped
+    /// (distri#241). A store with a database does it in one conditional
+    /// `UPDATE`; this default reads, then writes.
+    async fn update_task_status_unless_canceled(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+    ) -> anyhow::Result<StatusWrite> {
+        match self.get_task(task_id).await? {
+            None => Ok(StatusWrite::Missing),
+            Some(t) if t.status == TaskStatus::Canceled => Ok(StatusWrite::Canceled),
+            Some(_) => {
+                self.update_task_status(task_id, status).await?;
+                Ok(StatusWrite::Written)
+            }
+        }
+    }
     async fn add_event_to_task(&self, task_id: &str, event: AgentEvent) -> anyhow::Result<()>;
     async fn add_message_to_task(&self, task_id: &str, message: &Message) -> anyhow::Result<()>;
     async fn cancel_task(&self, task_id: &str) -> anyhow::Result<Task>;

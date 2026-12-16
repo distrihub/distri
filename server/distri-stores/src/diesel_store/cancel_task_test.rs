@@ -110,4 +110,73 @@ mod tests {
             .expect("cancel idempotent");
         assert_eq!(after_second.status, TaskStatus::Canceled);
     }
+
+    /// distri#241: the status write of a run never moves a canceled task, in one
+    /// conditional statement; it says whether it wrote, refused (canceled) or
+    /// found no task.
+    #[tokio::test]
+    async fn update_task_status_unless_canceled_outcomes() {
+        use distri_types::stores::StatusWrite;
+        let store = test_store().await;
+        let thread_store = store.thread_store();
+        let task_store = store.task_store();
+        let thread = thread_store
+            .create_thread(CreateThreadRequest {
+                agent_id: "test-agent".to_string(),
+                title: None,
+                thread_id: None,
+                attributes: None,
+                user_id: None,
+                external_id: None,
+                channel_id: None,
+            })
+            .await
+            .expect("create thread");
+        let running = format!("task-{}", uuid::Uuid::new_v4());
+        let canceled = format!("task-{}", uuid::Uuid::new_v4());
+        for id in [&running, &canceled] {
+            task_store
+                .create_task(
+                    CreateTaskInput::local(&thread.id)
+                        .with_id(id)
+                        .with_status(TaskStatus::Running),
+                )
+                .await
+                .expect("create task");
+        }
+        task_store
+            .update_task_status(&canceled, TaskStatus::Canceled)
+            .await
+            .expect("cancel");
+
+        assert_eq!(
+            task_store
+                .update_task_status_unless_canceled(&running, TaskStatus::Completed)
+                .await
+                .unwrap(),
+            StatusWrite::Written
+        );
+        assert_eq!(
+            task_store.get_task(&running).await.unwrap().unwrap().status,
+            TaskStatus::Completed
+        );
+        assert_eq!(
+            task_store
+                .update_task_status_unless_canceled(&canceled, TaskStatus::Completed)
+                .await
+                .unwrap(),
+            StatusWrite::Canceled
+        );
+        assert_eq!(
+            task_store.get_task(&canceled).await.unwrap().unwrap().status,
+            TaskStatus::Canceled
+        );
+        assert_eq!(
+            task_store
+                .update_task_status_unless_canceled("no-such-task", TaskStatus::Completed)
+                .await
+                .unwrap(),
+            StatusWrite::Missing
+        );
+    }
 }

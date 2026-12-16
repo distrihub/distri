@@ -35,6 +35,10 @@ const AGENT: &str = "durable_agent";
 // ── scripted LLM ─────────────────────────────────────────────────────────────
 
 type Hook = Box<dyn Fn(usize, &Arc<ExecutorContext>) + Send + Sync>;
+/// Awaited before call `n` is answered: what happens while the model works.
+type AsyncHook = Box<
+    dyn Fn(usize, Arc<ExecutorContext>) -> futures::future::BoxFuture<'static, ()> + Send + Sync,
+>;
 
 /// A `MockLLMScenario::Custom` script that records what each call was sent.
 struct ScriptedLlm {
@@ -47,6 +51,7 @@ struct ScriptedLlm {
     /// context's user.
     who: Mutex<Vec<(Option<String>, String)>>,
     hook: Option<Hook>,
+    during: Option<AsyncHook>,
 }
 
 impl std::fmt::Debug for ScriptedLlm {
@@ -67,6 +72,7 @@ impl ScriptedLlm {
             seen: Mutex::new(Vec::new()),
             who: Mutex::new(Vec::new()),
             hook: None,
+            during: None,
         }
     }
     fn calls(&self) -> usize {
@@ -109,6 +115,9 @@ impl LLMExecutorTrait for ScriptedExec {
         ));
         if let Some(hook) = &self.0.hook {
             hook(n, &context);
+        }
+        if let Some(during) = &self.0.during {
+            during(n, context.clone()).await;
         }
         let r = self.execute(messages).await?;
         Ok(StreamResult {
@@ -268,6 +277,8 @@ struct Opts {
     late_orch: Option<Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>>,
     /// The host says the caller is not a person (a run's own token).
     not_a_person: bool,
+    /// The pending-call store the durable runtime uses, over `store`.
+    pending_calls: Option<Arc<dyn distri_types::PendingCallStore>>,
     /// The host's resume hook (overrides `not_a_person`).
     resume_hook: Option<Arc<dyn crate::durable::ResumeHook>>,
 }
@@ -312,6 +323,7 @@ impl Default for Opts {
             store: None,
             late_orch: None,
             not_a_person: false,
+            pending_calls: None,
             resume_hook: None,
         }
     }
@@ -339,7 +351,9 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
     if opts.durable {
         builder = builder.with_durable_runtime(DurableRuntime::new(
             Arc::new(store.clone()),
-            Arc::new(store.clone()),
+            opts.pending_calls
+                .clone()
+                .unwrap_or_else(|| Arc::new(store.clone()) as Arc<dyn distri_types::PendingCallStore>),
             Arc::new(distri_stores::InProcessWakeNotifier::new()),
             if let Some(hook) = opts.resume_hook.clone() {
                 hook
@@ -1970,6 +1984,448 @@ async fn s43_ask_user_is_refused_without_durable_runs() {
 }
 
 // Keep the unused-import lint quiet for helpers some scenarios skip.
+// ── distri#241: Stop refuses in-flight results and late tool calls ──────────
+
+/// Two servers on one database and one durable store: `a` runs the task,
+/// `b` takes the cancel (as `POST /v1/tasks/{id}/cancel` landing on another
+/// node). `a`'s first model call is in flight when `b` cancels: `a`'s
+/// cancellation signal never fires, only the task's row says it is stopped.
+async fn stopped_while_the_model_works(
+    responses: Vec<LLMResponse>,
+) -> (Harness, Harness, String, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let mut cfg = test_store_config();
+    cfg.session.ephemeral = false;
+    cfg.session.db_config = cfg.metadata.db_config.clone();
+    let store = distri_stores::InMemoryDurableStore::new();
+    let other: Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>> = Default::default();
+    let canceler = other.clone();
+    let mut llm = ScriptedLlm::new(responses);
+    llm.during = Some(Box::new(move |n, ctx: Arc<ExecutorContext>| {
+        let canceler = canceler.clone();
+        Box::pin(async move {
+            if n == 1 {
+                let b = canceler.get().expect("server b").clone();
+                b.cancel_task(&ctx.task_id).await.expect("cancel on b");
+            }
+        })
+    }));
+    let b = harness(
+        ScriptedLlm::new(vec![]),
+        Opts {
+            store_config: Some(cfg.clone()),
+            store: Some(store.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let _ = other.set(b.orch.clone());
+    let a = harness(
+        llm,
+        Opts {
+            store_config: Some(cfg),
+            store: Some(store),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, frames) = start(&a, "go").await;
+    run_ended_or_parked(&a, &task_id, &frames).await;
+    (a, b, task_id, frames)
+}
+
+/// Until the run has ended (its stream closed) or parked, for at most 10 s:
+/// the assertions that follow say what went wrong. Without the fix the run
+/// can hang (its queue entry is gone with the cancel), and a red run then
+/// fails on what landed (a call left pending, a stored step), not on a
+/// timeout.
+async fn run_ended_or_parked(
+    h: &Harness,
+    task_id: &str,
+    frames: &Arc<Mutex<Vec<serde_json::Value>>>,
+) {
+    for _ in 0..1000 {
+        let closed = frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|f| f["stream"] == "closed");
+        if closed || count(&events(h, task_id).await, is_parked) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The task's stored step results (scratchpad `Execution` entries).
+async fn stored_steps(h: &Harness, task_id: &str) -> usize {
+    h.orch
+        .stores
+        .scratchpad_store
+        .get_entries(&h.thread_id, task_id, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.entry_type,
+                distri_types::ScratchpadEntryType::Execution(_)
+            )
+        })
+        .count()
+}
+
+/// distri#241 (1): a step in flight when the task is canceled stores
+/// nothing and runs none of its tools: its model reply (a server tool call)
+/// comes back after the cancel. The task stays Canceled, one CANCELLED end.
+#[tokio::test]
+async fn t241_in_flight_step_stores_no_result_after_cancel() {
+    let (a, _b, task_id, _frames) =
+        stopped_while_the_model_works(vec![call("call_echo", "echo", json!({}))]).await;
+
+    assert_eq!(a.llm.calls(), 1);
+    assert_eq!(status(&a, &task_id).await, TaskStatus::Canceled);
+    assert_eq!(stored_steps(&a, &task_id).await, 0, "no step result stored");
+    let ev = events(&a, &task_id).await;
+    assert_eq!(
+        count(&ev, |e| matches!(
+            e,
+            AgentEventType::ToolExecutionStart { .. }
+        )),
+        0,
+        "the step's tool did not run"
+    );
+    assert_eq!(count(&ev, is_finished), 0, "a canceled run does not finish");
+    assert_eq!(
+        count(&ev, |e| matches!(
+            e,
+            AgentEventType::RunError { code: Some(c), .. } if c == "CANCELLED"
+        )),
+        1,
+        "one CANCELLED end"
+    );
+    assert_eq!(count(&ev, is_error), 1, "and no other error");
+}
+
+/// distri#241 (2): the step in flight when the task is canceled opens no
+/// pending call: a client tool call it makes after the cancel is never
+/// recorded, the run does not park, and a `complete-tool` for it is refused.
+#[tokio::test]
+async fn t241_no_pending_call_opened_after_cancel() {
+    let (a, b, task_id, _frames) =
+        stopped_while_the_model_works(vec![call("call_pick", "pick", json!({}))]).await;
+
+    assert_eq!(status(&a, &task_id).await, TaskStatus::Canceled);
+    use distri_types::PendingCallStore;
+    assert!(
+        a.store.get("call_pick").await.unwrap().is_none(),
+        "no pending call opened after the cancel"
+    );
+    let ev = events(&a, &task_id).await;
+    assert_eq!(count(&ev, is_parked), 0, "a canceled run does not park");
+    assert_eq!(
+        count(&ev, |e| matches!(e, AgentEventType::ToolCalls { .. })),
+        0,
+        "no client was told to run the call"
+    );
+    for orch in [&a.orch, &b.orch] {
+        let late = orch
+            .clone()
+            .complete_tool_call("call_pick", pick_result("call_pick", "x"))
+            .await;
+        assert!(late.is_err(), "complete-tool refused, got {late:?}");
+    }
+    assert_eq!(status(&a, &task_id).await, TaskStatus::Canceled);
+    assert_eq!(stored_steps(&a, &task_id).await, 0);
+}
+
+/// distri#241 (2): a pending call still `pending` on a canceled task (one
+/// opened after `cancel_for_task` ran) is refused by `complete-tool`: 409
+/// closed, the call is closed with the task, nothing is stored and the task
+/// is not resumed.
+#[tokio::test]
+async fn t241_complete_tool_refused_for_a_call_of_a_canceled_task() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({})),
+            final_answer("should not run"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "pick").await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    wait_for("park", || async {
+        h.store
+            .get_entry_sync(&task_id)
+            .is_some_and(|e| e.waiting_on.is_some())
+    })
+    .await;
+    let steps_before = stored_steps(&h, &task_id).await;
+    // The row is canceled; the call was not closed with it (it was opened
+    // after `cancel_for_task`).
+    h.orch
+        .stores
+        .task_store
+        .cancel_task_cascade(&task_id)
+        .await
+        .unwrap();
+    use distri_types::PendingCallStore;
+    assert_eq!(
+        h.store.get("call_pick").await.unwrap().unwrap().status,
+        PendingStatus::Pending
+    );
+
+    let late = h
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "x"))
+        .await;
+    let err = late.unwrap_err();
+    assert!(matches!(err, CompleteToolError::Closed(_)), "got {err:?}");
+    assert_eq!(err.http_status(), 409);
+    assert_eq!(
+        h.store.get("call_pick").await.unwrap().unwrap().status,
+        PendingStatus::Canceled,
+        "the call is closed with its task"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.llm.calls(), 1, "a canceled task is not resumed");
+    assert_eq!(status(&h, &task_id).await, TaskStatus::Canceled);
+    assert_eq!(stored_steps(&h, &task_id).await, steps_before);
+}
+
+/// distri#241 (2): `/answer` to a question of a canceled task is refused too.
+#[tokio::test]
+async fn t241_answer_refused_for_a_question_of_a_canceled_task() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call(
+                "call_ask",
+                "ask_user",
+                json!({"question": "Which?", "choices": ["a", "b"]}),
+            ),
+            final_answer("should not run"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "ask").await;
+    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    h.orch
+        .stores
+        .task_store
+        .cancel_task_cascade(&task_id)
+        .await
+        .unwrap();
+    let answer = crate::durable::PendingAnswer {
+        choice: Some("a".into()),
+        ..Default::default()
+    };
+    let late = h
+        .orch
+        .clone()
+        .answer_pending_call("call_ask", &answer)
+        .await;
+    let err = late.unwrap_err();
+    assert_eq!(err.http_status(), 409, "got {err:?}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.llm.calls(), 1, "a canceled task is not resumed");
+    assert_eq!(status(&h, &task_id).await, TaskStatus::Canceled);
+}
+
+/// distri#241 (2), durable runs off: the in-memory wait of a canceled task
+/// takes no result either.
+#[tokio::test]
+async fn t241_complete_tool_refused_for_a_canceled_task_without_durable_runs() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({})),
+            final_answer("should not run"),
+        ]),
+        Opts {
+            durable: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, _frames) = start(&h, "pick").await;
+    use distri_types::stores::ExternalToolCallsStore as _;
+    // The call is waited on in memory once it is registered (the task's
+    // status write races the registration; it is not what is tested here).
+    wait_for("the call to be registered", || async {
+        h.orch
+            .stores
+            .external_tool_calls_store
+            .pending_task_id("call_pick")
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+    })
+    .await;
+    h.orch
+        .stores
+        .task_store
+        .cancel_task_cascade(&task_id)
+        .await
+        .unwrap();
+    let late = h
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "x"))
+        .await;
+    let err = late.unwrap_err();
+    assert!(matches!(err, CompleteToolError::Closed(_)), "got {err:?}");
+    assert_eq!(status(&h, &task_id).await, TaskStatus::Canceled);
+}
+
+/// A pending-call store whose first `create` is preceded by a cancel on
+/// another server: the cancel's `cancel_for_task` runs before the call
+/// exists (the race in distri#241 gap 2).
+struct CancelBeforeCreate {
+    inner: distri_stores::InMemoryDurableStore,
+    canceler: Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+use distri_types::PendingCallStore as _;
+
+#[async_trait::async_trait]
+impl distri_types::PendingCallStore for CancelBeforeCreate {
+    async fn create(&self, call: distri_types::NewPendingCall) -> anyhow::Result<()> {
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let b = self.canceler.get().expect("server b").clone();
+            b.cancel_task(&call.task_id).await?;
+        }
+        self.inner.create(call).await
+    }
+    async fn complete(
+        &self,
+        id: &str,
+        result: distri_types::CallResult,
+        by: &str,
+    ) -> anyhow::Result<distri_types::CompleteOutcome> {
+        self.inner.complete(id, result, by).await
+    }
+    async fn close(
+        &self,
+        id: &str,
+        status: PendingStatus,
+        result: distri_types::CallResult,
+    ) -> anyhow::Result<distri_types::CompleteOutcome> {
+        self.inner.close(id, status, result).await
+    }
+    async fn get(&self, id: &str) -> anyhow::Result<Option<distri_types::PendingCall>> {
+        self.inner.get(id).await
+    }
+    async fn list_pending(&self, task_id: &str) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.list_pending(task_id).await
+    }
+    async fn list_for_task(&self, task_id: &str) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.list_for_task(task_id).await
+    }
+    async fn list_pending_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.list_pending_for_thread(thread_id).await
+    }
+    async fn expire_due(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<distri_types::PendingCall>> {
+        self.inner.expire_due(now).await
+    }
+    async fn cancel_for_task(&self, task_id: &str) -> anyhow::Result<usize> {
+        self.inner.cancel_for_task(task_id).await
+    }
+    async fn claim_client(
+        &self,
+        id: &str,
+        instance: &str,
+        lease: Duration,
+    ) -> anyhow::Result<distri_types::ClientClaimOutcome> {
+        self.inner.claim_client(id, instance, lease).await
+    }
+}
+
+/// distri#241 (2), the race: the model has planned a client tool call and
+/// the step is opening it when the task is canceled on another server, so
+/// the cancel closes the task's calls before this one exists. The step
+/// reads the task again after opening its calls: the call ends canceled, no
+/// client is told to run it, the run does not park, and `complete-tool` is
+/// refused.
+#[tokio::test]
+async fn t241_a_call_opened_while_the_cancel_runs_is_closed() {
+    let mut cfg = test_store_config();
+    cfg.session.ephemeral = false;
+    cfg.session.db_config = cfg.metadata.db_config.clone();
+    let store = distri_stores::InMemoryDurableStore::new();
+    let canceler: Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>> = Default::default();
+    let b = harness(
+        ScriptedLlm::new(vec![]),
+        Opts {
+            store_config: Some(cfg.clone()),
+            store: Some(store.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let _ = canceler.set(b.orch.clone());
+    let a = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({})),
+            final_answer("should not run"),
+        ]),
+        Opts {
+            store_config: Some(cfg),
+            store: Some(store.clone()),
+            pending_calls: Some(Arc::new(CancelBeforeCreate {
+                inner: store.clone(),
+                canceler,
+                fired: Default::default(),
+            })),
+            ..Default::default()
+        },
+    )
+    .await;
+    let (task_id, frames) = start(&a, "pick").await;
+    run_ended_or_parked(&a, &task_id, &frames).await;
+
+    use distri_types::PendingCallStore;
+    assert_eq!(
+        store.get("call_pick").await.unwrap().expect("the call was opened").status,
+        PendingStatus::Canceled,
+        "the call opened after the cancel's cancel_for_task is closed"
+    );
+    assert_eq!(status(&a, &task_id).await, TaskStatus::Canceled);
+    let ev = events(&a, &task_id).await;
+    assert_eq!(count(&ev, is_parked), 0, "a canceled run does not park");
+    assert_eq!(
+        count(&ev, |e| matches!(e, AgentEventType::ToolCalls { .. })),
+        0,
+        "no client was told to run the call"
+    );
+    assert_eq!(
+        count(&ev, |e| matches!(
+            e,
+            AgentEventType::RunError { code: Some(c), .. } if c == "CANCELLED"
+        )),
+        1
+    );
+    let late = a
+        .orch
+        .clone()
+        .complete_tool_call("call_pick", pick_result("call_pick", "x"))
+        .await;
+    assert!(
+        matches!(late, Err(CompleteToolError::Closed(_))),
+        "complete-tool refused, got {late:?}"
+    );
+    assert_eq!(a.llm.calls(), 1);
+    assert_eq!(stored_steps(&a, &task_id).await, 0);
+}
+
 #[allow(dead_code)]
 fn _unused(_: AgentEvent) {}
 

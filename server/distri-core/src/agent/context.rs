@@ -121,6 +121,10 @@ pub struct ExecutorContext {
     pub usage: Arc<RwLock<ContextUsage>>,
     pub current_plan: Arc<RwLock<Option<AgentPlan>>>,
     pub task_status: Arc<RwLock<Option<crate::types::TaskStatus>>>,
+    /// The task id once [`Self::is_canceled`] has seen it canceled: a stop
+    /// is final, so later checks read no row (keyed by task id, since
+    /// child contexts share it).
+    pub canceled_seen: Arc<std::sync::OnceLock<String>>,
     pub final_result: Arc<RwLock<Option<Value>>>,
     pub current_step_id: Arc<RwLock<Option<String>>>,
     pub current_message_id: Arc<RwLock<Option<String>>>,
@@ -301,6 +305,7 @@ impl Default for ExecutorContext {
             usage: Arc::default(),
             current_plan: Arc::new(RwLock::new(None)),
             task_status: Arc::new(RwLock::new(None)),
+            canceled_seen: Arc::default(),
             final_result: Arc::new(RwLock::new(None)),
             current_step_id: Arc::new(RwLock::new(None)),
             current_message_id: Arc::new(RwLock::new(None)),
@@ -1011,9 +1016,39 @@ impl ExecutorContext {
         format!("{}/{}", usage.current_iteration, max_iterations)
     }
 
-    /// Convenience method to add a message to the task store
+    /// Whether this task is stopped: its cancellation signal fired or its row
+    /// is `Canceled`. A step already in flight when the task is canceled
+    /// asks this before each write, so its results never land in the
+    /// task's history after the stop (distri#241). The row covers a cancel
+    /// whose signal did not reach this node.
+    pub async fn is_canceled(&self) -> bool {
+        if self.canceled_seen.get() == Some(&self.task_id) {
+            return true;
+        }
+        let canceled = match &self.cancellation_signal {
+            Some(signal) if signal.is_cancelled().await => true,
+            _ => match &self.orchestrator {
+                Some(orchestrator) => orchestrator.task_is_canceled(&self.task_id).await,
+                None => false,
+            },
+        };
+        if canceled {
+            let _ = self.canceled_seen.set(self.task_id.clone());
+        }
+        canceled
+    }
+
+    /// Convenience method to add a message to the task store. Nothing is
+    /// written once the task is canceled ([`Self::is_canceled`]).
     /// Note: Caller must ensure task-local tenant context is set at service boundary
     pub async fn save_message(&self, message: &Message) {
+        if self.is_canceled().await {
+            tracing::info!(
+                task_id = %self.task_id,
+                "task canceled: message not saved"
+            );
+            return;
+        }
         if let Some(orchestrator) = &self.orchestrator {
             tracing::debug!(
                 "Saving message to thread_id: {}, task_id: {}, user_id: {}, workspace_id: {:?}",
@@ -1052,13 +1087,44 @@ impl ExecutorContext {
                 self.task_id
             );
 
-            // Update the task status in the store
-            if let Err(e) = orchestrator
-                .update_task_status(&self.task_id, status.clone())
-                .await
-            {
-                tracing::error!("Failed to update task status to {:?}: {}", status, e);
-                return;
+            // A canceled task stays canceled: the step in flight when it was
+            // stopped does not move it to Completed, Failed or InputRequired
+            // (distri#241). One conditional write, no read.
+            let task_store = orchestrator.stores.task_store.clone();
+            use distri_types::stores::StatusWrite;
+            let written = if status == crate::types::TaskStatus::Canceled {
+                task_store
+                    .update_task_status(&self.task_id, status.clone())
+                    .await
+                    .map(|_| StatusWrite::Written)
+            } else {
+                task_store
+                    .update_task_status_unless_canceled(&self.task_id, status.clone())
+                    .await
+            };
+            match written {
+                Err(e) => {
+                    tracing::error!("Failed to update task status to {:?}: {}", status, e);
+                    return;
+                }
+                Ok(StatusWrite::Canceled) => {
+                    tracing::info!(
+                        task_id = %self.task_id,
+                        "task canceled: status {:?} not recorded",
+                        status
+                    );
+                    return;
+                }
+                // No row (a context with no stored task): nothing to write,
+                // the run's own status is still kept, as before.
+                Ok(StatusWrite::Missing) => {
+                    tracing::debug!(
+                        task_id = %self.task_id,
+                        "no task row: status {:?} kept in memory only",
+                        status
+                    );
+                }
+                Ok(StatusWrite::Written) => {}
             }
 
             tracing::debug!(
@@ -1439,6 +1505,7 @@ impl ExecutorContext {
             usage: self.usage.clone(),          // New usage tracking
             current_plan: self.current_plan.clone(), // Arc::clone
             task_status: self.task_status.clone(), // Arc::clone
+            canceled_seen: self.canceled_seen.clone(),
             final_result: self.final_result.clone(), // Arc::clone
             current_step_id: self.current_step_id.clone(), // Arc::clone
             current_message_id: self.current_message_id.clone(), // Arc::clone
@@ -1624,6 +1691,15 @@ impl ExecutorContext {
         result: &ExecutionResult,
         entry_kind: &str,
     ) -> Result<(), AgentError> {
+        // The step in flight when the task was canceled stores nothing.
+        if self.is_canceled().await {
+            tracing::info!(
+                task_id = %self.task_id,
+                step_id = %result.step_id,
+                "task canceled: step result not stored"
+            );
+            return Err(AgentError::Canceled);
+        }
         tracing::debug!("Storing execution result for task_id: {}", self.task_id);
 
         // A tool result is kept whole up to the run's budget (a share of

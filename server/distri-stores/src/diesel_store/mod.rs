@@ -1983,6 +1983,44 @@ where
         Ok(())
     }
 
+    async fn update_task_status_unless_canceled(
+        &self,
+        task_id: &str,
+        status: TaskStatus,
+    ) -> Result<distri_types::stores::StatusWrite> {
+        use distri_types::stores::StatusWrite;
+        let mut connection = self.conn().await?;
+        let changeset = TaskStatusChangeset {
+            status: task_status_to_str(&status),
+            updated_at: Utc::now().timestamp_millis(),
+        };
+        let canceled = task_status_to_str(&TaskStatus::Canceled);
+        let written = diesel::update(
+            tasks::table
+                .find(task_id)
+                .filter(tasks::status.ne(canceled)),
+        )
+        .set(&changeset)
+        .execute(&mut connection)
+        .await
+        .context("failed to update task status")?;
+        if written > 0 {
+            return Ok(StatusWrite::Written);
+        }
+        // Nothing written: the task is canceled, or there is no such task.
+        let exists: i64 = tasks::table
+            .find(task_id)
+            .count()
+            .get_result(&mut connection)
+            .await
+            .context("failed to check task")?;
+        Ok(if exists > 0 {
+            StatusWrite::Canceled
+        } else {
+            StatusWrite::Missing
+        })
+    }
+
     async fn update_parent_task(&self, task_id: &str, parent_task_id: Option<&str>) -> Result<()> {
         let mut connection = self.conn().await?;
         diesel::update(tasks::table.find(task_id))
