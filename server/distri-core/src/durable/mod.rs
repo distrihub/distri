@@ -402,29 +402,19 @@ pub fn is_starter(stored: &RunPrincipal, request: &RunPrincipal) -> bool {
 /// What a request saves for the run it starts or resumes (T7314). The run stays the
 /// starter's:
 /// - the first request stores its own inputs;
-/// - the starter's resume saves its inputs, but keeps the stored principal;
-/// - another member's resume keeps everything stored (principal, overrides, prompt sections
-///   and values, model settings, agent version, `reply_to`, …) and adds only its client's
-///   tools: its message is the segment's message, nothing more.
+/// - the starter's resume saves its own inputs, principal included: a narrower key, a
+///   demotion or a revoked key takes effect from this segment on (the host's scope is built
+///   from what is saved), never the wider principal of an earlier request;
+/// - another member's resume saves nothing new: everything stored (principal, overrides,
+///   prompt sections and values, model settings, agent version, `reply_to`, client tools, …)
+///   is kept. Its message is the segment's message, and its client's tools are offered to
+///   that segment only (see [`starter_context`]), never saved for later segments.
 ///
 /// The second value is `true` when another member resumed the run.
 pub fn inputs_for_request(stored: Option<RunInputs>, request: RunInputs) -> (RunInputs, bool) {
     match stored {
-        None => (request, false),
-        Some(stored) if is_starter(&stored.principal, &request.principal) => (
-            RunInputs {
-                principal: stored.principal,
-                ..request
-            },
-            false,
-        ),
-        Some(stored) => (
-            RunInputs {
-                external_tools: request.external_tools,
-                ..stored
-            },
-            true,
-        ),
+        Some(stored) if !is_starter(&stored.principal, &request.principal) => (stored, true),
+        _ => (request, false),
     }
 }
 
@@ -432,14 +422,17 @@ pub fn inputs_for_request(stored: Option<RunInputs>, request: RunInputs) -> (Run
 /// stored inputs and given to the host's [`ResumeHook::before_resume`] inside its
 /// [`ResumeHook::scope`] and the starter's task-locals, as the worker's own resume is. The
 /// resumer's request context (its credentials, env vars, overrides) never reaches it.
+/// `client_tools` are the resumer's client's tools, offered to this segment only.
 /// Returns the context and the inputs as the hook left them (not saved).
 pub async fn starter_context(
     orchestrator: Arc<crate::AgentOrchestrator>,
     runtime: &DurableRuntime,
     task_id: &str,
     inputs: &RunInputs,
+    client_tools: Vec<distri_types::ExternalTool>,
 ) -> Result<(ExecutorContext, RunInputs), AgentError> {
     let mut seg_inputs = inputs.clone();
+    seg_inputs.external_tools = client_tools;
     // As the worker's resume: an end user's own run keeps only what its request may set (T6046).
     if seg_inputs.principal.identity.is_end_user() && seg_inputs.principal.parent_task_id.is_none()
     {

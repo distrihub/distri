@@ -268,6 +268,30 @@ struct Opts {
     late_orch: Option<Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>>,
     /// The host says the caller is not a person (a run's own token).
     not_a_person: bool,
+    /// The host's resume hook (overrides `not_a_person`).
+    resume_hook: Option<Arc<dyn crate::durable::ResumeHook>>,
+}
+
+/// A host hook that notes the caller of the principal each segment's scope is built from
+/// (as a cloud `ResumeScope` builds its user from the stored inputs).
+#[derive(Default)]
+struct ScopeRecorder(Mutex<Vec<Option<String>>>);
+#[async_trait::async_trait]
+impl crate::durable::ResumeHook for ScopeRecorder {
+    async fn scope(
+        &self,
+        inputs: &distri_types::durable::RunInputs,
+        segment: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ) {
+        self.0.lock().unwrap().push(
+            inputs
+                .principal
+                .caller
+                .as_ref()
+                .and_then(|c| c.source_id.clone()),
+        );
+        segment.await
+    }
 }
 
 /// A host hook that refuses every caller as a person.
@@ -288,6 +312,7 @@ impl Default for Opts {
             store: None,
             late_orch: None,
             not_a_person: false,
+            resume_hook: None,
         }
     }
 }
@@ -316,7 +341,9 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
             Arc::new(store.clone()),
             Arc::new(store.clone()),
             Arc::new(distri_stores::InProcessWakeNotifier::new()),
-            if opts.not_a_person {
+            if let Some(hook) = opts.resume_hook.clone() {
+                hook
+            } else if opts.not_a_person {
                 Arc::new(NotAPersonHook) as Arc<dyn crate::durable::ResumeHook>
             } else {
                 Arc::new(NoopResumeHook)
@@ -3030,7 +3057,8 @@ fn a_resume_by_another_member_keeps_what_the_run_stored() {
         ..Default::default()
     };
 
-    // Another member: everything stored is kept; only its client's tools are added.
+    // Another member: nothing new is saved, not even its client's tools (those are the
+    // segment's only).
     let (saved, by_other) =
         crate::durable::inputs_for_request(Some(stored.clone()), request("u-2", "k-2"));
     assert!(by_other);
@@ -3040,13 +3068,16 @@ fn a_resume_by_another_member_keeps_what_the_run_stored() {
         saved.reply_to.is_none(),
         "the resumer's reply_to is not kept"
     );
-    assert_eq!(saved.external_tools[0].name, "b_tool");
+    assert!(
+        saved.external_tools.is_empty(),
+        "its client's tools are not saved"
+    );
 
-    // The starter (with another key): its inputs are saved, its stored principal kept.
+    // The starter with another key: its inputs are saved, its new principal included.
     let (saved, by_other) =
         crate::durable::inputs_for_request(Some(stored.clone()), request("u-1", "k-9"));
     assert!(!by_other);
-    assert_eq!(saved.principal.api_key_id.as_deref(), Some("k-1"));
+    assert_eq!(saved.principal.api_key_id.as_deref(), Some("k-9"));
     assert_eq!(saved.dynamic_values["who"], json!("B"));
 
     // The first request stores its own.
@@ -3066,4 +3097,83 @@ fn a_resume_by_another_member_keeps_what_the_run_stored() {
     ));
     assert!(crate::durable::may_continue_without_inputs(None, &p2));
     assert_eq!(crate::durable::actor_of(&p2), "user:u-2");
+}
+
+/// T7314 (fresh review): the starter resumes with another key (here a narrower caller); the
+/// segment runs as the new one, in the run context and in the host's scope (built from the
+/// saved inputs), never with the earlier, wider principal.
+#[tokio::test]
+async fn s34_the_starter_resuming_with_another_key_runs_as_the_new_one() {
+    let scopes = Arc::new(ScopeRecorder::default());
+    let h = harness(
+        ScriptedLlm::new(vec![final_answer("one"), final_answer("two")]),
+        Opts {
+            resume_hook: Some(scopes.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let caller = |key: &str| distri_types::RequestCaller {
+        kind: distri_types::CallerKind::Cli,
+        source_id: Some(key.into()),
+        origin: None,
+        client: None,
+        attributes: Default::default(),
+    };
+    let send = |task_id: Option<String>, key: &'static str| {
+        let h = &h;
+        let caller = caller(key);
+        async move {
+            let req = request(
+                "message/stream",
+                &h.thread_id,
+                task_id.as_deref(),
+                json!([{ "kind": "text", "text": "go" }]),
+            );
+            let mut sreq = service_request(h, req);
+            sreq.caller = Some(caller);
+            h.service
+                .prepare_streaming_session(sreq)
+                .await
+                .expect("runs")
+        }
+    };
+
+    let first = send(None, "key-wide").await;
+    let task_id = first.task_id.clone();
+    wait_for("segment 1", || async { h.llm.calls() == 1 }).await;
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+
+    let second = send(Some(task_id.clone()), "key-narrow").await;
+    assert_eq!(
+        second
+            .executor_context
+            .caller
+            .as_ref()
+            .and_then(|c| c.source_id.as_deref()),
+        Some("key-narrow"),
+        "the segment's run context"
+    );
+    wait_for("segment 2", || async { h.llm.calls() == 2 }).await;
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+
+    let runtime = h.orch.durable.clone().unwrap();
+    let stored = runtime
+        .run_queue
+        .get_inputs(&task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.principal.caller.and_then(|c| c.source_id).as_deref(),
+        Some("key-narrow"),
+        "the saved principal is the new one"
+    );
+    let seen = scopes.0.lock().unwrap().clone();
+    assert_eq!(
+        seen.last().cloned().flatten().as_deref(),
+        Some("key-narrow"),
+        "the host's scope for the resumed segment: {seen:?}"
+    );
+    drop((first, second));
 }

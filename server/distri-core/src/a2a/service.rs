@@ -1077,6 +1077,7 @@ impl A2AService {
         }
         let resumer = request_inputs.principal.user_id.clone();
         let actor = crate::durable::actor_of(&request_inputs.principal);
+        let client_tools = request_inputs.external_tools.clone();
         let (inputs, by_other) = crate::durable::inputs_for_request(stored, request_inputs);
         // Another member's resume runs as the starter, with what the run stored: the
         // resumer is only the actor (its message), never the identity or the run's shape.
@@ -1088,8 +1089,14 @@ impl A2AService {
                 starter = %inputs.principal.user_id,
                 "run resumed by another member; it continues as its starter"
             );
-            let (ctx, seg_inputs) =
-                crate::durable::starter_context(orch.clone(), &runtime, &task_id, &inputs).await?;
+            let (ctx, seg_inputs) = crate::durable::starter_context(
+                orch.clone(),
+                &runtime,
+                &task_id,
+                &inputs,
+                client_tools,
+            )
+            .await?;
             (ctx, seg_inputs.definition_overrides.unwrap_or_default())
         } else {
             (exec_ctx, definition_overrides)
