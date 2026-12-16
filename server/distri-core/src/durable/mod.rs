@@ -66,8 +66,9 @@ pub trait ResumeHook: Send + Sync {
     /// inputs (`api_key_id`, `auth_scope`, …). Default: leave as built.
     ///
     /// A host whose task rows record `started_by` must fill `token_type` and
-    /// `auth_scope` here (`main` and `workspace` for a person acting in person),
-    /// or implement [`ResumeHook::continues_in_person`] itself: the default rule
+    /// `auth_scope` here (`main` and `workspace` for a person acting in person,
+    /// never `main` for a credential issued on someone's behalf), or implement
+    /// [`ResumeHook::continues_in_person`] itself: the default rule
     /// refuses a principal with no `token_type` on such a row.
     async fn on_store_inputs(&self, inputs: &mut RunInputs) {
         let _ = inputs;
