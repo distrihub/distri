@@ -92,6 +92,11 @@ Open it, sign in with the workspace id and a Support member's key (kept in that 
 
 The look-up is the desk's tool [`lookup_customer`](app/src/tools.ts), marked `background: true` so a workflow may use it. Serving background calls from the browser is coming in `@distri/react`; the desk hands its tools over in one place ([`serveTools.tsx`](app/src/serveTools.tsx)), so nothing else changes when it lands.
 
+## Two choices in this sample
+
+- **Support approves in a `person` step**, not in a tool the desk draws. A person step can be answered today from the desk's panel (AskCard), from distri's Tasks page and from the message Support gets. The desk does not need to be open. The desk's own tool is kept for what only the desk can do: the look-up behind the support agent's login. To draw your own approval card instead, make the step `client_tool` with `waits_on_person: "approval"`.
+- **The refund and the reply are made by your server, from the callback.** The workflow has no `api_call` steps to the shop: the callback carries the outcome, the amount, the reply and who approved, so distri holds no key to your shop. If you would rather distri refunds and replies itself, add `api_call` steps after `approved`, with the shop's key kept as a workspace secret.
+
 ## What the desk sends, and what it gets back
 
 The webhook (`hmac_header`, the replay window on):
