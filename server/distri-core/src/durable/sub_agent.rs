@@ -330,14 +330,16 @@ impl AgentOrchestrator {
     /// call is completed is the tick's to reconcile. No call to complete for
     /// a task that is not a durable child, or whose parent ended already (a
     /// parent canceled with it, or one that failed and canceled it).
-    /// `inputs`: the child's, when the caller has them.
+    /// `inputs`: the child's, when the caller has them. Returns `true` when
+    /// the store failed to complete the call (the call stays open for a later
+    /// tick to retry).
     pub(crate) fn settle_sub_agent_parent<'a>(
         &'a self,
         task_id: &'a str,
         inputs: Option<&'a RunInputs>,
         end: ChildEnd,
         finish: Option<&'a Claim>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, bool> {
         // Boxed: awaited at the end of a segment (worker stack, m4720).
         Box::pin(self.settle_sub_agent_parent_inner(task_id, inputs, end, finish))
     }
@@ -348,9 +350,9 @@ impl AgentOrchestrator {
         inputs: Option<&RunInputs>,
         end: ChildEnd,
         finish: Option<&Claim>,
-    ) {
+    ) -> bool {
         let Some(durable) = self.durable.clone() else {
-            return;
+            return false;
         };
         let finish_alone = || {
             let rq = durable.run_queue.clone();
@@ -364,14 +366,18 @@ impl AgentOrchestrator {
             Some(i) => i.clone(),
             None => match durable.run_queue.get_inputs(task_id).await {
                 Ok(Some(i)) => i,
-                _ => return finish_alone().await,
+                _ => {
+                    finish_alone().await;
+                    return false;
+                }
             },
         };
         let (Some(call_id), Some(parent_id)) = (
             inputs.parent_call_id.clone(),
             inputs.principal.parent_task_id.clone(),
         ) else {
-            return finish_alone().await;
+            finish_alone().await;
+            return false;
         };
         if let Ok(Some(parent)) = self.stores.task_store.get_task(&parent_id).await {
             if matches!(
@@ -389,7 +395,7 @@ impl AgentOrchestrator {
                         CallResult::canceled("the parent run ended"),
                     )
                     .await;
-                return;
+                return false;
             }
         }
         let status = self
@@ -445,12 +451,15 @@ impl AgentOrchestrator {
         match outcome {
             Ok(CompleteOutcome::Completed) => {
                 let _ = durable.notifier.publish(&parent_id).await;
+                false
             }
             Ok(other) => {
                 tracing::debug!(task_id, call_id, outcome = ?other, "sub-agent parent call already settled");
+                false
             }
             Err(e) => {
                 tracing::warn!(task_id, call_id, error = %e, "failed to settle the sub-agent's parent call");
+                true
             }
         }
     }
@@ -616,8 +625,13 @@ impl AgentOrchestrator {
             call_id,
             "durable tick: settling a sub-agent call its ended child left open"
         );
-        self.settle_sub_agent_parent(child_id, Some(inputs), end, None)
-            .await;
+        if self
+            .settle_sub_agent_parent(child_id, Some(inputs), end, None)
+            .await
+        {
+            // A passing store error: retry on the next tick, never close.
+            return Reconciled::NotYet;
+        }
         match durable.pending_calls.get(call_id).await {
             Ok(Some(c)) if c.status == distri_types::PendingStatus::Completed => {
                 Reconciled::Completed
