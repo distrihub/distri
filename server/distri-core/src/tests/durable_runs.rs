@@ -1982,23 +1982,27 @@ async fn stopped_while_the_model_works(
     (a, b, task_id, frames)
 }
 
-/// Until the run has ended (its stream closed) or parked: a red run that
-/// wrongly parks fails on the assertion that names what landed, not on a
+/// Until the run has ended (its stream closed) or parked, for at most 10 s:
+/// the assertions that follow say what went wrong. Without the fix the run
+/// can hang (its queue entry is gone with the cancel), and a red run then
+/// fails on what landed (a call left pending, a stored step), not on a
 /// timeout.
 async fn run_ended_or_parked(
     h: &Harness,
     task_id: &str,
     frames: &Arc<Mutex<Vec<serde_json::Value>>>,
 ) {
-    wait_for("the run to end or park", || async {
+    for _ in 0..1000 {
         let closed = frames
             .lock()
             .unwrap()
             .iter()
             .any(|f| f["stream"] == "closed");
-        closed || count(&events(h, task_id).await, is_parked) > 0
-    })
-    .await;
+        if closed || count(&events(h, task_id).await, is_parked) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// The task's stored step results (scratchpad `Execution` entries).
