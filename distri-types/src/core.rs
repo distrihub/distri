@@ -674,8 +674,10 @@ pub struct Task {
     /// Labels, each `key:value` (or a bare word).
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Who started it: the member's user id or the end user's key, set from
-    /// the token by the start route, never from a parameter.
+    /// Who started it, in the host's own format (a user id or an end user's
+    /// key), set from the token by the start route, never from a parameter.
+    /// A durable run that stored no inputs is continued only by this starter,
+    /// as the host's `ResumeHook::continues_in_person` decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
     /// How it was started (`api`, `batch`, `chat`, …).

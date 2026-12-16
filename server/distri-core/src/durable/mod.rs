@@ -86,6 +86,19 @@ pub trait ResumeHook: Send + Sync {
         true
     }
 
+    /// Whether `request` may continue `task`, a run that stored no inputs: with nothing
+    /// stored to rebuild the starter's context from, only the starter, acting in person, may.
+    /// The host knows how its task rows name a starter (`started_by`) and which of its
+    /// credentials stand for a person rather than something issued on their behalf.
+    /// Default: [`may_continue_without_inputs`].
+    async fn continues_in_person(
+        &self,
+        task: &distri_types::Task,
+        request: &RunPrincipal,
+    ) -> bool {
+        may_continue_without_inputs(task.started_by.as_deref(), request)
+    }
+
     /// The run finished (not parked, not failed or canceled) at the end of
     /// a segment. `state.segments > 1` means it parked at least once, so the
     /// request stream that started it may be gone: a host delivers the final
@@ -378,33 +391,19 @@ pub fn actor_of(principal: &RunPrincipal) -> String {
     }
 }
 
-/// Whether the request may continue a run that stored no inputs: the task row names who
-/// started it (`started_by`, the member's id or the end user's key); with no inputs to
-/// rebuild the starter's context from, only the starter may. A row that names no one (a
-/// standalone server's) leaves it to the request.
-///
-/// A member matches by `user_id` only when acting in person: tokens issued on a member's
-/// behalf (end-user and embed tokens, short-lived run tokens, API keys) carry the member's
-/// `user_id` too, and do not count as the member.
+/// The default of [`ResumeHook::continues_in_person`]: whether the request may continue a
+/// run that stored no inputs, whose task row names who started it (`started_by`, a user id
+/// or an end user's key, as the request's principal names them). A user matches only for
+/// itself, never through an end user acting under it; an end user matches by its key. A
+/// row that names no one (a standalone server's) leaves it to the request.
 pub fn may_continue_without_inputs(started_by: Option<&str>, request: &RunPrincipal) -> bool {
-    match started_by {
-        None => true,
-        Some(owner) => {
-            (owner == request.user_id && acts_in_person(request))
-                || request.identity.end_user_key.as_deref() == Some(owner)
-        }
+    let Some(owner) = started_by else {
+        return true;
+    };
+    match request.identity.end_user_key.as_deref() {
+        Some(key) => key == owner,
+        None => owner == request.user_id,
     }
-}
-
-/// Whether `principal` is its `user_id` acting in person: no end user, no public (embed)
-/// client, no API key, a member scope and a main token (or none recorded).
-fn acts_in_person(principal: &RunPrincipal) -> bool {
-    principal.identity.end_user_key.is_none()
-        && principal.end_user_external_id.is_none()
-        && principal.public_client_id.is_none()
-        && principal.api_key_id.is_none()
-        && principal.auth_scope.as_deref().is_none_or(|s| s == "workspace")
-        && principal.token_type.as_deref().is_none_or(|t| t == "main")
 }
 
 /// Whether `request` is the run's starter: the same user, workspace and end user as the

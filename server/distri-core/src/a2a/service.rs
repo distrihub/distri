@@ -1063,13 +1063,17 @@ impl A2AService {
             .on_store_inputs(&mut request_inputs)
             .await;
         // A run that stored no inputs takes its owner from the task row, never from the first
-        // request that resumes it.
-        if stored.is_none()
-            && !crate::durable::may_continue_without_inputs(
-                existing.as_ref().and_then(|t| t.started_by.as_deref()),
-                &request_inputs.principal,
-            )
-        {
+        // request that resumes it; the host says whether the request is that owner in person.
+        let continues = match (&stored, &existing) {
+            (None, Some(task)) => {
+                runtime
+                    .resume_hook
+                    .continues_in_person(task, &request_inputs.principal)
+                    .await
+            }
+            _ => true,
+        };
+        if !continues {
             return Err(AgentError::Validation(format!(
                 "Task {task_id} stored nothing to continue from; only the user who started it \
                  can continue it"
