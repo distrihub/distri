@@ -36,11 +36,13 @@ const WS: &str = "6f1c1d1e-0000-4000-8000-0000000000aa";
 #[derive(Default)]
 struct Script {
     answers: Mutex<VecDeque<String>>,
-    /// The model each executor was built for.
+    /// The model of each model call (not each executor built: a run also builds a summary
+    /// executor for compaction, which makes no call).
     models: Mutex<Vec<String>>,
 }
 
-struct Exec(Arc<Script>);
+/// An executor and the model it was built for, noted when it is called.
+struct Exec(Arc<Script>, Option<String>);
 impl std::fmt::Debug for Exec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Exec")
@@ -50,6 +52,9 @@ impl std::fmt::Debug for Exec {
 #[async_trait::async_trait]
 impl LLMExecutorTrait for Exec {
     async fn execute(&self, _messages: &[Message]) -> Result<LLMResponse, AgentError> {
+        if let Some(m) = &self.1 {
+            self.0.models.lock().unwrap().push(m.clone());
+        }
         let text = self
             .0
             .answers
@@ -90,10 +95,8 @@ impl LlmExecutorFactory for Factory {
         _tools: &[Arc<dyn Tool>],
         _context: Arc<ExecutorContext>,
     ) -> Option<Box<dyn LLMExecutorTrait>> {
-        if let Some(m) = llm_def.model_settings.as_ref() {
-            self.0.models.lock().unwrap().push(m.model.clone());
-        }
-        Some(Box::new(Exec(self.0.clone())))
+        let model = llm_def.model_settings.as_ref().map(|m| m.model.clone());
+        Some(Box::new(Exec(self.0.clone(), model)))
     }
 }
 
