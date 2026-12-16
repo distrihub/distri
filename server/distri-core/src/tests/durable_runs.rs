@@ -3684,3 +3684,49 @@ async fn t5822_g_a_replayed_step_does_not_spawn_twice() {
         "the parked child is not woken: {e:?}"
     );
 }
+
+/// T5822 (re-review): a `SubAgent` call no child can settle (its child's
+/// inputs name another call) is closed once, interrupted, and its parent
+/// resumes with the error; the next tick does not meet it again.
+#[tokio::test]
+async fn t5822_h_a_call_no_child_can_settle_is_closed_once() {
+    use distri_types::{PendingCallStore, RunQueue};
+    let h = harness(
+        ScriptedLlm::new(vec![
+            invoke("pick"),
+            call("call_pick", "pick", json!({})),
+            final_answer("parent: without it"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (_root_id, _frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    // The child ended, and its inputs no longer name the parent's call.
+    let mut inputs = h.store.get_inputs(&child).await.unwrap().unwrap();
+    inputs.parent_call_id = Some("another_call".into());
+    h.store.put_inputs(&child, &inputs).await.unwrap();
+    h.store.cancel_for_task(&child).await.unwrap();
+    h.store.cancel(&child).await.unwrap();
+    h.orch
+        .stores
+        .task_store
+        .update_task_status(&child, TaskStatus::Completed)
+        .await
+        .unwrap();
+    let tick = || async {
+        h.worker
+            .as_ref()
+            .unwrap()
+            .tick(chrono::Utc::now())
+            .await
+            .unwrap()
+    };
+    let report = tick().await;
+    assert_eq!(report.settled, vec![root.clone()], "{report:?}");
+    let sub = h.store.get("call_sub").await.unwrap().unwrap();
+    assert_eq!(sub.status, PendingStatus::Interrupted);
+    wait_status(&h, &root, TaskStatus::Completed).await;
+    assert!(tool_result_text(&h.llm.seen(3), "call_sub").contains("could not be delivered"));
+    assert!(tick().await.settled.is_empty());
+}

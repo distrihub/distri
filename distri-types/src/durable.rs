@@ -414,11 +414,11 @@ pub trait PendingCallStore: Send + Sync {
     ) -> anyhow::Result<Option<CompleteOutcome>> {
         Ok(None)
     }
-    /// Pending `SubAgent` calls that may have an ended child: at least one
-    /// child task of the call's task is in an end state (completed, failed,
-    /// canceled), holds no lease and is not ready. A superset: the caller
-    /// checks each call's own child (`request.child_task_id`) before it
-    /// settles it. At most `limit`, oldest first.
+    /// Pending `SubAgent` calls whose own child (`request.child_task_id`, a
+    /// child of the call's task) is in an end state (completed, failed,
+    /// canceled), holds no lease and is not ready. Another child of the same
+    /// parent never qualifies a call. The caller checks the child again
+    /// before it settles. At most `limit`, oldest first.
     async fn list_sub_agent_calls_to_reconcile(
         &self,
         limit: usize,
