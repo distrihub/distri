@@ -70,6 +70,19 @@ pub fn child_task_id_for(parent_task_id: &str, call_id: &str) -> String {
     .to_string()
 }
 
+/// What the tick's reconciliation did with one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reconciled {
+    /// Completed from the child's end: its parent is woken.
+    Completed,
+    /// Closed otherwise (its parent ended): nothing to wake.
+    Closed,
+    /// The child has not ended after all, or a read failed: next tick.
+    NotYet,
+    /// The child cannot settle it: the caller closes it.
+    Undeliverable,
+}
+
 /// How a durable child ended.
 #[derive(Debug, Clone)]
 pub enum ChildEnd {
@@ -464,26 +477,39 @@ impl AgentOrchestrator {
             .await?;
         let mut woken = Vec::new();
         for call in calls {
-            let Some(child_id) = call
+            let child_id = call
                 .request
                 .get("child_task_id")
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
-            else {
+                .map(str::to_string);
+            // Only the call's own child (its inputs name the call and the
+            // parent): a call no child can ever settle is closed, once.
+            let inputs = match &child_id {
+                Some(child) => match durable.run_queue.get_inputs(child).await {
+                    Ok(Some(i))
+                        if i.parent_call_id.as_deref() == Some(call.id.as_str())
+                            && i.principal.parent_task_id.as_deref()
+                                == Some(call.task_id.as_str()) =>
+                    {
+                        Some(i)
+                    }
+                    Ok(_) => None,
+                    // A store error: try again next tick.
+                    Err(_) => continue,
+                },
+                None => None,
+            };
+            let (Some(child_id), Some(inputs)) = (child_id, inputs) else {
+                if self
+                    .close_undeliverable(&call, "its child does not name it")
+                    .await
+                {
+                    woken.push(call.task_id.clone());
+                }
                 continue;
             };
-            // Only the call's own child (its inputs name the call and the
-            // parent), that no worker holds or will run (its end and its
-            // parent's call may still be on the way).
-            let inputs = match durable.run_queue.get_inputs(&child_id).await {
-                Ok(Some(i))
-                    if i.parent_call_id.as_deref() == Some(call.id.as_str())
-                        && i.principal.parent_task_id.as_deref() == Some(call.task_id.as_str()) =>
-                {
-                    i
-                }
-                _ => continue,
-            };
+            // That no worker holds or will run (its end and its parent's call
+            // may still be on the way).
             let idle = match durable.run_queue.get_entry(&child_id).await {
                 Ok(Some(e)) => e.lease_id.is_none() && e.ready_at.is_none(),
                 Ok(None) => true,
@@ -502,18 +528,28 @@ impl AgentOrchestrator {
             let me = self.clone();
             let scoped_inputs = inputs.clone();
             let call_id = call.id.clone();
+            let scoped_child = child_id.clone();
             let settle = async move {
                 let settled = distri_auth::context::with_user_and_workspace(
                     user_id,
                     ws_uuid,
-                    me.settle_ended_child(&child_id, &call_id, &scoped_inputs),
+                    me.settle_ended_child(&scoped_child, &call_id, &scoped_inputs),
                 )
                 .await;
                 let _ = tx.send(settled);
             };
             durable.resume_hook.scope(&inputs, Box::pin(settle)).await;
-            if rx.await.unwrap_or(false) {
-                woken.push(call.task_id.clone());
+            match rx.await.unwrap_or(Reconciled::NotYet) {
+                Reconciled::Completed => woken.push(call.task_id.clone()),
+                Reconciled::Closed | Reconciled::NotYet => {}
+                Reconciled::Undeliverable => {
+                    if self
+                        .close_undeliverable(&call, "its child's end could not be delivered")
+                        .await
+                    {
+                        woken.push(call.task_id.clone());
+                    }
+                }
             }
         }
         woken.sort();
@@ -521,14 +557,50 @@ impl AgentOrchestrator {
         Ok(woken)
     }
 
-    /// [`Self::reconcile_sub_agents`] for one call, in the child's scope:
-    /// `true` when the call is now completed (its parent woken).
-    async fn settle_ended_child(&self, child_id: &str, call_id: &str, inputs: &RunInputs) -> bool {
+    /// Close a `SubAgent` call no child can settle (`Interrupted`, which
+    /// wakes its parent with the error), so the tick does not meet it again.
+    /// Outside any caller's scope: the tick's own. `true` when it closed it.
+    async fn close_undeliverable(&self, call: &PendingCall, why: &str) -> bool {
         let Some(durable) = self.durable.clone() else {
             return false;
         };
-        let Ok(Some(child)) = self.stores.task_store.get_task(child_id).await else {
-            return false;
+        tracing::warn!(
+            parent_task_id = %call.task_id,
+            call_id = %call.id,
+            why,
+            "durable tick: closing a sub-agent call no child can settle"
+        );
+        let result = CallResult(serde_json::json!({
+            "error": format!("the sub-agent's result could not be delivered: {why}"),
+            "status": "interrupted",
+        }));
+        let closed = matches!(
+            durable
+                .pending_calls
+                .close(&call.id, distri_types::PendingStatus::Interrupted, result)
+                .await,
+            Ok(CompleteOutcome::Completed)
+        );
+        if closed {
+            let _ = durable.notifier.publish(&call.task_id).await;
+        }
+        closed
+    }
+
+    /// [`Self::reconcile_sub_agents`] for one call, in the child's scope.
+    async fn settle_ended_child(
+        &self,
+        child_id: &str,
+        call_id: &str,
+        inputs: &RunInputs,
+    ) -> Reconciled {
+        let Some(durable) = self.durable.clone() else {
+            return Reconciled::NotYet;
+        };
+        let child = match self.stores.task_store.get_task(child_id).await {
+            Ok(Some(child)) => child,
+            Ok(None) => return Reconciled::Undeliverable,
+            Err(_) => return Reconciled::NotYet,
         };
         let end = match child.status {
             TaskStatus::Completed => ChildEnd::Finished {
@@ -536,7 +608,8 @@ impl AgentOrchestrator {
             },
             TaskStatus::Failed => ChildEnd::Failed("the run ended in failure".to_string()),
             TaskStatus::Canceled => ChildEnd::Canceled,
-            _ => return false,
+            // Not ended after all (its store and the queue raced): next tick.
+            _ => return Reconciled::NotYet,
         };
         tracing::warn!(
             child_task_id = child_id,
@@ -545,13 +618,15 @@ impl AgentOrchestrator {
         );
         self.settle_sub_agent_parent(child_id, Some(inputs), end, None)
             .await;
-        durable
-            .pending_calls
-            .get(call_id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|c| c.status == distri_types::PendingStatus::Completed)
+        match durable.pending_calls.get(call_id).await {
+            Ok(Some(c)) if c.status == distri_types::PendingStatus::Completed => {
+                Reconciled::Completed
+            }
+            Ok(Some(c)) if c.status != distri_types::PendingStatus::Pending => Reconciled::Closed,
+            Err(_) => Reconciled::NotYet,
+            // Still open, or not visible in the child's own scope.
+            _ => Reconciled::Undeliverable,
+        }
     }
 
     /// A child's answer from its history: its last assistant text, if any

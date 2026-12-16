@@ -881,19 +881,26 @@ where
             #[diesel(sql_type = diesel::sql_types::Text)]
             id: String,
         }
-        // A child of the call's task that ended and that no worker holds or
-        // will run: its own call is settled by the caller after a check of
-        // `request.child_task_id`.
-        let sql = "SELECT pc.id AS id FROM pending_calls pc \
+        // The call's own child (`request.child_task_id`, under the call's
+        // task) ended and no worker holds or will run it. Only that child:
+        // a parent with another child that ended never fills the batch.
+        #[cfg(feature = "sqlite")]
+        const CHILD_OF_CALL: &str = "json_extract(pc.request, '$.child_task_id')";
+        #[cfg(not(feature = "sqlite"))]
+        const CHILD_OF_CALL: &str = "((pc.request)::jsonb ->> 'child_task_id')";
+        let sql = format!(
+            "SELECT pc.id AS id FROM pending_calls pc \
               WHERE pc.status = 'pending' AND pc.kind = 'sub_agent' \
                 AND EXISTS ( \
                     SELECT 1 FROM tasks t \
-                     WHERE t.parent_task_id = pc.task_id \
+                     WHERE t.id = {CHILD_OF_CALL} \
+                       AND t.parent_task_id = pc.task_id \
                        AND t.status IN ('completed', 'failed', 'canceled') \
                        AND t.lease_id IS NULL AND t.ready_at IS NULL \
                 ) \
               ORDER BY pc.created_at ASC, pc.id ASC \
-              LIMIT $1";
+              LIMIT $1"
+        );
         let mut c = self.conn().await?;
         let ids: Vec<IdRow> = diesel::sql_query(sql)
             .bind::<diesel::sql_types::BigInt, _>(limit as i64)

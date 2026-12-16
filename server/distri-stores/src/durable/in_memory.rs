@@ -475,9 +475,10 @@ impl PendingCallStore for InMemoryDurableStore {
         )))
     }
 
-    /// No task statuses here: every pending `SubAgent` call whose child
-    /// (`request.child_task_id`) is neither leased nor ready (the caller
-    /// checks the child's status).
+    /// No task statuses here: a pending `SubAgent` call whose own child
+    /// (`request.child_task_id`, linked to the call's task) is out of the
+    /// queue (not leased, not ready, not parked), as an ended child is (the
+    /// caller checks the child's status).
     async fn list_sub_agent_calls_to_reconcile(
         &self,
         limit: usize,
@@ -489,7 +490,15 @@ impl PendingCallStore for InMemoryDurableStore {
                 .get("child_task_id")
                 .and_then(|v| v.as_str())
                 .and_then(|child| inner.entries.get(child))
-                .is_some_and(|e| !e.leased(now) && e.ready_at.is_none())
+                .is_some_and(|e| {
+                    e.inputs
+                        .as_ref()
+                        .and_then(|i| i.principal.parent_task_id.as_deref())
+                        == Some(c.task_id.as_str())
+                        && !e.leased(now)
+                        && e.ready_at.is_none()
+                        && e.waiting_on.is_none()
+                })
         };
         Ok(inner
             .order

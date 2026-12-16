@@ -648,6 +648,69 @@ where
         store.finish(&claim).await.unwrap();
     }
 
+    // Another parent: one child ended (its own call settled) and one is
+    // parked on its client. The parked child's call is not listed, though
+    // its parent has an ended child.
+    let (busy_parent, done_child, parked_child) = (id(), id(), id());
+    for (t, p) in [
+        (&busy_parent, None),
+        (&done_child, Some(&busy_parent)),
+        (&parked_child, Some(&busy_parent)),
+    ] {
+        make_task(t.clone(), th.clone(), p.cloned()).await;
+        let mut inputs = RunInputs::default();
+        inputs.principal.workspace_id = Some("ws-1".to_string());
+        inputs.principal.parent_task_id = p.cloned();
+        store.put_inputs(t, &inputs).await.expect("put_inputs");
+    }
+    let (done_call, parked_call) = (format!("sa-{}", id()), format!("sa-{}", id()));
+    for (call_id, child_id) in [(&done_call, &done_child), (&parked_call, &parked_child)] {
+        let mut c = new_call(call_id, &busy_parent, &th);
+        c.kind = PendingCallKind::SubAgent;
+        c.request = serde_json::json!({ "child_task_id": child_id });
+        store.create(c).await.unwrap();
+    }
+    store.wake(&done_child, None).await.unwrap();
+    let claim = store
+        .claim_task(&done_child, "w1", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .expect("claimed");
+    store.finish(&claim).await.unwrap();
+    end_task(done_child.clone()).await;
+    store
+        .complete(
+            &done_call,
+            CallResult(serde_json::json!({"x": 3})),
+            "sub_agent",
+        )
+        .await
+        .unwrap();
+    store.wake(&parked_child, None).await.unwrap();
+    let claim = store
+        .claim_task(&parked_child, "w1", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .expect("claimed");
+    let client_call = format!("cc-{}", id());
+    store
+        .create(new_call(&client_call, &parked_child, &th))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .park(
+                &claim,
+                WaitingOn {
+                    pending: vec![client_call.clone()],
+                    deadline: None,
+                },
+            )
+            .await
+            .unwrap(),
+        ParkOutcome::Parked
+    );
+
     // The other child ends with its parent's call left open (a crash).
     store.wake(&other_child, None).await.unwrap();
     let claim = store
@@ -663,6 +726,10 @@ where
         "an ended child's open call is found"
     );
     assert!(!open.iter().any(|c| c.id == call), "a settled call is not");
+    assert!(
+        !open.iter().any(|c| c.id == parked_call),
+        "a parked child's call is not listed for its sibling's end"
+    );
     // Leave nothing open for the next run on a shared database.
     store
         .complete(
@@ -672,6 +739,8 @@ where
         )
         .await
         .unwrap();
+    store.cancel_for_task(&parked_child).await.unwrap();
+    store.cancel_for_task(&busy_parent).await.unwrap();
 }
 
 #[cfg(test)]
