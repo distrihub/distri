@@ -2224,6 +2224,11 @@ async fn create_agent(
                         "error": format!("Invalid workflow channel surface: {e}")
                     }));
                 }
+                if let Err(e) = wf.validate_audiences() {
+                    return HttpResponse::UnprocessableEntity().json(json!({
+                        "error": format!("Invalid workflow audience: {e}")
+                    }));
+                }
             }
             Err(e) => {
                 return HttpResponse::BadRequest().json(json!({

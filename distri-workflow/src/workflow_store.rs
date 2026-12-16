@@ -77,6 +77,12 @@ pub struct WorkflowExecutionState {
     /// input's `_trigger` control field. `None` when the start said nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<serde_json::Value>,
+    /// How the **host** started the run (`webhook`, `schedule`, `event`, …), from
+    /// `ExecutorContext::trigger_kind`, which only the host's entry paths set. Unlike `trigger`
+    /// (read from the input, so a caller can write it) this decides the default audience of
+    /// waiting steps. `None`: a person's start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_kind: Option<String>,
 }
 
 /// Why a run paused.
@@ -157,11 +163,18 @@ impl WorkflowExecutionState {
             breakpoints: vec![],
             pause_requested: false,
             trigger: None,
+            trigger_kind: None,
         }
     }
 
     pub fn with_trigger(mut self, trigger: Option<serde_json::Value>) -> Self {
         self.trigger = trigger;
+        self
+    }
+
+    /// See [`Self::trigger_kind`]: only from the host's context, never from the input.
+    pub fn with_trigger_kind(mut self, kind: Option<String>) -> Self {
+        self.trigger_kind = kind;
         self
     }
 

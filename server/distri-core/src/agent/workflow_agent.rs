@@ -482,6 +482,8 @@ impl WorkflowAgent {
                 .with_entry_point(entry_point_for_record)
                 .with_breakpoints(breakpoints_for_record)
                 .with_trigger(trigger_for_record)
+                // The default audience reads this, never the input's `_trigger`.
+                .with_trigger_kind(context.trigger_kind.clone())
                 .with_input(input_for_record)
                 .with_context(context_to_keep(&run.context));
                 if let Err(e) = store.create_run(state).await {

@@ -183,7 +183,14 @@ mod tests {
                      "temperature": 0.2}
         }));
         match &s.kind {
-            StepKind::Llm { prompt, system, output_schema, temperature, model, .. } => {
+            StepKind::Llm {
+                prompt,
+                system,
+                output_schema,
+                temperature,
+                model,
+                ..
+            } => {
                 assert_eq!(prompt, "Rate {item.title}");
                 assert_eq!(system.as_deref(), Some("be terse"));
                 assert!(output_schema.is_some());
@@ -206,7 +213,14 @@ mod tests {
                      "deadline_secs": 3600}
         }));
         match &s.kind {
-            StepKind::Person { ask, to, buttons, input_schema, deadline_secs, .. } => {
+            StepKind::Person {
+                ask,
+                to,
+                buttons,
+                input_schema,
+                deadline_secs,
+                ..
+            } => {
                 assert_eq!(ask, "Post {steps.d.title}?");
                 assert!(to.is_none());
                 assert_eq!(buttons, &vec!["Yes".to_string(), "No".to_string()]);
@@ -243,14 +257,17 @@ mod tests {
                 assert_eq!(tool, "lookup_customer");
                 assert_eq!(input["email"], "{input.email}");
                 assert_eq!(to.as_ref().unwrap().0, vec!["group:support"]);
-                assert_eq!(*waits_on_person, Some(distri_types::WaitsOnPerson::Question));
+                assert_eq!(
+                    *waits_on_person,
+                    Some(distri_types::WaitsOnPerson::Question)
+                );
                 assert_eq!(*notify_after_secs, Some(300));
                 assert_eq!(*deadline_secs, Some(14400));
                 assert_eq!(
                     then,
-                    &Some(distri_types::DeadlineThen::PassOn(distri_types::AudienceSpec(
-                        vec!["role:admin".into()]
-                    )))
+                    &Some(distri_types::DeadlineThen::PassOn(
+                        distri_types::AudienceSpec(vec!["role:admin".into()])
+                    ))
                 );
             }
             other => panic!("not client_tool: {other:?}"),
@@ -264,8 +281,41 @@ mod tests {
         let min = step_of(serde_json::json!({
             "id": "m", "label": "M", "kind": {"type": "client_tool", "tool": "t"}
         }));
-        assert!(matches!(min.kind, StepKind::ClientTool { ref to, ref then, .. }
-            if to.is_none() && then.is_none()));
+        assert!(
+            matches!(min.kind, StepKind::ClientTool { ref to, ref then, .. }
+            if to.is_none() && then.is_none())
+        );
+    }
+
+    #[test]
+    fn validate_audiences_refuses_a_templated_kind() {
+        let def = |to: serde_json::Value, then: serde_json::Value| -> WorkflowDefinition {
+            let mut kind = serde_json::json!({"type": "client_tool", "tool": "t", "to": to});
+            if !then.is_null() {
+                kind["then"] = then;
+            }
+            serde_json::from_value(serde_json::json!({
+                "id": "w", "steps": [{"id": "s", "label": "S", "kind": kind}]
+            }))
+            .unwrap()
+        };
+        assert!(def(
+            serde_json::json!(["group:support", "user:{input.assignee}"]),
+            serde_json::json!({"to": ["role:admin"]})
+        )
+        .validate_audiences()
+        .is_ok());
+        let e = def(serde_json::json!("{input.to}"), serde_json::Value::Null)
+            .validate_audiences()
+            .unwrap_err();
+        assert!(e.contains("step `s`") && e.contains("`to`"), "{e}");
+        let e = def(
+            serde_json::json!(["owner"]),
+            serde_json::json!({"to": ["{input.kind}:{input.id}"]}),
+        )
+        .validate_audiences()
+        .unwrap_err();
+        assert!(e.contains("`then.to`"), "{e}");
     }
 
     #[test]
@@ -276,7 +326,12 @@ mod tests {
             "kind": {"type": "person", "ask": "Go?", "to": "user:u1"}
         }));
         match &s.kind {
-            StepKind::Person { to, then, notify_after_secs, .. } => {
+            StepKind::Person {
+                to,
+                then,
+                notify_after_secs,
+                ..
+            } => {
                 assert_eq!(to.as_ref().unwrap().0, vec!["user:u1"]);
                 assert!(then.is_none());
                 assert!(notify_after_secs.is_none());
@@ -289,7 +344,13 @@ mod tests {
             "kind": {"type": "person", "ask": "Go?", "to": ["members"], "then": "fail",
                      "notify_after_secs": 60}
         }));
-        assert!(matches!(s.kind, StepKind::Person { then: Some(distri_types::DeadlineThen::Fail), .. }));
+        assert!(matches!(
+            s.kind,
+            StepKind::Person {
+                then: Some(distri_types::DeadlineThen::Fail),
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -318,7 +379,10 @@ mod tests {
             "ticket_id": "T-42", "priority": null, "blank": " ", "n": 7
         }));
         assert_eq!(tags, vec!["ticket:T-42", "desk", "n:7"]);
-        assert_eq!(serde_json::to_value(&ep).unwrap()["tags"][0], "ticket:{input.ticket_id}");
+        assert_eq!(
+            serde_json::to_value(&ep).unwrap()["tags"][0],
+            "ticket:{input.ticket_id}"
+        );
     }
 
     #[test]
@@ -337,7 +401,9 @@ mod tests {
             "kind": {"type": "agent", "agent": "outreach_writer", "prompt": "draft {item.account}"}
         }));
         match &s.kind {
-            StepKind::AgentRun { agent_id, prompt, .. } => {
+            StepKind::AgentRun {
+                agent_id, prompt, ..
+            } => {
                 assert_eq!(agent_id, "outreach_writer");
                 assert_eq!(prompt, "draft {item.account}");
             }
@@ -394,9 +460,15 @@ mod tests {
         assert_eq!(resolve_template("{index}:{item.title}", &ctx), "1:T");
         assert_eq!(resolve_template("{steps.x.1.name}", &ctx), "b");
         assert_eq!(resolve_template("{account.name}", &ctx), "radish");
-        assert_eq!(resolve_value(&serde_json::json!("{index}"), &ctx), serde_json::json!(1));
+        assert_eq!(
+            resolve_value(&serde_json::json!("{index}"), &ctx),
+            serde_json::json!(1)
+        );
         // Unknown names stay as written.
-        assert_eq!(resolve_template("{nope.x} {steps.x.9.name}", &ctx), "{nope.x} {steps.x.9.name}");
+        assert_eq!(
+            resolve_template("{nope.x} {steps.x.9.name}", &ctx),
+            "{nope.x} {steps.x.9.name}"
+        );
     }
 
     #[test]
@@ -441,7 +513,8 @@ mod tests {
         assert_eq!(back.items.unwrap()[0].status, "completed");
         // Old rows (no items, no script calls) still read.
         let old: WorkflowStepState =
-            serde_json::from_value(serde_json::json!({"step_id": "s", "status": "completed"})).unwrap();
+            serde_json::from_value(serde_json::json!({"step_id": "s", "status": "completed"}))
+                .unwrap();
         assert!(old.items.is_none() && old.script_calls.is_empty());
     }
 }

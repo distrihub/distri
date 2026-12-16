@@ -206,6 +206,11 @@ pub struct ExecutorContext {
     /// Who sent the request that started this run. Inherited by sub-agents
     /// and copied onto every [`distri_types::LlmCallUsage`] for attribution.
     pub caller: Option<distri_types::RequestCaller>,
+    /// How the host started this run (`webhook`, `schedule`, `event`, …), set only by the
+    /// host's entry paths (its webhook dispatcher, scheduler, event bus), never from a request
+    /// or a message. A workflow's waiting steps default their audience from it (`members` for
+    /// a webhook, schedule or event start; `owner` when unset). Inherited by sub-agents.
+    pub trigger_kind: Option<String>,
     /// The end user this run acts for, from the verified token at the host's
     /// edge (never a request parameter). Inherited by every sub-agent and
     /// child task, kept across durable segments; empty for an owner's run.
@@ -331,6 +336,7 @@ impl Default for ExecutorContext {
             agent_version: None,
             agent_version_no: None,
             caller: None,
+            trigger_kind: None,
             identity: Default::default(),
             trace_context: None,
             span_name: None,
@@ -1284,6 +1290,7 @@ impl ExecutorContext {
             skill_tracker: Arc::new(RwLock::new(self.skill_tracker.read().await.clone())),
             is_sandbox: self.is_sandbox,
             caller: self.caller.clone(),
+            trigger_kind: self.trigger_kind.clone(),
             identity: self.identity.clone(),
 
             ..Default::default()
@@ -1323,6 +1330,7 @@ impl ExecutorContext {
             runtime_mode: self.runtime_mode.clone(),
             is_sandbox: self.is_sandbox,
             caller: self.caller.clone(),
+            trigger_kind: self.trigger_kind.clone(),
             identity: self.identity.clone(),
 
             ..Default::default()
@@ -1462,6 +1470,7 @@ impl ExecutorContext {
             agent_version: self.agent_version.clone(),
             agent_version_no: self.agent_version_no,
             caller: self.caller.clone(),
+            trigger_kind: self.trigger_kind.clone(),
             identity: self.identity.clone(),
             trace_context: self.trace_context.clone(),
             span_name: self.span_name.clone(),

@@ -181,6 +181,30 @@ impl WorkflowDefinition {
         reachable
     }
 
+    /// Check the `to` and `then.to` of every waiting step (`person`, `client_tool`): each
+    /// entry is `members`, `owner` or `<kind>:<value>` with the kind written out; a template
+    /// may appear only in the value. Hosts call it when a definition is saved; at run time an
+    /// entry written otherwise is dropped (the audience narrows to the owner).
+    pub fn validate_audiences(&self) -> Result<(), String> {
+        for step in &self.steps {
+            let (to, then) = match &step.kind {
+                StepKind::Person { to, then, .. } | StepKind::ClientTool { to, then, .. } => {
+                    (to, then)
+                }
+                _ => continue,
+            };
+            if let Some(to) = to {
+                to.check()
+                    .map_err(|e| format!("step `{}`: `to`: {e}", step.id))?;
+            }
+            if let Some(distri_types::DeadlineThen::PassOn(to)) = then {
+                to.check()
+                    .map_err(|e| format!("step `{}`: `then.to`: {e}", step.id))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Validate the channel-command surface declared by entry-point
     /// triggers. Returns a precise error string on the first problem.
     pub fn validate_channel_surface(&self) -> Result<(), String> {
@@ -863,27 +887,11 @@ impl EntryPoint {
         const MAX_TAG_CHARS: usize = 128;
         let ctx = serde_json::json!({ "input": input });
         let mut out: Vec<String> = Vec::new();
-        'tags: for raw in &self.tags {
+        for raw in &self.tags {
             // A placeholder that is missing, null or empty drops the tag (no `ticket:null`).
-            let mut rest = raw.as_str();
-            while let Some(open) = rest.find('{') {
-                let Some(close) = rest[open..].find('}') else {
-                    break;
-                };
-                let placeholder = &rest[open..open + close + 1];
-                match crate::resolve::resolve_value(
-                    &serde_json::Value::String(placeholder.to_string()),
-                    &ctx,
-                ) {
-                    serde_json::Value::Null => continue 'tags,
-                    serde_json::Value::String(v) if v.trim().is_empty() || v == placeholder => {
-                        continue 'tags
-                    }
-                    _ => {}
-                }
-                rest = &rest[open + close + 1..];
-            }
-            let tag = crate::resolve::resolve_template(raw, &ctx);
+            let Some(tag) = crate::resolve::resolve_template_strict(raw, &ctx) else {
+                continue;
+            };
             let tag = tag.trim();
             if tag.is_empty() || tag.contains('{') || tag.ends_with(':') {
                 continue;
@@ -1105,7 +1113,10 @@ impl WorkflowStep {
     /// [`Self::is_replay_safe`], given the script calls the step's last attempt made: a `code`
     /// step that sent a message or ran a tool or an agent is not safe to rerun (unless the step
     /// says `replay_safe: true`).
-    pub fn is_replay_safe_after(&self, calls: &[distri_types::script_sdk::ScriptCallRecord]) -> bool {
+    pub fn is_replay_safe_after(
+        &self,
+        calls: &[distri_types::script_sdk::ScriptCallRecord],
+    ) -> bool {
         if let Some(v) = self.replay_safe {
             return v;
         }

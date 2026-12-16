@@ -101,9 +101,63 @@ impl<'de> Deserialize<'de> for AudienceEntry {
 #[serde(transparent)]
 pub struct AudienceSpec(pub Vec<String>);
 
+/// The kinds an audience entry may name before its `:`.
+const ENTRY_KINDS: &[&str] = &["group", "role", "user", "end_user"];
+
+/// An entry as written in a definition: `members`, `owner`, or `<kind>:<value>` whose kind is
+/// written out (never templated). A template may appear only in the value
+/// (`user:{input.assignee}`), so the input can name a person but never pick the kind
+/// (`{input.to}` or `{input.kind}:{input.id}` could make it `members` or `role:owner`).
+pub fn check_entry_as_written(raw: &str) -> Result<(), String> {
+    let t = raw.trim();
+    if t == "members" || t == "owner" {
+        return Ok(());
+    }
+    let Some((kind, value)) = t.split_once(':') else {
+        return Err(format!(
+            "audience `{t}`: write `members`, `owner` or `<kind>:<value>` with the kind spelled out"
+        ));
+    };
+    if !ENTRY_KINDS.contains(&kind) {
+        return Err(format!(
+            "audience `{t}`: the kind before `:` must be one of group, role, user, end_user, \
+             written out (not templated)"
+        ));
+    }
+    if value.trim().is_empty() {
+        return Err(format!("audience `{t}` names no one"));
+    }
+    Ok(())
+}
+
 impl AudienceSpec {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Definition-time check: every entry as [`check_entry_as_written`] says.
+    pub fn check(&self) -> Result<(), String> {
+        self.0.iter().try_for_each(|e| check_entry_as_written(e))
+    }
+
+    /// Resolve the templates of a written spec with `render`: only the value after a written-out
+    /// kind is rendered. An entry that is not written that way is kept as it is, so it does not
+    /// parse and is dropped by [`resolve_audience`] (narrowing, never widening).
+    pub fn render_values(&self, render: impl Fn(&str) -> String) -> AudienceSpec {
+        AudienceSpec(
+            self.0
+                .iter()
+                .map(|raw| {
+                    if check_entry_as_written(raw).is_err() {
+                        return raw.clone();
+                    }
+                    match raw.trim().split_once(':') {
+                        Some((kind, value)) => format!("{kind}:{}", render(value.trim()).trim()),
+                        None => raw.trim().to_string(),
+                    }
+                })
+                .collect(),
+        )
     }
     /// The entries of a resolved `to` value (a string or a list of strings).
     pub fn from_value(v: &serde_json::Value) -> Option<Self> {
@@ -141,14 +195,15 @@ pub fn default_audience(trigger_kind: Option<&str>) -> Vec<AudienceEntry> {
     }
 }
 
-/// Parse a resolved `to`. With no `to`, the [`default_audience`]. Entries that do not parse
-/// (an unknown kind, a template that resolved to nothing) are dropped; if every entry was
-/// dropped the audience is the owner alone, never wider. Duplicates are removed.
+/// Parse a resolved `to`. Only with **no** `to` is it the [`default_audience`]. A `to` that
+/// is given but names no one (an empty list, a template that resolved to `[]` or to nothing,
+/// entries that do not parse) is the owner alone, never wider. Unparsable entries are dropped
+/// (and returned); duplicates are removed.
 pub fn resolve_audience(
     spec: Option<&AudienceSpec>,
     trigger_kind: Option<&str>,
 ) -> (Vec<AudienceEntry>, Vec<String>) {
-    let Some(spec) = spec.filter(|s| !s.is_empty()) else {
+    let Some(spec) = spec else {
         return (default_audience(trigger_kind), vec![]);
     };
     let mut out: Vec<AudienceEntry> = Vec::new();
@@ -233,7 +288,9 @@ pub struct Escalation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallAction {
-    /// See it in a list or a feed.
+    /// See it in a list or a feed. The engine's own lists (`list_thread_pending_calls`,
+    /// `list_task_pending_calls`) do **not** ask it: a host that shows calls to people filters
+    /// its lists and feeds with `View` itself.
     View,
     Claim,
     Renew,
@@ -242,12 +299,17 @@ pub enum CallAction {
     Complete,
     /// Answer a question or an approval (or a person step).
     Answer,
+    /// Skip, rerun or attach a workflow step that waits on its audience (a `person` or a
+    /// `client_tool` step). Who may is the host's rule.
+    Manage,
 }
 
 /// The host's check: may the current caller (the request's identity, which the host holds in
 /// its task-local context) take `action` on `call`? Read the call's [`PendingCall::audience`].
 /// A refusal is reported by the engine exactly as an unknown call (not found), so it tells the
-/// caller nothing.
+/// caller nothing. The engine asks it on claim, answer and complete, on a waiting step's
+/// `complete` op (`Answer`) and on its `skip`, `rerun` and `attach` ops (`Manage`); it does not
+/// filter its own lists with `View`, which the host does.
 #[async_trait]
 pub trait CallAccess: Send + Sync {
     async fn may_act(&self, call: &PendingCall, action: CallAction) -> bool;
@@ -348,6 +410,50 @@ mod tests {
     }
 
     #[test]
+    fn only_the_value_after_a_written_kind_is_templated() {
+        for ok in [
+            "members",
+            "owner",
+            "group:support",
+            "user:{input.assignee}",
+            "role:admin",
+        ] {
+            assert!(check_entry_as_written(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "{input.to}",
+            "{input.kind}:{input.id}",
+            "team:x",
+            "user:",
+            "{input.who}",
+        ] {
+            assert!(check_entry_as_written(bad).is_err(), "{bad}");
+        }
+        let render = |v: &str| match v {
+            "{input.assignee}" => "u7".to_string(),
+            "{input.to}" => "members".to_string(),
+            "{input.kind}" => "role".to_string(),
+            other => other.to_string(),
+        };
+        let spec = AudienceSpec(vec![
+            "user:{input.assignee}".into(),
+            "{input.to}".into(),
+            "{input.kind}:{input.id}".into(),
+        ]);
+        let rendered = spec.render_values(render);
+        assert_eq!(rendered.0[0], "user:u7");
+        let (aud, dropped) = resolve_audience(Some(&rendered), Some("webhook"));
+        assert_eq!(aud, vec![AudienceEntry::User("u7".into())]);
+        assert_eq!(dropped.len(), 2);
+        // Only forged entries: the owner, never members.
+        let forged = AudienceSpec(vec!["{input.to}".into()]).render_values(render);
+        assert_eq!(
+            resolve_audience(Some(&forged), Some("webhook")).0,
+            vec![AudienceEntry::Owner]
+        );
+    }
+
+    #[test]
     fn spec_reads_one_or_many() {
         let one: AudienceSpec = serde_json::from_value(json!("owner")).unwrap();
         assert_eq!(one.0, vec!["owner"]);
@@ -379,6 +485,11 @@ mod tests {
         let spec = AudienceSpec(vec!["group:a".into(), "group:a".into(), "bad".into()]);
         let (aud, _) = resolve_audience(Some(&spec), None);
         assert_eq!(aud, vec![AudienceEntry::Group("a".into())]);
+        // A `to` that is given but empty is not "no `to`": it narrows, never widens.
+        let (aud, _) = resolve_audience(Some(&AudienceSpec(vec![])), Some("webhook"));
+        assert_eq!(aud, vec![AudienceEntry::Owner]);
+        let (aud, _) = resolve_audience(None, Some("webhook"));
+        assert_eq!(aud, vec![AudienceEntry::Members]);
     }
 
     #[test]

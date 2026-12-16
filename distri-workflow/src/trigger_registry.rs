@@ -151,7 +151,10 @@ pub enum RegisterWarning {
 impl RegisterWarning {
     pub fn message(&self) -> String {
         match self {
-            RegisterWarning::LegacyWebhookPathHeld { path, entry_point_id } => format!(
+            RegisterWarning::LegacyWebhookPathHeld {
+                path,
+                entry_point_id,
+            } => format!(
                 "webhook path `{path}` (entry point `{entry_point_id}`) is already used at the \
                  legacy address; this trigger is reachable only at its workspace address"
             ),
@@ -297,10 +300,12 @@ impl WorkflowTriggerRegistry for InMemoryWorkflowTriggerRegistry {
                 .entry(path.to_string())
                 .or_insert_with(|| me.clone());
             if *legacy != me {
-                report.warnings.push(RegisterWarning::LegacyWebhookPathHeld {
-                    path: path.to_string(),
-                    entry_point_id: b.entry_point_id.clone(),
-                });
+                report
+                    .warnings
+                    .push(RegisterWarning::LegacyWebhookPathHeld {
+                        path: path.to_string(),
+                        entry_point_id: b.entry_point_id.clone(),
+                    });
             }
         }
         guard.bindings.insert(me, bindings);

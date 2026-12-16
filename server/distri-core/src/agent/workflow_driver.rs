@@ -541,33 +541,39 @@ struct ParkExtra {
     notify_after_secs: Option<u64>,
 }
 
-/// How the run was started (`WorkflowExecutionState::trigger.kind`), for the default audience.
+/// How the host started the run (`WorkflowExecutionState::trigger_kind`, from the host-only
+/// `ExecutorContext::trigger_kind`), for the default audience. Never the input's `_trigger`,
+/// which a caller can write.
 async fn run_trigger_kind(
     workflow_store: &Option<Arc<dyn WorkflowStore>>,
     run_task_id: &str,
 ) -> Option<String> {
     let store = workflow_store.as_ref()?;
-    let state = store.get_run(run_task_id).await.ok()??;
-    state
-        .trigger
-        .as_ref()?
-        .get("kind")?
-        .as_str()
-        .map(str::to_string)
+    store.get_run(run_task_id).await.ok()??.trigger_kind
 }
 
-/// The audience of a waiting step from its resolved `to` (else the step's own, else the
-/// default for how the run started). Dropped entries are logged, never widened.
+/// The audience of a waiting step: its `to` as the definition wrote it, with only the values
+/// after written-out kinds templated, against the run's own context. Never the step's resolved
+/// input: a rerun's input override must not change who may answer. No `to`: the default for how
+/// the host started the run. Dropped entries are logged; the audience narrows, never widens.
 async fn step_audience(
-    resolved_to: Option<&serde_json::Value>,
     declared: Option<&distri_types::AudienceSpec>,
+    run_context: &serde_json::Value,
     workflow_store: &Option<Arc<dyn WorkflowStore>>,
     run_task_id: &str,
     step_id: &str,
 ) -> Vec<distri_types::AudienceEntry> {
-    let spec = resolved_to
-        .and_then(distri_types::AudienceSpec::from_value)
-        .or_else(|| declared.cloned());
+    // Never the env namespace: an audience is stored on the call and shown to people.
+    let mut ctx = run_context.clone();
+    if let Some(obj) = ctx.as_object_mut() {
+        obj.remove("env");
+    }
+    // A value whose placeholder is missing, null or empty names no one: the entry is dropped.
+    let spec = declared.map(|d| {
+        d.render_values(|v| {
+            distri_workflow::resolve::resolve_template_strict(v, &ctx).unwrap_or_default()
+        })
+    });
     let trigger = run_trigger_kind(workflow_store, run_task_id).await;
     let (audience, dropped) =
         distri_types::audience::resolve_audience(spec.as_ref(), trigger.as_deref());
@@ -619,10 +625,7 @@ async fn park_at_with(
     if let Some(obj) = request.as_object_mut() {
         obj.extend(extra.request);
         if let Some(n) = extra.notify_after_secs {
-            obj.insert(
-                "notify_at".into(),
-                serde_json::json!(secs_after(now, n)),
-            );
+            obj.insert("notify_at".into(), serde_json::json!(secs_after(now, n)));
         }
     }
     orch.workflow_pending_calls
@@ -866,10 +869,11 @@ async fn run_for_each(
         run.step_runs[idx].items = Some(states.clone());
         upsert_step_state(workflow_store, run_task_id, row_of(run, idx)).await;
 
-        let results = futures::future::join_all(contexts.iter().zip(children).map(|(ctx, child)| {
-            crate::agent::workflow_step_exec::execute_step_as(step, ctx, context.clone(), child)
-        }))
-        .await;
+        let results =
+            futures::future::join_all(contexts.iter().zip(children).map(|(ctx, child)| {
+                crate::agent::workflow_step_exec::execute_step_as(step, ctx, context.clone(), child)
+            }))
+            .await;
 
         let mut stop: Option<(usize, String)> = None;
         for (k, r) in (start..end).zip(results) {
@@ -941,19 +945,14 @@ async fn ask_person(
     };
     let input = run.step_runs[idx].input.clone().unwrap_or_default();
     let audience = step_audience(
-        input.get("to"),
         to.as_ref(),
+        &run.context,
         workflow_store,
         run_task_id,
         &step.id,
     )
     .await;
-    let attached = match audience.as_slice() {
-        [distri_types::AudienceEntry::User(user)] => {
-            distri_types::workflow_ops::AttachTarget::User { user: user.clone() }
-        }
-        _ => distri_types::workflow_ops::AttachTarget::Owner { owner: true },
-    };
+    let attached = super::workflow_ops::attach_target_for(&audience);
     let audience_strings: Vec<String> = audience.iter().map(|a| a.as_string()).collect();
     let ask = serde_json::json!({
         "text": input.get("ask").cloned().unwrap_or_default(),
@@ -1009,11 +1008,9 @@ async fn park_client_tool(
         return Err("not a client_tool step".into());
     };
     let resolved = run.step_runs[idx].input.clone().unwrap_or_default();
-    let tool_name = resolved
-        .get("tool")
-        .and_then(|v| v.as_str())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or(tool)
+    // The tool is the definition's (templated against the run), never a rerun override's.
+    let tool_name = distri_workflow::resolve::resolve_template(tool, &run.context)
+        .trim()
         .to_string();
     let tool_input = resolved
         .get("input")
@@ -1021,8 +1018,8 @@ async fn park_client_tool(
         .filter(|v| !v.is_null())
         .unwrap_or_else(|| serde_json::json!({}));
     let audience = step_audience(
-        resolved.get("to"),
         to.as_ref(),
+        &run.context,
         workflow_store,
         run_task_id,
         &step.id,
@@ -1191,7 +1188,10 @@ where
         if let Some((idx, step_id, _, step)) = executable
             .iter()
             .find(|(_, _, _, s)| {
-                matches!(s.kind, StepKind::Person { .. } | StepKind::ClientTool { .. })
+                matches!(
+                    s.kind,
+                    StepKind::Person { .. } | StepKind::ClientTool { .. }
+                )
             })
             .cloned()
         {

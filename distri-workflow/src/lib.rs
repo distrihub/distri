@@ -33,7 +33,7 @@ pub mod workflow_store;
 
 pub use resolve::{
     build_execution_context, evaluate_expression, evaluate_skip_condition, resolve_step_input,
-    resolve_template, resolve_value,
+    resolve_template, resolve_template_strict, resolve_value,
 };
 pub use run_hook::WorkflowRunHook;
 pub use trigger_registry::{

@@ -159,6 +159,8 @@ pub enum StepOpError {
     AlreadyResolved(Box<StepOpOutcome>),
     /// `rerun` of a step with side effects without `force`.
     NotReplaySafe(String),
+    /// The step waits on a person's answer and this credential has no person behind it.
+    NotAPerson,
     Invalid(String),
     Internal(String),
 }
@@ -174,6 +176,7 @@ impl StepOpError {
             StepOpError::StepUnresolved => "step_unresolved",
             StepOpError::AlreadyResolved(_) => "already_resolved",
             StepOpError::NotReplaySafe(_) => "not_replay_safe",
+            StepOpError::NotAPerson => "not_a_person",
             StepOpError::Invalid(_) => "invalid",
             StepOpError::Internal(_) => "internal",
         }
@@ -188,6 +191,7 @@ impl StepOpError {
             | StepOpError::StepUnresolved
             | StepOpError::AlreadyResolved(_) => 409,
             StepOpError::NotReplaySafe(_) | StepOpError::Invalid(_) => 422,
+            StepOpError::NotAPerson => 403,
             StepOpError::Internal(_) => 500,
         }
     }
@@ -196,6 +200,10 @@ impl StepOpError {
 impl std::fmt::Display for StepOpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            StepOpError::NotAPerson => write!(
+                f,
+                "this step is answered by a person: this credential is not one"
+            ),
             StepOpError::RunNotFound => write!(f, "workflow run not found"),
             StepOpError::StepNotFound(s) => write!(f, "step `{s}` not found in this run"),
             StepOpError::NotPaused => write!(f, "the run is not paused"),

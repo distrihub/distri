@@ -199,6 +199,22 @@ pub fn answer_result(
     }
 }
 
+/// A step op's `output` read as an answer: `{text?, choice?, approved?}`, a bare string (text)
+/// or a bare boolean (approved).
+pub fn answer_of_output(output: &serde_json::Value) -> PendingAnswer {
+    match output {
+        serde_json::Value::String(t) => PendingAnswer {
+            text: Some(t.clone()),
+            ..Default::default()
+        },
+        serde_json::Value::Bool(b) => PendingAnswer {
+            approved: Some(*b),
+            ..Default::default()
+        },
+        other => serde_json::from_value(other.clone()).unwrap_or_default(),
+    }
+}
+
 /// A workflow client tool call that waits on a person, seen as the question or approval it
 /// asks (so its answer is read and checked the same way). `None` for a look-up.
 pub fn person_view(call: &PendingCall) -> Option<PendingCall> {
@@ -319,7 +335,13 @@ impl AgentOrchestrator {
     ) -> Result<CompleteToolOutcome, CompleteToolError> {
         // A workflow's client tool step: the result completes the step and the run continues.
         if let Some(call) = self.workflow_client_tool_call(tool_call_id).await {
-            if !self.may_take_workflow_call(&call, CallAction::Complete).await {
+            // A tool that waits on a person is answered, whichever route the answer takes.
+            let action = if person_view(&call).is_some() {
+                CallAction::Answer
+            } else {
+                CallAction::Complete
+            };
+            if !self.may_take_workflow_call(&call, action).await {
                 return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
             }
             let tool_response = match person_view(&call) {
@@ -340,7 +362,7 @@ impl AgentOrchestrator {
                 .complete_workflow_call(
                     &call,
                     CallResult::from_tool_response(&tool_response),
-                    CallAction::Complete,
+                    action,
                 )
                 .await;
         }
@@ -494,7 +516,8 @@ impl AgentOrchestrator {
     }
 
     /// Pending calls of a thread the caller can read (`None`: no such thread
-    /// for this caller).
+    /// for this caller). Not filtered by the host's [`distri_types::CallAccess`]
+    /// (`View`): a host that shows calls to people filters its own lists.
     pub async fn list_thread_pending_calls(
         &self,
         thread_id: &str,
@@ -524,7 +547,8 @@ impl AgentOrchestrator {
         Ok(Some(readable))
     }
 
-    /// Pending calls of a task the caller can read.
+    /// Pending calls of a task the caller can read. Not filtered by `CallAccess`
+    /// (`View`); the host filters what it shows.
     pub async fn list_task_pending_calls(
         &self,
         task_id: &str,
@@ -589,7 +613,7 @@ impl AgentOrchestrator {
     }
 
     /// A question or an approval is answered by a person, never by a key.
-    async fn require_person(&self, id: &str) -> Result<(), CompleteToolError> {
+    pub(crate) async fn require_person(&self, id: &str) -> Result<(), CompleteToolError> {
         match &self.durable {
             Some(d) if !d.resume_hook.caller_is_person().await => {
                 Err(CompleteToolError::NotAPerson(id.to_string()))

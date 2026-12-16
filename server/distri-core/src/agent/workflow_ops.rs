@@ -122,7 +122,10 @@ pub fn person_answer(
         let answer = obj.get("answer").cloned().unwrap_or_default();
         let validator = jsonschema::validator_for(schema)
             .map_err(|e| StepOpError::Invalid(format!("the step's input_schema: {e}")))?;
-        let errors: Vec<String> = validator.iter_errors(&answer).map(|e| e.to_string()).collect();
+        let errors: Vec<String> = validator
+            .iter_errors(&answer)
+            .map(|e| e.to_string())
+            .collect();
         if !errors.is_empty() {
             return Err(StepOpError::Invalid(format!(
                 "the answer does not match the step's input_schema: {}",
@@ -154,6 +157,14 @@ pub fn is_workflow_pause_call(call: &PendingCall) -> bool {
         )
 }
 
+/// Who a waiting step is handed to: the one member its audience names, else the owner.
+pub fn attach_target_for(audience: &[AudienceEntry]) -> AttachTarget {
+    match audience {
+        [AudienceEntry::User(user)] => AttachTarget::User { user: user.clone() },
+        _ => AttachTarget::Owner { owner: true },
+    }
+}
+
 /// What a waiting step's deadline does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeadlineOutcome {
@@ -175,12 +186,14 @@ pub fn deadline_outcome(
     match then {
         Some(DeadlineThen::PassOn(_)) if already_passed_on => DeadlineOutcome::Fail,
         Some(DeadlineThen::PassOn(spec)) => {
-            let resolved = distri_types::AudienceSpec(
-                spec.0
-                    .iter()
-                    .map(|s| distri_workflow::resolve_template(s, context))
-                    .collect(),
-            );
+            // Only values after a written-out kind are templated (see `check_entry_as_written`).
+            let mut ctx = context.clone();
+            if let Some(obj) = ctx.as_object_mut() {
+                obj.remove("env");
+            }
+            let resolved = spec.render_values(|v| {
+                distri_workflow::resolve_template_strict(v, &ctx).unwrap_or_default()
+            });
             // `then.to` names its audience: no default applies, and nothing parses -> owner.
             let (audience, _) =
                 distri_types::audience::resolve_audience(Some(&resolved), Some("manual"));
@@ -318,7 +331,7 @@ impl AgentOrchestrator {
             .iter()
             .rev()
             .find(|c| {
-is_workflow_pause_call(c)
+                is_workflow_pause_call(c)
                     && c.status.is_closed()
                     && c.request.get("step_id").and_then(|v| v.as_str()) == Some(step_id)
             })
@@ -477,43 +490,82 @@ is_workflow_pause_call(c)
             debug_task_id: None,
             debug_thread_id: None,
         };
+        // A step that waits on its audience (a person or a client tool): answering it is the
+        // audience's (`Answer`), and skipping, rerunning or attaching it is `Manage`. The host
+        // decides both; a refusal, or a pause whose call is missing, reads as an unknown run.
+        let waiting_call = match state.paused.as_ref().filter(|p| {
+            p.step_id == step_id
+                && matches!(p.reason, PauseReason::Person | PauseReason::ClientTool)
+        }) {
+            Some(p) => {
+                let call = self
+                    .workflow_pending_calls
+                    .get(&p.pending_call_id)
+                    .await
+                    .map_err(internal)?;
+                let action = if op == StepOp::Complete {
+                    CallAction::Answer
+                } else {
+                    CallAction::Manage
+                };
+                let allowed = match &call {
+                    Some(call) => self.call_access.may_act(call, action).await,
+                    None => false,
+                };
+                if !allowed {
+                    tracing::info!(
+                        target: "workflow.access",
+                        run_task_id,
+                        step_id,
+                        call_id = %p.pending_call_id,
+                        call_found = call.is_some(),
+                        ?action,
+                        "waiting step op refused"
+                    );
+                    return Err(StepOpError::RunNotFound);
+                }
+                call
+            }
+            None => None,
+        };
         match op {
             StepOp::Complete => {
-                // Answering a person (or client tool) step is the audience's: the host decides,
-                // and a refusal reads as an unknown run.
-                if let Some(p) = state.paused.as_ref().filter(|p| {
-                    p.step_id == step_id
-                        && matches!(p.reason, PauseReason::Person | PauseReason::ClientTool)
-                }) {
-                    if let Some(call) = self
-                        .workflow_pending_calls
-                        .get(&p.pending_call_id)
-                        .await
-                        .map_err(internal)?
-                    {
-                        if !self.call_access.may_act(&call, CallAction::Answer).await {
-                            tracing::info!(
-                                target: "workflow.access",
-                                run_task_id,
-                                step_id,
-                                call_id = %call.id,
-                                "step answer refused: not in the audience"
-                            );
-                            return Err(StepOpError::RunNotFound);
-                        }
-                    }
-                }
-                let output = req.output.clone().ok_or_else(|| {
-                    StepOpError::Invalid("complete needs an `output`".into())
-                })?;
-                // A person's answer: `{answer, by}`, checked against the step's input schema.
-                let person_pause = state
+                let output = req
+                    .output
+                    .clone()
+                    .ok_or_else(|| StepOpError::Invalid("complete needs an `output`".into()))?;
+                let reason = state
                     .paused
                     .as_ref()
-                    .is_some_and(|p| p.step_id == step_id && p.reason == PauseReason::Person);
-                outcome.output = Some(match (&step.kind, person_pause) {
-                    (distri_workflow::StepKind::Person { input_schema, .. }, true) => {
-                        person_answer(output, actor, input_schema.as_ref())?
+                    .filter(|p| p.step_id == step_id)
+                    .map(|p| p.reason);
+                outcome.output = Some(match (&step.kind, reason, &waiting_call) {
+                    // A person's answer: `{answer, by}`, checked against the step's input schema.
+                    (
+                        distri_workflow::StepKind::Person { input_schema, .. },
+                        Some(PauseReason::Person),
+                        _,
+                    ) => person_answer(output, actor, input_schema.as_ref())?,
+                    // A client tool that waits on a person: the same rules as `/answer` and
+                    // complete-tool (a person answers, in the question's or approval's shape).
+                    (_, Some(PauseReason::ClientTool), Some(call)) => {
+                        match crate::durable::api::person_view(call) {
+                            Some(asked) => {
+                                self.require_person(&call.id).await.map_err(|e| match e {
+                                    crate::durable::CompleteToolError::NotAPerson(_) => {
+                                        StepOpError::NotAPerson
+                                    }
+                                    other => internal(other),
+                                })?;
+                                let answer = crate::durable::api::resolve_answer(
+                                    &asked,
+                                    crate::durable::api::answer_of_output(&output),
+                                );
+                                crate::durable::api::answer_result(&asked, &answer)
+                                    .map_err(|e| StepOpError::Invalid(e.to_string()))?
+                            }
+                            None => output,
+                        }
                     }
                     _ => output,
                 });
@@ -786,12 +838,15 @@ is_workflow_pause_call(c)
             &state.context,
         );
         let (op, output) = match decided {
-            DeadlineOutcome::PassOn(to) => {
-                if let Err(e) = self.pass_on_pause(&state, &pause, call, to).await {
-                    tracing::warn!(error = %e, run_task_id, "workflow pause pass-on");
+            DeadlineOutcome::PassOn(to) => match self.pass_on_pause(&state, &pause, call, to).await
+            {
+                Ok(()) => return,
+                // The run must not wait on a call nobody can see: it fails.
+                Err(e) => {
+                    tracing::warn!(error = %e, run_task_id, "workflow pause pass-on failed; failing the run");
+                    ("fail", None)
                 }
-                return;
-            }
+            },
             DeadlineOutcome::Skip(Some(v)) => ("complete", Some(v)),
             DeadlineOutcome::Skip(None) => ("skip", None),
             DeadlineOutcome::Fail => ("fail", None),
@@ -810,6 +865,11 @@ is_workflow_pause_call(c)
         };
         if let Err(e) = self.apply_resolution(&state, &outcome).await {
             tracing::warn!(error = %e, run_task_id, "workflow pause deadline");
+            if outcome.op == "fail" {
+                // Whatever the store did, the run's task must not stay waiting.
+                self.set_workflow_status(run_task_id, TaskStatus::Failed)
+                    .await;
+            }
         }
     }
 
@@ -873,20 +933,35 @@ is_workflow_pause_call(c)
         next.pending_call_id = new_id.clone();
         next.deadline = Some(deadline);
         next.at = now;
+        next.attached = Some(attach_target_for(&to));
         if let Some(ask) = request.get("ask").filter(|a| !a.is_null()) {
             next.ask = Some(ask.clone());
         }
-        store
+        if let Err(e) = store
             .set_paused(&state.run_task_id, Some(next.clone()))
             .await
-            .map_err(internal)?;
+        {
+            // Undo: the new call must not stay open for a pause that does not point at it.
+            let _ = self
+                .workflow_pending_calls
+                .close(
+                    &new_id,
+                    PendingStatus::Canceled,
+                    CallResult::canceled("the pass-on could not be recorded"),
+                )
+                .await;
+            return Err(internal(e));
+        }
         let outcome = StepOpOutcome {
             run_task_id: state.run_task_id.clone(),
             step_id: pause.step_id.clone(),
             op: "pass_on".into(),
             actor: "deadline".into(),
             at: now,
-            note: Some(format!("the deadline passed; passed on to {}", audience.join(", "))),
+            note: Some(format!(
+                "the deadline passed; passed on to {}",
+                audience.join(", ")
+            )),
             output: None,
             input: None,
             debug_task_id: None,
