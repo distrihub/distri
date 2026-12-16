@@ -12,11 +12,16 @@ use std::sync::Arc;
 
 struct InMemorySecretStore {
     secrets: HashMap<String, String>,
+    /// A secret's allowed hosts (T7145); a secret not here has none (`None`).
+    hosts: HashMap<String, Vec<String>>,
 }
 
 impl InMemorySecretStore {
     fn new(secrets: HashMap<String, String>) -> Self {
-        Self { secrets }
+        Self {
+            secrets,
+            hosts: HashMap::new(),
+        }
     }
 }
 
@@ -33,6 +38,7 @@ impl SecretStore for InMemorySecretStore {
             value: value.clone(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            allowed_hosts: self.hosts.get(key).cloned(),
         }))
     }
 
@@ -525,4 +531,132 @@ async fn test_request_tool_response_headers_filtered() {
     // Noise headers filtered out
     assert!(result.headers.get("x-powered-by").is_none());
     assert!(result.headers.get("cache-control").is_none());
+}
+
+// ── Allowed hosts (T7145) ──────────────────────────────────────
+
+use crate::tools::request::{host_allowed, Limits, SECRET_HOST_REFUSED};
+
+fn hosts(list: &[&str]) -> Vec<String> {
+    list.iter().map(|h| h.to_string()).collect()
+}
+
+#[test]
+fn host_allowed_matches_https_host_and_port() {
+    let crm = hosts(&["crm.example.com"]);
+    assert!(host_allowed("https://crm.example.com/v1/x?q=1", &crm));
+    assert!(host_allowed("https://CRM.Example.com:443/", &crm));
+    assert!(host_allowed("https://crm.example.com/", &hosts(&["CRM.EXAMPLE.COM"])));
+    // Not https, another host, a subdomain, another port.
+    assert!(!host_allowed("http://crm.example.com/", &crm));
+    assert!(!host_allowed("https://evil.example/", &crm));
+    assert!(!host_allowed("https://a.crm.example.com/", &crm));
+    assert!(!host_allowed("https://crm.example.com.evil.example/", &crm));
+    assert!(!host_allowed("https://crm.example.com:8443/", &crm));
+    assert!(host_allowed("https://crm.example.com:8443/", &hosts(&["crm.example.com:8443"])));
+    // A user part does not change the host it goes to.
+    assert!(!host_allowed("https://crm.example.com@evil.example/", &crm));
+    // An empty list sends it nowhere; a bad URL goes nowhere.
+    assert!(!host_allowed("https://crm.example.com/", &[]));
+    assert!(!host_allowed("not a url", &crm));
+}
+
+#[test]
+fn host_allowed_ignores_entries_that_are_not_hosts() {
+    for entry in ["https://crm.example.com", "crm.example.com/path", "user@crm.example.com", "", "  "] {
+        assert!(!host_allowed("https://crm.example.com/", &hosts(&[entry])), "{entry:?}");
+    }
+}
+
+/// A context whose one secret `API_KEY` may go only to `allowed`.
+fn bound_context(allowed: Vec<String>) -> ResolveContext {
+    let mut store = InMemorySecretStore::new(HashMap::from([(
+        "API_KEY".to_string(),
+        "secret-key-123".to_string(),
+    )]));
+    store.hosts.insert("API_KEY".to_string(), allowed);
+    ResolveContext {
+        env_vars: HashMap::new(),
+        secret_store: Some(Arc::new(store)),
+    }
+}
+
+/// Every access refuses a host-bound secret toward a host not in its list,
+/// before anything is sent.
+#[tokio::test]
+async fn a_secret_bound_to_hosts_is_refused_elsewhere_whoever_asks() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let url = format!("{}/secure", server.uri());
+    let limited = SecretAccess::Limited(Limits {
+        base_url: server.uri(),
+        vars: vec!["API_KEY".to_string()],
+        connection: None,
+        pinned: false,
+    });
+    // The mock server's own host is listed, but it is http: still refused.
+    for allowed in [hosts(&["crm.example.com"]), hosts(&[]), hosts(&["127.0.0.1"])] {
+        for access in [SecretAccess::Full, limited.clone()] {
+            for input in [
+                HttpRequestInput {
+                    url: url.clone(),
+                    method: HttpMethod::GET,
+                    headers: HashMap::from([(
+                        "Authorization".to_string(),
+                        "Bearer $API_KEY".to_string(),
+                    )]),
+                    body: None,
+                },
+                HttpRequestInput {
+                    url: format!("{url}?key=$API_KEY"),
+                    method: HttpMethod::GET,
+                    headers: HashMap::new(),
+                    body: None,
+                },
+                HttpRequestInput {
+                    url: url.clone(),
+                    method: HttpMethod::POST,
+                    headers: HashMap::new(),
+                    body: Some(json!({"token": "$API_KEY"})),
+                },
+            ] {
+                let err = execute_http_request(&input, &bound_context(allowed.clone()), None, &access)
+                    .await
+                    .expect_err("refused");
+                let msg = err.to_string();
+                assert!(msg.starts_with(SECRET_HOST_REFUSED), "{msg}");
+                assert!(msg.contains("$API_KEY") && !msg.contains("secret-key-123"), "{msg}");
+            }
+        }
+    }
+}
+
+/// A run env var of the same name is the caller's own value, not the secret:
+/// no host check applies to it.
+#[tokio::test]
+async fn an_env_var_is_not_bound_by_a_secrets_hosts() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("Authorization", "Bearer from-env"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut ctx = bound_context(hosts(&[]));
+    ctx.env_vars
+        .insert("API_KEY".to_string(), "from-env".to_string());
+    let input = HttpRequestInput {
+        url: format!("{}/secure", server.uri()),
+        method: HttpMethod::GET,
+        headers: HashMap::from([("Authorization".to_string(), "Bearer $API_KEY".to_string())]),
+        body: None,
+    };
+    let result = execute_http_request(&input, &ctx, None, &SecretAccess::Full)
+        .await
+        .expect("sent");
+    assert_eq!(result.status, 200);
 }

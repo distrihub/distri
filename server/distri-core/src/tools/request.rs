@@ -11,7 +11,8 @@ use distri_types::http_request::{HttpMethod, HttpRequestInput, HttpRequestRespon
 
 use crate::connections::{ConnectionResolver, DefaultResolver, ResolveCtx};
 use crate::tools::resolve::{
-    extract_vars, extract_vars_from_value, resolve_all, substitute_string, ResolveContext,
+    extract_vars, extract_vars_from_value, resolve_all, resolve_all_tracked, substitute_string,
+    ResolveContext,
 };
 
 /// Useful response headers to include (skip noise like cache-control, x-powered-by).
@@ -33,8 +34,9 @@ const USEFUL_HEADERS: &[&str] = &[
 /// may go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretAccess {
-    /// Anything, anywhere: a run in its owner's own scope (a member, an API
-    /// key, a schedule, a bot).
+    /// Any variable, any URL: a run in its owner's own scope (a member, an
+    /// API key, a schedule, a bot). A secret bound to hosts still goes only
+    /// to them (T7145), whatever the access.
     Full,
     /// An http tool in a run that acts for an end user (see [`Limits`]).
     Limited(Limits),
@@ -110,6 +112,37 @@ fn origin_of(url: &str) -> Option<String> {
     Some(parsed.origin().ascii_serialization())
 }
 
+/// The refusal for a request that would send a workspace secret to a host
+/// not in its allowed hosts (T7145).
+pub const SECRET_HOST_REFUSED: &str = "secret not allowed for this host";
+
+/// Whether `url` may carry a secret whose allowed hosts are `hosts`: an
+/// `https` URL whose host and port match an entry. An entry is a host
+/// (`api.example.com`, port 443) or a host and port (`api.example.com:8443`);
+/// hosts compare as the URL standard reads them (case, IDNA). Anything else
+/// in an entry (a scheme, a path, a user) makes it match nothing.
+pub fn host_allowed(url: &str, hosts: &[String]) -> bool {
+    let Ok(target) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if target.scheme() != "https" {
+        return false;
+    }
+    let (Some(host), Some(port)) = (target.host_str(), target.port_or_known_default()) else {
+        return false;
+    };
+    hosts.iter().any(|entry| {
+        let entry = entry.trim();
+        if entry.is_empty() || entry.contains(['/', '@', '?', '#']) {
+            return false;
+        }
+        let Ok(allowed) = reqwest::Url::parse(&format!("https://{entry}")) else {
+            return false;
+        };
+        allowed.host_str() == Some(host) && allowed.port_or_known_default() == Some(port)
+    })
+}
+
 /// The refusal for a request that names a secret or connection it may not use.
 const SECRETS_REFUSED: &str = "this request may not use workspace secrets ($VAR) or connections \
      (x-connection-id): they are not available to this caller, or not toward this URL";
@@ -174,12 +207,26 @@ pub async fn execute_http_request(
     };
 
     // 3. Resolve variables
-    let resolved = resolve_all(&all_vars, resolve_ctx)
+    let tracked = resolve_all_tracked(&all_vars, resolve_ctx)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
+    let resolved = tracked.values;
 
     // 4. Substitute resolved values
     let url = substitute_string(&input.url, &resolved);
+    // A workspace secret bound to hosts goes only to them, whoever wrote the
+    // request (T7145). Checked on the URL as sent; redirects are off below.
+    for (name, hosts) in &tracked.restricted {
+        if !host_allowed(&url, hosts) {
+            let host = reqwest::Url::parse(&url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_default();
+            tracing::warn!(secret = %name, %host, "secret not allowed for this host: request refused");
+            anyhow::bail!("{SECRET_HOST_REFUSED}: ${name} may not be sent to {host:?}");
+        }
+    }
+    let bound_to_hosts = !tracked.restricted.is_empty();
     if let Some(allowed) = &allowed_origin {
         if allowed.is_none() || &origin_of(&url) != allowed {
             anyhow::bail!(if uses_secrets {
@@ -245,7 +292,12 @@ pub async fn execute_http_request(
     // 7. Build and send request
     // Outside the owner's scope a redirect may not leave the origin: the
     // secrets checked for the first URL would otherwise follow it.
-    let client = if *access == SecretAccess::Full {
+    let client = if bound_to_hosts {
+        // A redirect would take the secret to a host it was not checked for.
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?
+    } else if *access == SecretAccess::Full {
         reqwest::Client::new()
     } else {
         reqwest::Client::builder()

@@ -3711,6 +3711,7 @@ fn to_secret_record(model: SecretModel) -> SecretRecord {
         value: model.value,
         created_at: from_naive(model.created_at),
         updated_at: from_naive(model.updated_at),
+        allowed_hosts: None,
     }
 }
 

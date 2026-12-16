@@ -1170,6 +1170,13 @@ pub struct SecretRecord {
     pub value: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// The hosts an HTTP request may send this secret to (T7145): an
+    /// `https` URL whose host is one of them (`host`, port 443, or
+    /// `host:port`). `Some(vec![])` sends it nowhere. `None`: the store
+    /// keeps no list (the standalone server), and the secret goes wherever
+    /// its caller may send it, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_hosts: Option<Vec<String>>,
 }
 
 /// Hand-written so the secret never reaches a log line.
@@ -1182,6 +1189,7 @@ impl std::fmt::Debug for SecretRecord {
             .field("value", &Redacted)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
+            .field("allowed_hosts", &self.allowed_hosts)
             .finish()
     }
 }
@@ -2468,6 +2476,7 @@ mod tests {
                 value: v.clone(),
                 created_at: Utc::now(),
                 updated_at: Utc::now(),
+                allowed_hosts: None,
             }))
         }
         async fn create(&self, _secret: NewSecret) -> anyhow::Result<SecretRecord> {
