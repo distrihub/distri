@@ -382,13 +382,29 @@ pub fn actor_of(principal: &RunPrincipal) -> String {
 /// started it (`started_by`, the member's id or the end user's key); with no inputs to
 /// rebuild the starter's context from, only the starter may. A row that names no one (a
 /// standalone server's) leaves it to the request.
+///
+/// A member matches by `user_id` only when acting in person: tokens issued on a member's
+/// behalf (end-user and embed tokens, short-lived run tokens, API keys) carry the member's
+/// `user_id` too, and do not count as the member.
 pub fn may_continue_without_inputs(started_by: Option<&str>, request: &RunPrincipal) -> bool {
     match started_by {
         None => true,
         Some(owner) => {
-            owner == request.user_id || request.identity.end_user_key.as_deref() == Some(owner)
+            (owner == request.user_id && acts_in_person(request))
+                || request.identity.end_user_key.as_deref() == Some(owner)
         }
     }
+}
+
+/// Whether `principal` is its `user_id` acting in person: no end user, no public (embed)
+/// client, no API key, a member scope and a main token (or none recorded).
+fn acts_in_person(principal: &RunPrincipal) -> bool {
+    principal.identity.end_user_key.is_none()
+        && principal.end_user_external_id.is_none()
+        && principal.public_client_id.is_none()
+        && principal.api_key_id.is_none()
+        && principal.auth_scope.as_deref().is_none_or(|s| s == "workspace")
+        && principal.token_type.as_deref().is_none_or(|t| t == "main")
 }
 
 /// Whether `request` is the run's starter: the same user, workspace and end user as the

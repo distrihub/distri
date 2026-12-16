@@ -3091,12 +3091,76 @@ fn a_resume_by_another_member_keeps_what_the_run_stored() {
         Some("u-1"),
         &p2
     ));
-    assert!(crate::durable::may_continue_without_inputs(
+    // An API key carries its member's id but is not the member in person.
+    assert!(!crate::durable::may_continue_without_inputs(
         Some("u-2"),
         &p2
     ));
+    let in_person = RunPrincipal {
+        api_key_id: None,
+        ..p2.clone()
+    };
+    assert!(crate::durable::may_continue_without_inputs(
+        Some("u-2"),
+        &in_person
+    ));
     assert!(crate::durable::may_continue_without_inputs(None, &p2));
     assert_eq!(crate::durable::actor_of(&p2), "user:u-2");
+}
+
+/// A run that stored no inputs continues only for its starter acting in person: a token
+/// issued on the starter's behalf carries the starter's `user_id` but is refused.
+#[test]
+fn continuing_without_inputs_needs_the_starter_in_person() {
+    use distri_types::durable::RunPrincipal;
+    let owner = RunPrincipal {
+        user_id: "u-1".into(),
+        workspace_id: Some("ws".into()),
+        auth_scope: Some("workspace".into()),
+        token_type: Some("main".into()),
+        ..Default::default()
+    };
+    let may = |p: &RunPrincipal| crate::durable::may_continue_without_inputs(Some("u-1"), p);
+
+    assert!(may(&owner), "the starter in person");
+    assert!(
+        may(&RunPrincipal {
+            auth_scope: None,
+            token_type: None,
+            ..owner.clone()
+        }),
+        "a principal with no token details recorded (a standalone server's)"
+    );
+
+    let end_user = RunPrincipal {
+        auth_scope: Some("user".into()),
+        end_user_external_id: Some("ext-1".into()),
+        identity: distri_types::RunIdentity::end_user("user:p:ext-1"),
+        ..owner.clone()
+    };
+    assert!(!may(&end_user), "an end-user token issued by the starter");
+    let embed = RunPrincipal {
+        public_client_id: Some("pc-1".into()),
+        identity: distri_types::RunIdentity::end_user("embed:pc-1"),
+        ..owner.clone()
+    };
+    assert!(!may(&embed), "an embed token issued by the starter");
+    let run_token = RunPrincipal {
+        token_type: Some("short".into()),
+        ..owner.clone()
+    };
+    assert!(!may(&run_token), "a run token");
+    let api_key = RunPrincipal {
+        api_key_id: Some("k-1".into()),
+        ..owner.clone()
+    };
+    assert!(!may(&api_key), "an API key");
+
+    // The end user who started a run continues it with its own key.
+    assert!(crate::durable::may_continue_without_inputs(
+        Some("user:p:ext-1"),
+        &end_user
+    ));
 }
 
 /// T7314 (fresh review): the starter resumes with another key (here a narrower caller); the
