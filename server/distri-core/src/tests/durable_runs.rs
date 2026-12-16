@@ -2853,17 +2853,18 @@ async fn g2_plain_client_answers_a_declared_client_tool_non_durable() {
     plain_client_answers_a_declared_client_tool(false).await;
 }
 
-/// T7314: a run belongs to whoever started it. Two other members resume the same parked run
-/// with a message, one after the other. Each resumed segment runs as the starter; the stored
+/// T7314: a run belongs to whoever started it. Two other members continue the same run with a
+/// message through A2A, one after the other (it waits on nothing, so the message is a resume,
+/// not an answer). Each resumed segment runs as the starter; the stored
 /// principal stays the starter's; and what u-2 sends to reshape the run (an override, a prompt
 /// value, a reply channel) reaches neither its own segment nor the next.
 #[tokio::test]
 async fn s33_resumes_by_other_members_keep_the_starters_principal() {
     let h = harness(
         ScriptedLlm::new(vec![
-            call("call_pick", "pick", json!({})),
-            call("call_pick_2", "pick", json!({})),
-            final_answer("done"),
+            final_answer("one"),
+            final_answer("two"),
+            final_answer("three"),
         ]),
         Opts::default(),
     )
@@ -2882,23 +2883,17 @@ async fn s33_resumes_by_other_members_keep_the_starters_principal() {
                 .user_id
         }
     };
-    let parked = |task_id: String, calls: usize| {
+    let finished = |task_id: String, calls: usize| {
         let h = &h;
         async move {
-            wait_for("park", || async {
-                h.llm.calls() == calls
-                    && h.store
-                        .get_entry_sync(&task_id)
-                        .is_some_and(|e| e.waiting_on.is_some())
-            })
-            .await;
-            wait_status(h, &task_id, TaskStatus::InputRequired).await;
+            wait_for("the segment", || async { h.llm.calls() == calls }).await;
+            wait_status(h, &task_id, TaskStatus::Completed).await;
         }
     };
 
     // Started by u-1 (the harness's caller).
-    let (task_id, _frames) = start(&h, "pick").await;
-    parked(task_id.clone(), 1).await;
+    let (task_id, _frames) = start(&h, "go").await;
+    finished(task_id.clone(), 1).await;
     assert_eq!(principal(task_id.clone()).await, "u-1");
 
     let mut sessions = Vec::new();
@@ -2940,11 +2935,7 @@ async fn s33_resumes_by_other_members_keep_the_starters_principal() {
             "the segment {member} started runs as the starter"
         );
         sessions.push(session);
-        if calls == 2 {
-            parked(task_id.clone(), 2).await;
-        } else {
-            wait_status(&h, &task_id, TaskStatus::Completed).await;
-        }
+        finished(task_id.clone(), calls).await;
         assert_eq!(
             principal(task_id.clone()).await,
             "u-1",
