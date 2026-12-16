@@ -181,6 +181,19 @@ impl WorkflowDefinition {
         reachable
     }
 
+    /// Every entry point's triggers pass [`distri_types::WorkflowTrigger::validate`] (a
+    /// webhook's `hmac_header` pairing, window and header names; its callback URL). Run at save.
+    pub fn validate_triggers(&self) -> Result<(), String> {
+        for ep in &self.entry_points {
+            for trigger in &ep.triggers {
+                trigger
+                    .validate()
+                    .map_err(|e| format!("entry point `{}`: {e}", ep.id))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Check the `to` and `then.to` of every waiting step (`person`, `client_tool`): each
     /// entry is `members`, `owner` or `<kind>:<value>` with the kind written out; a template
     /// may appear only in the value. Hosts call it when a definition is saved; at run time an
