@@ -26,7 +26,6 @@ const headers = {
   "x-api-key": need("DISTRI_API_KEY"),
   "x-workspace-id": need("DISTRI_WORKSPACE_ID"),
 };
-const workflow = process.env.DISTRI_WORKFLOW ?? "support_triage";
 const instance = `terminal-${randomUUID()}`;
 
 async function call(method, path, body) {
@@ -48,13 +47,6 @@ for (const c of list.body) {
     continue;
   }
   const data = findCustomer(c.input ?? {});
-  const done = await call("POST", `/agents/${workflow}/complete-tool`, {
-    tool_call_id: c.call_id,
-    tool_response: {
-      tool_call_id: c.call_id,
-      tool_name: "lookup_customer",
-      parts: [{ part_type: "data", data }],
-    },
-  });
+  const done = await call("POST", `/pending-calls/${c.call_id}/complete`, { result: data, instance_id: instance });
   console.log(`${c.call_id}: looked up ${c.input?.email ?? "?"} → ${done.status === 200 ? "sent" : `${done.status} ${JSON.stringify(done.body)}`}`);
 }
