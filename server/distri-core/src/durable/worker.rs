@@ -357,7 +357,9 @@ async fn run_segment_inner(
                     return None;
                 }
             };
-            orch.spawn_task_relay(task_id.clone(), event_rx);
+            // `ctx` is rebuilt from the stored inputs: the run's own principal.
+            let owner = crate::agent::orchestrator::RelayOwner::of(&ctx);
+            orch.spawn_task_relay(task_id.clone(), event_rx, owner);
             let message = triggering_user_message(&orch, &thread_id, &task_id).await;
             (
                 ctx,

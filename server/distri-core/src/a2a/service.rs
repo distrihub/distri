@@ -913,8 +913,9 @@ impl A2AService {
             .map_err(|e| AgentError::Session(format!("Failed to register task: {}", e)))?;
 
         // Step 7: Spawn event relay (agent events -> broadcaster).
+        let owner = crate::agent::orchestrator::RelayOwner::of(&executor_context_arc);
         self.orchestrator
-            .spawn_task_relay(task_id.clone(), event_rx);
+            .spawn_task_relay(task_id.clone(), event_rx, owner);
 
         // Step 8: Spawn background execution. Client disconnect does NOT kill
         // the agent — execution continues in background.
@@ -1044,6 +1045,25 @@ impl A2AService {
             .get_or_create_task(&thread_id, &task_id)
             .await
             .map_err(session_err)?;
+        // The relay writes as the run's owner: on a resume, the principal the run stored when
+        // it started (read before this request's inputs replace it), not whoever resumed it.
+        let stored_owner = runtime
+            .run_queue
+            .get_inputs(&task_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|i| {
+                crate::agent::orchestrator::RelayOwner::new(
+                    i.principal.user_id,
+                    i.principal
+                        .workspace_id
+                        .as_deref()
+                        .and_then(|w| uuid::Uuid::parse_str(w).ok()),
+                )
+            });
+        let relay_owner =
+            stored_owner.unwrap_or_else(|| crate::agent::orchestrator::RelayOwner::of(&exec_ctx));
         let mut inputs = crate::durable::run_inputs_from_context(
             &exec_ctx,
             Some(&definition_overrides),
@@ -1076,7 +1096,7 @@ impl A2AService {
             .register_task(&task_id, &thread_id, exec_ctx)
             .await
             .map_err(|e| AgentError::Session(format!("Failed to register task: {}", e)))?;
-        orch.spawn_task_relay(task_id.clone(), event_rx);
+        orch.spawn_task_relay(task_id.clone(), event_rx, relay_owner);
 
         let worker = RunWorker::new(&orch)
             .ok_or_else(|| AgentError::Session("durable runs are not enabled".into()))?;

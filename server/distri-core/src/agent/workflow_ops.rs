@@ -561,7 +561,12 @@ impl AgentOrchestrator {
                         _,
                     ) => {
                         // A person step is answered by a person, as `/answer` requires.
-                        self.require_person(step_id).await.map_err(|e| match e {
+                        let call_id = state
+                            .paused
+                            .as_ref()
+                            .map(|p| p.pending_call_id.as_str())
+                            .unwrap_or(step_id);
+                        self.require_person(call_id).await.map_err(|e| match e {
                             crate::durable::CompleteToolError::NotAPerson(_) => {
                                 StepOpError::NotAPerson
                             }

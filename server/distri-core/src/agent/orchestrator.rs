@@ -2012,21 +2012,20 @@ impl AgentOrchestrator {
     /// Spawn the event relay task: receives events from the agent's event channel
     /// and publishes them to the broadcaster. Completes the task in the coordinator
     /// when a terminal event is received. Auto-completes inline hooks.
+    /// `owner` is the run's own user and workspace (not the caller's, which may be someone
+    /// resuming it): the relay's store writes are made in that scope.
     pub fn spawn_task_relay(
         &self,
         task_id: String,
         mut event_rx: tokio::sync::mpsc::Receiver<distri_types::AgentEvent>,
+        owner: RelayOwner,
     ) {
         let runtime = self.runtime.clone();
         let executor = Arc::new(self.clone());
         let thread_store = self.stores.thread_store.clone();
-        // A spawned task inherits no task-locals: carry the caller's user and workspace (both
-        // crates') so the relay's store writes (the context budget, completing the task) are
-        // made in the run's scope, which a host's tenant store needs.
-        let types_scope = distri_types::context::current_user_id()
-            .map(|u| (u, distri_types::context::current_workspace_id()));
-        let auth_scope = distri_auth::context::current_user_id()
-            .map(|u| (u, distri_auth::context::current_workspace_id()));
+        // A spawned task inherits no task-locals: scope the run owner's user and workspace
+        // (both crates') so the relay's store writes (the context budget, completing the task)
+        // are made in the run's scope, which a host's tenant store needs.
 
         let relay = async move {
             while let Some(event) = event_rx.recv().await {
@@ -2090,20 +2089,7 @@ impl AgentOrchestrator {
                 }
             }
         };
-        tokio::spawn(async move {
-            let relay = async move {
-                match types_scope {
-                    Some((u, w)) => {
-                        distri_types::context::with_user_and_workspace(u, w, relay).await
-                    }
-                    None => relay.await,
-                }
-            };
-            match auth_scope {
-                Some((u, w)) => distri_auth::context::with_user_and_workspace(u, w, relay).await,
-                None => relay.await,
-            }
-        });
+        tokio::spawn(owner.scope(relay));
     }
 
     pub async fn execute_stream(
@@ -2903,7 +2889,11 @@ impl AgentOrchestrator {
                     .register_task(&run_task_id_for_ctx, &thread_id, exec_ctx)
                     .await
                     .map_err(|e| format!("register_task: {e}"))?;
-                self_inner.spawn_task_relay(run_task_id_for_ctx.clone(), event_rx);
+                self_inner.spawn_task_relay(
+                    run_task_id_for_ctx.clone(),
+                    event_rx,
+                    RelayOwner::new(user_id.clone(), workspace_uuid),
+                );
                 crate::a2a::stream::spawn_background_execution(
                     self_inner.clone(),
                     agent_id,
@@ -3544,4 +3534,41 @@ pub async fn warn_unused_connections(
         declared = ?declared,
         "Agent declared connections but did not use any during this run"
     );
+}
+
+/// The user and workspace a run belongs to, for work done on its behalf in a spawned task
+/// (which inherits no task-locals).
+#[derive(Debug, Clone)]
+pub struct RelayOwner {
+    pub user_id: String,
+    pub workspace_id: Option<uuid::Uuid>,
+}
+
+impl RelayOwner {
+    pub fn new(user_id: String, workspace_id: Option<uuid::Uuid>) -> Self {
+        Self {
+            user_id,
+            workspace_id,
+        }
+    }
+
+    /// The run's identity as its context records it.
+    pub fn of(ctx: &crate::agent::ExecutorContext) -> Self {
+        Self::new(
+            ctx.user_id.clone(),
+            ctx.workspace_id
+                .as_deref()
+                .and_then(|w| uuid::Uuid::parse_str(w).ok()),
+        )
+    }
+
+    /// Run `fut` with the owner in both crates' task-locals (`distri_types` and `distri_auth`).
+    pub async fn scope<F: std::future::Future>(self, fut: F) -> F::Output {
+        distri_auth::context::with_user_and_workspace(
+            self.user_id.clone(),
+            self.workspace_id,
+            distri_types::context::with_user_and_workspace(self.user_id, self.workspace_id, fut),
+        )
+        .await
+    }
 }
