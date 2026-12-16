@@ -416,6 +416,8 @@ pub enum AgentEventType {
     /// An operation on a workflow run's step (`complete`, `rerun`, `skip`, `attach`) or on the
     /// run (`pause`, `resume`, `cancel`), with who did it.
     StepOp {
+        /// The step operated on; empty for an op on the whole run (`pause`, and the `resume`
+        /// an A2A message by someone other than the starter records on any run).
         step_id: String,
         op: String,
         /// `user:<id>`, `agent:<name>`, `bot:<channel user>`, or `deadline`.

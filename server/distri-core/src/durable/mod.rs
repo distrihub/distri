@@ -369,6 +369,134 @@ pub async fn restore_state(ctx: &ExecutorContext, state: &RunState) {
     }
 }
 
+/// How a resumer is named on the run's record: `end_user:<key>` for an end user, else
+/// `user:<id>`.
+pub fn actor_of(principal: &RunPrincipal) -> String {
+    match &principal.identity.end_user_key {
+        Some(key) => format!("end_user:{key}"),
+        None => format!("user:{}", principal.user_id),
+    }
+}
+
+/// Whether the request may continue a run that stored no inputs: the task row names who
+/// started it (`started_by`, the member's id or the end user's key); with no inputs to
+/// rebuild the starter's context from, only the starter may. A row that names no one (a
+/// standalone server's) leaves it to the request.
+pub fn may_continue_without_inputs(started_by: Option<&str>, request: &RunPrincipal) -> bool {
+    match started_by {
+        None => true,
+        Some(owner) => {
+            owner == request.user_id || request.identity.end_user_key.as_deref() == Some(owner)
+        }
+    }
+}
+
+/// Whether `request` is the run's starter: the same user, workspace and end user as the
+/// principal the run stored (a different key or scope of the same person still is).
+pub fn is_starter(stored: &RunPrincipal, request: &RunPrincipal) -> bool {
+    stored.user_id == request.user_id
+        && stored.workspace_id == request.workspace_id
+        && stored.identity == request.identity
+}
+
+/// What a request saves for the run it starts or resumes (T7314). The run stays the
+/// starter's:
+/// - the first request stores its own inputs;
+/// - the starter's resume saves its own inputs, principal included: a narrower key, a
+///   demotion or a revoked key takes effect from this segment on (the host's scope is built
+///   from what is saved), never the wider principal of an earlier request;
+/// - another member's resume saves nothing new: everything stored (principal, overrides,
+///   prompt sections and values, model settings, agent version, `reply_to`, client tools, …)
+///   is kept. Its message is the segment's message, and its client's tools are offered to
+///   that segment only (see [`starter_context`]), never saved for later segments.
+///
+/// The second value is `true` when another member resumed the run.
+pub fn inputs_for_request(stored: Option<RunInputs>, request: RunInputs) -> (RunInputs, bool) {
+    match stored {
+        Some(stored) if !is_starter(&stored.principal, &request.principal) => (stored, true),
+        _ => (request, false),
+    }
+}
+
+/// The client tools a segment resumed by another member offers: the run's own (stored) dynamic
+/// tools as they are, plus the resumer's client's tools with no say over the run: no
+/// `prompt` (no text into the run's prompt), never `is_final` (cannot end the run), and none
+/// that shares a name with one of the run's own (it cannot replace it). Used for that one
+/// segment, never saved.
+pub fn segment_client_tools(
+    run_tools: &[distri_types::ExternalTool],
+    resumer_tools: Vec<distri_types::ExternalTool>,
+) -> Vec<distri_types::ExternalTool> {
+    let mut tools = run_tools.to_vec();
+    for mut t in resumer_tools {
+        if tools.iter().any(|own| own.name == t.name) {
+            continue;
+        }
+        t.prompt = None;
+        t.is_final = false;
+        tools.push(t);
+    }
+    tools
+}
+
+/// The context a segment runs with when another member resumed the run: rebuilt from the
+/// stored inputs and given to the host's [`ResumeHook::before_resume`] inside its
+/// [`ResumeHook::scope`] and the starter's task-locals, as the worker's own resume is. The
+/// resumer's request context (its credentials, env vars, overrides) never reaches it.
+/// `client_tools` are the resumer's client's tools, offered to this segment only (see
+/// [`segment_client_tools`]).
+/// Returns the context and the inputs as the hook left them (not saved).
+pub async fn starter_context(
+    orchestrator: Arc<crate::AgentOrchestrator>,
+    runtime: &DurableRuntime,
+    task_id: &str,
+    inputs: &RunInputs,
+    client_tools: Vec<distri_types::ExternalTool>,
+) -> Result<(ExecutorContext, RunInputs), AgentError> {
+    let mut seg_inputs = inputs.clone();
+    seg_inputs.external_tools = segment_client_tools(&inputs.external_tools, client_tools);
+    // As the worker's resume: an end user's own run keeps only what its request may set (T6046).
+    if seg_inputs.principal.identity.is_end_user() && seg_inputs.principal.parent_task_id.is_none()
+    {
+        seg_inputs.definition_overrides = seg_inputs.definition_overrides.take().map(|o| {
+            o.for_end_user(|f| {
+                f.name == crate::a2a::service::END_USER_HTTP_TOOL && f.factory_type == "http"
+            })
+        });
+    }
+    let mut ctx = context_from_inputs(orchestrator, task_id, &seg_inputs);
+    let hook = runtime.resume_hook.clone();
+    let task = task_id.to_string();
+    let owner = crate::agent::orchestrator::RelayOwner::new(
+        inputs.principal.user_id.clone(),
+        inputs
+            .principal
+            .workspace_id
+            .as_deref()
+            .and_then(|w| uuid::Uuid::parse_str(w).ok()),
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let rebuild = async move {
+        let r = hook.before_resume(&task, &mut seg_inputs, &mut ctx).await;
+        let _ = tx.send(r.map(|_| (ctx, seg_inputs)));
+    };
+    runtime
+        .resume_hook
+        .scope(inputs, Box::pin(owner.scope(rebuild)))
+        .await;
+    let (ctx, seg_inputs) = rx
+        .await
+        .map_err(|_| AgentError::Session("the resume hook did not finish".into()))??;
+    if seg_inputs.caller_env_supplied && ctx.env_vars.read().await.is_empty() {
+        return Err(AgentError::Validation(
+            "this run was started with caller-supplied env vars, which are not stored; \
+             another member cannot continue it"
+                .into(),
+        ));
+    }
+    Ok((ctx, seg_inputs))
+}
+
 /// The inputs a resume needs, from the request's context (S1, B7).
 pub async fn run_inputs_from_context(
     ctx: &ExecutorContext,

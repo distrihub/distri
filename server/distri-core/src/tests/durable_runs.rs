@@ -43,6 +43,9 @@ struct ScriptedLlm {
     fail_calls: Vec<usize>,
     calls: Mutex<usize>,
     seen: Mutex<Vec<Vec<Message>>>,
+    /// Per streamed call: the user in the host's (`distri_auth`) task-locals and the run
+    /// context's user.
+    who: Mutex<Vec<(Option<String>, String)>>,
     hook: Option<Hook>,
 }
 
@@ -62,6 +65,7 @@ impl ScriptedLlm {
             fail_calls: Vec::new(),
             calls: Mutex::new(0),
             seen: Mutex::new(Vec::new()),
+            who: Mutex::new(Vec::new()),
             hook: None,
         }
     }
@@ -99,6 +103,10 @@ impl LLMExecutorTrait for ScriptedExec {
         context: Arc<ExecutorContext>,
     ) -> Result<StreamResult, AgentError> {
         let n = *self.0.calls.lock().unwrap() + 1;
+        self.0.who.lock().unwrap().push((
+            distri_auth::context::current_user_id(),
+            context.user_id.clone(),
+        ));
         if let Some(hook) = &self.0.hook {
             hook(n, &context);
         }
@@ -260,6 +268,30 @@ struct Opts {
     late_orch: Option<Arc<std::sync::OnceLock<Arc<AgentOrchestrator>>>>,
     /// The host says the caller is not a person (a run's own token).
     not_a_person: bool,
+    /// The host's resume hook (overrides `not_a_person`).
+    resume_hook: Option<Arc<dyn crate::durable::ResumeHook>>,
+}
+
+/// A host hook that notes the caller of the principal each segment's scope is built from
+/// (as a cloud `ResumeScope` builds its user from the stored inputs).
+#[derive(Default)]
+struct ScopeRecorder(Mutex<Vec<Option<String>>>);
+#[async_trait::async_trait]
+impl crate::durable::ResumeHook for ScopeRecorder {
+    async fn scope(
+        &self,
+        inputs: &distri_types::durable::RunInputs,
+        segment: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    ) {
+        self.0.lock().unwrap().push(
+            inputs
+                .principal
+                .caller
+                .as_ref()
+                .and_then(|c| c.source_id.clone()),
+        );
+        segment.await
+    }
 }
 
 /// A host hook that refuses every caller as a person.
@@ -280,6 +312,7 @@ impl Default for Opts {
             store: None,
             late_orch: None,
             not_a_person: false,
+            resume_hook: None,
         }
     }
 }
@@ -308,7 +341,9 @@ async fn harness(llm: ScriptedLlm, opts: Opts) -> Harness {
             Arc::new(store.clone()),
             Arc::new(store.clone()),
             Arc::new(distri_stores::InProcessWakeNotifier::new()),
-            if opts.not_a_person {
+            if let Some(hook) = opts.resume_hook.clone() {
+                hook
+            } else if opts.not_a_person {
                 Arc::new(NotAPersonHook) as Arc<dyn crate::durable::ResumeHook>
             } else {
                 Arc::new(NoopResumeHook)
@@ -2843,4 +2878,330 @@ async fn g2_plain_client_answers_a_declared_client_tool_durable() {
 #[tokio::test]
 async fn g2_plain_client_answers_a_declared_client_tool_non_durable() {
     plain_client_answers_a_declared_client_tool(false).await;
+}
+
+/// T7314: a run belongs to whoever started it. Two other members continue the same run with a
+/// message through A2A, one after the other (it waits on nothing, so the message is a resume,
+/// not an answer). Each resumed segment runs as the starter; the stored
+/// principal stays the starter's; and what u-2 sends to reshape the run (an override, a prompt
+/// value, a reply channel) reaches neither its own segment nor the next.
+#[tokio::test]
+async fn s33_resumes_by_other_members_keep_the_starters_principal() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            final_answer("one"),
+            final_answer("two"),
+            final_answer("three"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let runtime = h.orch.durable.clone().expect("durable runs are on");
+    let principal = |task_id: String| {
+        let runtime = runtime.clone();
+        async move {
+            runtime
+                .run_queue
+                .get_inputs(&task_id)
+                .await
+                .unwrap()
+                .expect("inputs stored")
+                .principal
+                .user_id
+        }
+    };
+    let finished = |task_id: String, calls: usize| {
+        let h = &h;
+        async move {
+            wait_for("the segment", || async { h.llm.calls() == calls }).await;
+            wait_status(h, &task_id, TaskStatus::Completed).await;
+        }
+    };
+
+    // Started by u-1 (the harness's caller).
+    let (task_id, _frames) = start(&h, "go").await;
+    finished(task_id.clone(), 1).await;
+    assert_eq!(principal(task_id.clone()).await, "u-1");
+
+    let mut sessions = Vec::new();
+    for (member, calls) in [("u-2", 2), ("u-3", 3)] {
+        let mut req = serde_json::to_value(request(
+            "message/stream",
+            &h.thread_id,
+            Some(&task_id),
+            json!([{ "kind": "text", "text": format!("go on, from {member}") }]),
+        ))
+        .unwrap();
+        let mut sreq_ctx = None;
+        if member == "u-2" {
+            // u-2 tries to reshape the run: other instructions, a prompt value, and a
+            // reply channel of its own.
+            req["params"]["metadata"]["definition_overrides"] =
+                json!({"instructions": "INSTRUCTIONS FROM U-2"});
+            req["params"]["metadata"]["dynamic_values"] = json!({"who": "U-2 VALUE"});
+            let parsed = serde_json::from_value(req.clone()).unwrap();
+            let mut ctx = h
+                .service
+                .build_executor_context(&parsed, AGENT.to_string(), member.into(), None, false)
+                .await
+                .unwrap();
+            ctx.channel_id = Some("ch-u2".into());
+            ctx.channel_kind = Some("telegram".into());
+            sreq_ctx = Some(ctx);
+        }
+        let mut sreq = service_request(&h, serde_json::from_value(req).unwrap());
+        sreq.user_id = member.into();
+        sreq.executor_context = sreq_ctx;
+        let session = h
+            .service
+            .prepare_streaming_session(sreq)
+            .await
+            .expect("resumes the run");
+        assert_eq!(
+            session.executor_context.user_id, "u-1",
+            "the segment {member} started runs as the starter"
+        );
+        sessions.push(session);
+        finished(task_id.clone(), calls).await;
+        assert_eq!(
+            principal(task_id.clone()).await,
+            "u-1",
+            "the run stays the starter's after {member} resumed it"
+        );
+        let stored = runtime
+            .run_queue
+            .get_inputs(&task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stored.reply_to.is_none(), "u-2's reply_to is not kept");
+        assert!(
+            stored
+                .definition_overrides
+                .as_ref()
+                .and_then(|o| o.instructions.as_ref())
+                .is_none(),
+            "u-2's override is not kept"
+        );
+        assert!(!stored.dynamic_values.contains_key("who"));
+    }
+    assert_eq!(h.llm.calls(), 3);
+    // Every segment, the ones u-2 and u-3 started included, ran as the starter: in the
+    // host's user context and in the run context.
+    let who = h.llm.who.lock().unwrap().clone();
+    assert_eq!(who.len(), 3, "{who:?}");
+    for (n, (host_user, ctx_user)) in who.iter().enumerate() {
+        assert_eq!(
+            host_user.as_deref(),
+            Some("u-1"),
+            "segment {}: {who:?}",
+            n + 1
+        );
+        assert_eq!(ctx_user, "u-1", "segment {}: {who:?}", n + 1);
+    }
+    // The resumers are recorded on the run, as run-level `resume` ops.
+    let resumers: Vec<String> = events(&h, &task_id)
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEventType::StepOp { op, actor, .. } if op == "resume" => Some(actor),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resumers,
+        vec!["user:u-2".to_string(), "user:u-3".to_string()]
+    );
+    // Neither u-2's own segment nor the next one ran with u-2's instructions or values.
+    for n in [2, 3] {
+        let seen = serde_json::to_string(&h.llm.seen(n)).unwrap();
+        assert!(
+            !seen.contains("INSTRUCTIONS FROM U-2"),
+            "segment {n}: {seen}"
+        );
+        assert!(!seen.contains("U-2 VALUE"), "segment {n}");
+    }
+}
+
+#[test]
+fn a_resume_by_another_member_keeps_what_the_run_stored() {
+    use distri_types::durable::{RunInputs, RunPrincipal};
+    let principal = |user: &str, key: &str| RunPrincipal {
+        user_id: user.into(),
+        workspace_id: Some("ws".into()),
+        api_key_id: Some(key.into()),
+        ..Default::default()
+    };
+    let stored = RunInputs {
+        agent_id: "a".into(),
+        principal: principal("u-1", "k-1"),
+        dynamic_values: [("who".to_string(), json!("A"))].into(),
+        ..Default::default()
+    };
+    let request = |user: &str, key: &str| RunInputs {
+        agent_id: "a".into(),
+        principal: principal(user, key),
+        dynamic_values: [("who".to_string(), json!("B"))].into(),
+        reply_to: Some(distri_types::ReplyTo {
+            channel_id: "ch-b".into(),
+            kind: "telegram".into(),
+        }),
+        external_tools: vec![distri_types::ExternalTool {
+            name: "b_tool".into(),
+            description: "the resumer's client tool".into(),
+            parameters: json!({"type": "object"}),
+            is_final: false,
+            prompt: None,
+            waits_on_person: None,
+        }],
+        ..Default::default()
+    };
+
+    // Another member: nothing new is saved, not even its client's tools (those are the
+    // segment's only).
+    let (saved, by_other) =
+        crate::durable::inputs_for_request(Some(stored.clone()), request("u-2", "k-2"));
+    assert!(by_other);
+    assert_eq!(saved.principal, stored.principal);
+    assert_eq!(saved.dynamic_values["who"], json!("A"));
+    assert!(
+        saved.reply_to.is_none(),
+        "the resumer's reply_to is not kept"
+    );
+    assert!(
+        saved.external_tools.is_empty(),
+        "its client's tools are not saved"
+    );
+
+    // The starter with another key: its inputs are saved, its new principal included.
+    let (saved, by_other) =
+        crate::durable::inputs_for_request(Some(stored.clone()), request("u-1", "k-9"));
+    assert!(!by_other);
+    assert_eq!(saved.principal.api_key_id.as_deref(), Some("k-9"));
+    assert_eq!(saved.dynamic_values["who"], json!("B"));
+
+    // The first request stores its own.
+    let (saved, by_other) = crate::durable::inputs_for_request(None, request("u-9", "k"));
+    assert!(!by_other);
+    assert_eq!(saved.principal.user_id, "u-9");
+
+    // A run that stored nothing: its owner comes from the task row.
+    let p2 = principal("u-2", "k-2");
+    assert!(!crate::durable::may_continue_without_inputs(
+        Some("u-1"),
+        &p2
+    ));
+    assert!(crate::durable::may_continue_without_inputs(
+        Some("u-2"),
+        &p2
+    ));
+    assert!(crate::durable::may_continue_without_inputs(None, &p2));
+    assert_eq!(crate::durable::actor_of(&p2), "user:u-2");
+}
+
+/// T7314 (fresh review): the starter resumes with another key (here a narrower caller); the
+/// segment runs as the new one, in the run context and in the host's scope (built from the
+/// saved inputs), never with the earlier, wider principal.
+#[tokio::test]
+async fn s34_the_starter_resuming_with_another_key_runs_as_the_new_one() {
+    let scopes = Arc::new(ScopeRecorder::default());
+    let h = harness(
+        ScriptedLlm::new(vec![final_answer("one"), final_answer("two")]),
+        Opts {
+            resume_hook: Some(scopes.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let caller = |key: &str| distri_types::RequestCaller {
+        kind: distri_types::CallerKind::Cli,
+        source_id: Some(key.into()),
+        origin: None,
+        client: None,
+        attributes: Default::default(),
+    };
+    let send = |task_id: Option<String>, key: &'static str| {
+        let h = &h;
+        let caller = caller(key);
+        async move {
+            let req = request(
+                "message/stream",
+                &h.thread_id,
+                task_id.as_deref(),
+                json!([{ "kind": "text", "text": "go" }]),
+            );
+            let mut sreq = service_request(h, req);
+            sreq.caller = Some(caller);
+            h.service
+                .prepare_streaming_session(sreq)
+                .await
+                .expect("runs")
+        }
+    };
+
+    let first = send(None, "key-wide").await;
+    let task_id = first.task_id.clone();
+    wait_for("segment 1", || async { h.llm.calls() == 1 }).await;
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+
+    let second = send(Some(task_id.clone()), "key-narrow").await;
+    assert_eq!(
+        second
+            .executor_context
+            .caller
+            .as_ref()
+            .and_then(|c| c.source_id.as_deref()),
+        Some("key-narrow"),
+        "the segment's run context"
+    );
+    wait_for("segment 2", || async { h.llm.calls() == 2 }).await;
+    wait_status(&h, &task_id, TaskStatus::Completed).await;
+
+    let runtime = h.orch.durable.clone().unwrap();
+    let stored = runtime
+        .run_queue
+        .get_inputs(&task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.principal.caller.and_then(|c| c.source_id).as_deref(),
+        Some("key-narrow"),
+        "the saved principal is the new one"
+    );
+    let seen = scopes.0.lock().unwrap().clone();
+    assert_eq!(
+        seen.last().cloned().flatten().as_deref(),
+        Some("key-narrow"),
+        "the host's scope for the resumed segment: {seen:?}"
+    );
+    drop((first, second));
+}
+
+/// T7314 (security review): a non-starter's client tools give it no say over the run: no
+/// prompt, never final, never replacing one of the run's own tools of the same name; the
+/// run's own tools stay as they are.
+#[test]
+fn a_resumers_client_tools_cannot_reshape_the_run() {
+    let tool = |name: &str, prompt: Option<&str>, is_final: bool| distri_types::ExternalTool {
+        name: name.into(),
+        description: format!("{name} tool"),
+        parameters: json!({"type": "object"}),
+        is_final,
+        prompt: prompt.map(str::to_string),
+        waits_on_person: None,
+    };
+    let run = vec![tool("pick", Some("the starter's prompt"), true)];
+    let resumer = vec![
+        tool("pick", Some("REPLACED"), false),
+        tool("b_tool", Some("INJECTED PROMPT"), true),
+    ];
+    let seg = crate::durable::segment_client_tools(&run, resumer);
+    assert_eq!(seg.len(), 2, "{seg:?}");
+    let pick = seg.iter().find(|t| t.name == "pick").unwrap();
+    assert_eq!(pick.prompt.as_deref(), Some("the starter's prompt"));
+    assert!(pick.is_final, "the run's own tool is unchanged");
+    let b = seg.iter().find(|t| t.name == "b_tool").unwrap();
+    assert!(b.prompt.is_none(), "no prompt from the resumer");
+    assert!(!b.is_final, "the resumer's tool cannot end the run");
 }

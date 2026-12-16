@@ -1045,37 +1045,104 @@ impl A2AService {
             .get_or_create_task(&thread_id, &task_id)
             .await
             .map_err(session_err)?;
-        // The relay writes as the run's owner: on a resume, the principal the run stored when
-        // it started (read before this request's inputs replace it), not whoever resumed it.
-        let stored_owner = runtime
+        // The run belongs to whoever started it (T7314). A failed read of what it stored
+        // fails the request rather than letting the resumer's inputs replace the starter's.
+        let stored = runtime
             .run_queue
             .get_inputs(&task_id)
             .await
-            .ok()
-            .flatten()
-            .map(|i| {
-                crate::agent::orchestrator::RelayOwner::new(
-                    i.principal.user_id,
-                    i.principal
-                        .workspace_id
-                        .as_deref()
-                        .and_then(|w| uuid::Uuid::parse_str(w).ok()),
-                )
-            });
-        let relay_owner =
-            stored_owner.unwrap_or_else(|| crate::agent::orchestrator::RelayOwner::of(&exec_ctx));
-        let mut inputs = crate::durable::run_inputs_from_context(
+            .map_err(session_err)?;
+        let mut request_inputs = crate::durable::run_inputs_from_context(
             &exec_ctx,
             Some(&definition_overrides),
             caller_env_supplied,
         )
         .await;
-        runtime.resume_hook.on_store_inputs(&mut inputs).await;
+        runtime
+            .resume_hook
+            .on_store_inputs(&mut request_inputs)
+            .await;
+        // A run that stored no inputs takes its owner from the task row, never from the first
+        // request that resumes it.
+        if stored.is_none()
+            && !crate::durable::may_continue_without_inputs(
+                existing.as_ref().and_then(|t| t.started_by.as_deref()),
+                &request_inputs.principal,
+            )
+        {
+            return Err(AgentError::Validation(format!(
+                "Task {task_id} stored nothing to continue from; only the user who started it \
+                 can continue it"
+            )));
+        }
+        let resumer = request_inputs.principal.user_id.clone();
+        let actor = crate::durable::actor_of(&request_inputs.principal);
+        let client_tools = request_inputs.external_tools.clone();
+        let (inputs, by_other) = crate::durable::inputs_for_request(stored, request_inputs);
+        // Another member's resume runs as the starter, with what the run stored: the
+        // resumer is only the actor (its message), never the identity or the run's shape.
+        let (segment_ctx, segment_overrides) = if by_other {
+            tracing::info!(
+                target: "durable.resume",
+                task_id = %task_id,
+                resumer = %resumer,
+                starter = %inputs.principal.user_id,
+                "run resumed by another member; it continues as its starter"
+            );
+            let (ctx, seg_inputs) = crate::durable::starter_context(
+                orch.clone(),
+                &runtime,
+                &task_id,
+                &inputs,
+                client_tools,
+            )
+            .await?;
+            (ctx, seg_inputs.definition_overrides.unwrap_or_default())
+        } else {
+            (exec_ctx, definition_overrides)
+        };
+        let relay_owner = crate::agent::orchestrator::RelayOwner::new(
+            inputs.principal.user_id.clone(),
+            inputs
+                .principal
+                .workspace_id
+                .as_deref()
+                .and_then(|w| uuid::Uuid::parse_str(w).ok()),
+        );
         runtime
             .run_queue
             .put_inputs(&task_id, &inputs)
             .await
             .map_err(session_err)?;
+        if by_other {
+            // The resumer is recorded on the run (a run-level `resume` op, as a workflow
+            // run's), so who continued it is not lost when it runs as its starter.
+            let mut ev = distri_types::AgentEvent::with_context(
+                distri_types::AgentEventType::StepOp {
+                    step_id: String::new(),
+                    op: "resume".into(),
+                    actor,
+                    before: None,
+                    after: None,
+                    note: Some(format!(
+                        "resumed through A2A; the run continues as its starter user:{}",
+                        inputs.principal.user_id
+                    )),
+                },
+                thread_id.clone(),
+                uuid::Uuid::new_v4().to_string(),
+                task_id.clone(),
+                inputs.agent_id.clone(),
+            );
+            ev.workspace_id = inputs.principal.workspace_id.clone();
+            ev.user_id = Some(inputs.principal.user_id.clone());
+            relay_owner
+                .clone()
+                .scope(task_store.add_event_to_task(&task_id, ev.clone()))
+                .await
+                .map_err(session_err)?;
+            let _ = orch.broadcaster().publish(&task_id, ev).await;
+        }
         runtime
             .run_queue
             .wake(&task_id, None)
@@ -1092,8 +1159,9 @@ impl A2AService {
                 ))
             })?;
 
-        let (executor_context_arc, event_rx) = orch
-            .register_task(&task_id, &thread_id, exec_ctx)
+        let (executor_context_arc, event_rx) = relay_owner
+            .clone()
+            .scope(orch.register_task(&task_id, &thread_id, segment_ctx))
             .await
             .map_err(|e| AgentError::Session(format!("Failed to register task: {}", e)))?;
         orch.spawn_task_relay(task_id.clone(), event_rx, relay_owner);
@@ -1105,7 +1173,7 @@ impl A2AService {
             SegmentStart::Request {
                 message,
                 context: executor_context_arc.clone(),
-                overrides: Some(definition_overrides),
+                overrides: Some(segment_overrides),
                 kind,
             },
         );
