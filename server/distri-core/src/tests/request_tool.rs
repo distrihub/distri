@@ -534,49 +534,12 @@ async fn test_request_tool_response_headers_filtered() {
 }
 
 // ── Allowed hosts (T7145) ──────────────────────────────────────
+// Host matching itself is tested in `distri_types::secret_hosts`.
 
-use crate::tools::request::{host_allowed, normalize_host_entry, Limits, SECRET_HOST_REFUSED};
+use crate::tools::request::Limits;
 
 fn hosts(list: &[&str]) -> Vec<String> {
     list.iter().map(|h| h.to_string()).collect()
-}
-
-#[test]
-fn host_allowed_matches_https_host_and_port() {
-    let crm = hosts(&["crm.example.com"]);
-    assert!(host_allowed("https://crm.example.com/v1/x?q=1", &crm));
-    assert!(host_allowed("https://CRM.Example.com:443/", &crm));
-    assert!(host_allowed("https://crm.example.com/", &hosts(&["CRM.EXAMPLE.COM"])));
-    // Not https, another host, a subdomain, another port.
-    assert!(!host_allowed("http://crm.example.com/", &crm));
-    assert!(!host_allowed("https://evil.example/", &crm));
-    assert!(!host_allowed("https://a.crm.example.com/", &crm));
-    assert!(!host_allowed("https://crm.example.com.evil.example/", &crm));
-    assert!(!host_allowed("https://crm.example.com:8443/", &crm));
-    assert!(host_allowed("https://crm.example.com:8443/", &hosts(&["crm.example.com:8443"])));
-    // A user part does not change the host it goes to.
-    assert!(!host_allowed("https://crm.example.com@evil.example/", &crm));
-    // An empty list sends it nowhere; a bad URL goes nowhere.
-    assert!(!host_allowed("https://crm.example.com/", &[]));
-    assert!(!host_allowed("not a url", &crm));
-}
-
-#[test]
-fn host_allowed_ignores_entries_that_are_not_hosts() {
-    for entry in ["https://crm.example.com", "crm.example.com/path", "user@crm.example.com", "", "  "] {
-        assert!(!host_allowed("https://crm.example.com/", &hosts(&[entry])), "{entry:?}");
-    }
-}
-
-#[test]
-fn host_entries_normalize_as_the_check_reads_them() {
-    assert_eq!(normalize_host_entry(" CRM.Example.com ").as_deref(), Some("crm.example.com"));
-    assert_eq!(normalize_host_entry("crm.example.com:443").as_deref(), Some("crm.example.com"));
-    assert_eq!(normalize_host_entry("crm.example.com:8443").as_deref(), Some("crm.example.com:8443"));
-    assert_eq!(normalize_host_entry("[::1]:8443").as_deref(), Some("[::1]:8443"));
-    for bad in ["https://crm.example.com", "crm.example.com/x", "a b", "u@crm.example.com", "crm.example.com\\x", "", "crm.example.com:99999"] {
-        assert_eq!(normalize_host_entry(bad), None, "{bad:?}");
-    }
 }
 
 /// A context whose one secret `API_KEY` may go only to `allowed`.
@@ -610,6 +573,7 @@ async fn a_secret_bound_to_hosts_is_refused_elsewhere_whoever_asks() {
         pinned: false,
     });
     // The mock server's own host is listed, but it is http: still refused.
+    // (An https host not in the list is refused below, before any connect.)
     for allowed in [hosts(&["crm.example.com"]), hosts(&[]), hosts(&["127.0.0.1"])] {
         for access in [SecretAccess::Full, limited.clone()] {
             for input in [
@@ -639,8 +603,9 @@ async fn a_secret_bound_to_hosts_is_refused_elsewhere_whoever_asks() {
                     .await
                     .expect_err("refused");
                 let msg = err.to_string();
-                assert!(msg.starts_with(SECRET_HOST_REFUSED), "{msg}");
-                assert!(msg.contains("$API_KEY") && !msg.contains("secret-key-123"), "{msg}");
+                assert!(msg.starts_with("This secret ($API_KEY) can"), "{msg}");
+                assert!(msg.contains("Ask an admin to allow"), "{msg}");
+                assert!(!msg.contains("secret-key-123"), "{msg}");
             }
         }
     }
@@ -666,6 +631,79 @@ async fn an_env_var_is_not_bound_by_a_secrets_hosts() {
         headers: HashMap::from([("Authorization".to_string(), "Bearer $API_KEY".to_string())]),
         body: None,
     };
+    let result = execute_http_request(&input, &ctx, None, &SecretAccess::Full)
+        .await
+        .expect("sent");
+    assert_eq!(result.status, 200);
+}
+
+/// An https URL to a host not in the list is refused before anything is
+/// sent (no connection is tried: the host does not exist).
+#[tokio::test]
+async fn an_https_host_not_in_the_list_is_refused() {
+    let input = HttpRequestInput {
+        url: "https://unlisted.invalid/x".to_string(),
+        method: HttpMethod::GET,
+        headers: HashMap::from([("Authorization".to_string(), "Bearer $API_KEY".to_string())]),
+        body: None,
+    };
+    let err = execute_http_request(
+        &input,
+        &bound_context(hosts(&["crm.example.com"])),
+        None,
+        &SecretAccess::Full,
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(
+        err.to_string(),
+        "This secret ($API_KEY) can only be sent to: crm.example.com. Ask an admin to allow unlisted.invalid."
+    );
+}
+
+/// A secret in the URL's host is refused without the refusal (or the log)
+/// showing the host it would have made.
+#[tokio::test]
+async fn a_secret_in_the_host_is_never_shown_by_the_refusal() {
+    for url in ["https://$API_KEY.example/x", "https://api.$API_KEY/x"] {
+        let input = HttpRequestInput {
+            url: url.to_string(),
+            method: HttpMethod::GET,
+            headers: HashMap::new(),
+            body: None,
+        };
+        let err = execute_http_request(
+            &input,
+            &bound_context(hosts(&["crm.example.com"])),
+            None,
+            &SecretAccess::Full,
+        )
+        .await
+        .expect_err("refused");
+        let msg = err.to_string();
+        assert!(!msg.to_lowercase().contains("secret-key-123"), "{msg}");
+        assert!(msg.ends_with("Ask an admin to allow the host this request names."), "{msg}");
+    }
+}
+
+/// An `http://` entry lets the secret go to that host over plain http.
+#[tokio::test]
+async fn an_http_entry_lets_the_secret_go_over_http() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("Authorization", "Bearer secret-key-123"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let addr = server.address();
+    let input = HttpRequestInput {
+        url: format!("{}/x", server.uri()),
+        method: HttpMethod::GET,
+        headers: HashMap::from([("Authorization".to_string(), "Bearer $API_KEY".to_string())]),
+        body: None,
+    };
+    let ctx = bound_context(vec![format!("http://{}:{}", addr.ip(), addr.port())]);
     let result = execute_http_request(&input, &ctx, None, &SecretAccess::Full)
         .await
         .expect("sent");

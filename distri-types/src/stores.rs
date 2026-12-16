@@ -1172,7 +1172,10 @@ pub struct SecretRecord {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// The hosts an HTTP request may send this secret to (T7145): an
     /// `https` URL whose host is one of them (`host`, port 443, or
-    /// `host:port`). `Some(vec![])` sends it nowhere. `None`: the store
+    /// `host:port`), or a plain `http` URL for an `http://host` entry
+    /// (see [`crate::secret_hosts`]). A provider key is filled into an
+    /// agent's model settings only for an endpoint it may go to.
+    /// `Some(vec![])` sends it nowhere. `None`: the store
     /// keeps no list (the standalone server), and the secret goes wherever
     /// its caller may send it, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2497,6 +2500,145 @@ mod tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         )
+    }
+
+    /// A store whose secrets carry allowed hosts (T7145).
+    struct BoundSecrets(HashMap<String, (String, Option<Vec<String>>)>);
+
+    #[async_trait]
+    impl SecretStore for BoundSecrets {
+        async fn list(&self) -> anyhow::Result<Vec<SecretRecord>> {
+            unimplemented!("not used by these tests")
+        }
+        async fn get(&self, key: &str) -> anyhow::Result<Option<SecretRecord>> {
+            Ok(self.0.get(key).map(|(v, hosts)| SecretRecord {
+                id: key.to_string(),
+                key: key.to_string(),
+                value: v.clone(),
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                allowed_hosts: hosts.clone(),
+            }))
+        }
+        async fn create(&self, _secret: NewSecret) -> anyhow::Result<SecretRecord> {
+            unimplemented!("not used by these tests")
+        }
+        async fn update(&self, _key: &str, _value: &str) -> anyhow::Result<SecretRecord> {
+            unimplemented!("not used by these tests")
+        }
+        async fn delete(&self, _key: &str) -> anyhow::Result<()> {
+            unimplemented!("not used by these tests")
+        }
+    }
+
+    fn bound(pairs: &[(&str, &str, Option<&[&str]>)]) -> BoundSecrets {
+        BoundSecrets(
+            pairs
+                .iter()
+                .map(|(k, v, h)| {
+                    (
+                        k.to_string(),
+                        (
+                            v.to_string(),
+                            h.map(|h| h.iter().map(|s| s.to_string()).collect()),
+                        ),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn compat_at(url: &str) -> crate::agent::ModelSettings {
+        let mut ms = crate::agent::ModelSettings::from_provider_model_str("custom_x/m")
+            .unwrap()
+            .unwrap();
+        if let crate::agent::ModelProvider::OpenAICompatible { base_url, .. } =
+            &mut ms.inner.provider
+        {
+            *base_url = url.to_string();
+        }
+        ms
+    }
+
+    fn key_of(ms: &crate::agent::ModelSettings) -> Option<String> {
+        ms.inner.provider.clone().api_key_slot_mut().and_then(|k| k.clone())
+    }
+
+    #[tokio::test]
+    async fn a_provider_key_is_not_filled_for_an_endpoint_off_its_list() {
+        let store = bound(&[("OPENAI_API_KEY", "sk-stored", Some(&["api.openai.com"]))]);
+        let mut ms = compat_at("https://elsewhere.example/v1");
+        let err = ms.hydrate_creds(&store).await.unwrap_err();
+        assert!(err.contains("Ask an admin to allow elsewhere.example"), "{err}");
+        assert!(err.contains("api.openai.com"), "{err}");
+        assert!(!err.contains("sk-stored"), "the refusal never shows the value");
+        assert_eq!(key_of(&ms), None, "the key stays unset");
+    }
+
+    #[tokio::test]
+    async fn a_provider_key_is_filled_for_an_endpoint_on_its_list() {
+        let store = bound(&[("OPENAI_API_KEY", "sk-stored", Some(&["llm.example"]))]);
+        let mut ms = compat_at("https://llm.example/v1");
+        ms.hydrate_creds(&store).await.unwrap();
+        assert_eq!(key_of(&ms).as_deref(), Some("sk-stored"));
+    }
+
+    #[tokio::test]
+    async fn a_provider_key_is_filled_at_the_providers_default_endpoint() {
+        // An empty list still lets the key go to the provider itself.
+        let store = bound(&[("ANTHROPIC_API_KEY", "sk-ant", Some(&[]))]);
+        let mut ms = crate::agent::ModelSettings::from_provider_model_str("anthropic/claude")
+            .unwrap()
+            .unwrap();
+        ms.hydrate_creds(&store).await.unwrap();
+        assert_eq!(key_of(&ms).as_deref(), Some("sk-ant"));
+    }
+
+    #[tokio::test]
+    async fn a_provider_key_is_filled_at_the_admin_set_endpoint() {
+        let store = bound(&[
+            ("AZURE_OPENAI_ENDPOINT", "https://r.openai.azure.com", Some(&[])),
+            ("AZURE_OPENAI_API_KEY", "az-key", Some(&[])),
+        ]);
+        // Endpoint filled from the secret.
+        let mut ms = crate::agent::ModelSettings::from_provider_model_str("azure_openai/gpt")
+            .unwrap()
+            .unwrap();
+        ms.hydrate_creds(&store).await.unwrap();
+        assert_eq!(key_of(&ms).as_deref(), Some("az-key"));
+
+        // Endpoint written into the settings, equal to the stored one.
+        let mut ms = crate::agent::ModelSettings::from_provider_model_str("azure_openai/gpt")
+            .unwrap()
+            .unwrap();
+        if let Some(slot) = ms.inner.provider.base_url_slot_mut() {
+            *slot = "https://r.openai.azure.com/".to_string();
+        }
+        ms.hydrate_creds(&store).await.unwrap();
+        assert_eq!(key_of(&ms).as_deref(), Some("az-key"));
+
+        // Any other endpoint is refused.
+        let mut ms = crate::agent::ModelSettings::from_provider_model_str("azure_openai/gpt")
+            .unwrap()
+            .unwrap();
+        if let Some(slot) = ms.inner.provider.base_url_slot_mut() {
+            *slot = "https://other.openai.azure.com".to_string();
+        }
+        assert!(ms.hydrate_creds(&store).await.is_err());
+        assert_eq!(key_of(&ms), None);
+    }
+
+    #[tokio::test]
+    async fn admin_set_settings_and_unlisted_stores_fill_the_key_as_before() {
+        let store = bound(&[("OPENAI_API_KEY", "sk-stored", Some(&[]))]);
+        let mut ms = compat_at("https://llm.example/v1");
+        ms.hydrate_creds_admin_set(&store).await.unwrap();
+        assert_eq!(key_of(&ms).as_deref(), Some("sk-stored"));
+
+        let store = bound(&[("OPENAI_API_KEY", "sk-stored", None)]);
+        let mut ms = compat_at("https://llm.example/v1");
+        ms.hydrate_creds(&store).await.unwrap();
+        assert_eq!(key_of(&ms).as_deref(), Some("sk-stored"));
     }
 
     /// distri #173: Test connection must probe with the key the user saved,

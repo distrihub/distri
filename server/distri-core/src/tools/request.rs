@@ -112,52 +112,8 @@ fn origin_of(url: &str) -> Option<String> {
     Some(parsed.origin().ascii_serialization())
 }
 
-/// The refusal for a request that would send a workspace secret to a host
-/// not in its allowed hosts (T7145).
-pub const SECRET_HOST_REFUSED: &str = "secret not allowed for this host";
-
-/// Whether `url` may carry a secret whose allowed hosts are `hosts`: an
-/// `https` URL whose host and port match an entry. An entry is a host
-/// (`api.example.com`, port 443) or a host and port (`api.example.com:8443`);
-/// hosts compare as the URL standard reads them (case, IDNA). Anything else
-/// in an entry (a scheme, a path, a user) makes it match nothing.
-pub fn host_allowed(url: &str, hosts: &[String]) -> bool {
-    let Ok(target) = reqwest::Url::parse(url) else {
-        return false;
-    };
-    if target.scheme() != "https" {
-        return false;
-    }
-    let (Some(host), Some(port)) = (target.host_str(), target.port_or_known_default()) else {
-        return false;
-    };
-    hosts.iter().filter_map(|e| parse_host_entry(e)).any(|(h, p)| h == host && p == port)
-}
-
-/// An allowed-hosts entry, normalized: the host as the URL standard reads
-/// it (lowercase, IDNA), with `:port` only when it is not 443. `None` when
-/// the entry is not a bare host or `host:port` (a scheme, a path, a user, a
-/// query, whitespace). Hosts store entries in this form.
-pub fn normalize_host_entry(entry: &str) -> Option<String> {
-    let (host, port) = parse_host_entry(entry)?;
-    Some(if port == 443 {
-        host
-    } else {
-        format!("{host}:{port}")
-    })
-}
-
-fn parse_host_entry(entry: &str) -> Option<(String, u16)> {
-    let entry = entry.trim();
-    if entry.is_empty()
-        || entry.chars().any(char::is_whitespace)
-        || entry.contains(['/', '\\', '@', '?', '#'])
-    {
-        return None;
-    }
-    let parsed = reqwest::Url::parse(&format!("https://{entry}")).ok()?;
-    Some((parsed.host_str()?.to_string(), parsed.port_or_known_default()?))
-}
+// Where a secret may be sent (T7145): see `distri_types::secret_hosts`.
+pub use distri_types::secret_hosts::{host_allowed, normalize_host_entry};
 
 /// The refusal for a request that names a secret or connection it may not use.
 const SECRETS_REFUSED: &str = "this request may not use workspace secrets ($VAR) or connections \
@@ -234,12 +190,11 @@ pub async fn execute_http_request(
     // request (T7145). Checked on the URL as sent; redirects are off below.
     for (name, hosts) in &tracked.restricted {
         if !host_allowed(&url, hosts) {
-            let host = reqwest::Url::parse(&url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_default();
+            // The host as written, before substitution: a refusal never
+            // shows a value, even one that sits in the URL's host.
+            let host = distri_types::secret_hosts::named_host(&input.url);
             tracing::warn!(secret = %name, %host, "secret not allowed for this host: request refused");
-            anyhow::bail!("{SECRET_HOST_REFUSED}: ${name} may not be sent to {host:?}");
+            anyhow::bail!(distri_types::secret_hosts::refusal(&format!("${name}"), hosts, &host));
         }
     }
     let bound_to_hosts = !tracked.restricted.is_empty();
@@ -352,10 +307,12 @@ pub async fn execute_http_request(
         }
     }
 
+    // A transport error names the URL it failed on, secrets and all: drop it.
     let response = request
         .timeout(std::time::Duration::from_secs(120))
         .send()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
 
     // 8. Read response
     let status = response.status().as_u16();
