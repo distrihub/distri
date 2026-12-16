@@ -145,9 +145,10 @@ pub enum WebhookAuth {
         /// replay window; `timestamp_dot_body` and `timestamp_body` need `timestamp_header`.
         #[serde(default, skip_serializing_if = "HmacSigned::is_body")]
         signed: HmacSigned,
-        /// Replay window in seconds, 1 to [`MAX_TOLERANCE_SECS`] (900); none is the host's
-        /// default (300). Only with `timestamp_header`. 0 or more than 900 is refused at save;
-        /// a host also clamps it to that range before any timestamp arithmetic.
+        /// Replay window in seconds, 1 to [`MAX_TOLERANCE_SECS`] (900); none is
+        /// [`DEFAULT_TOLERANCE_SECS`] (300). Only with `timestamp_header`. 0 or more than 900 is
+        /// refused at save; a host reads the window through [`effective_tolerance_secs`], which
+        /// applies the default and clamps to that range before any timestamp arithmetic.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tolerance_secs: Option<u64>,
         /// Header carrying the sender's delivery id. A repeated id is answered with the first
@@ -206,6 +207,17 @@ pub struct WebhookCallback {
 
 /// The longest replay window a webhook may ask for, in seconds.
 pub const MAX_TOLERANCE_SECS: u64 = 900;
+/// The replay window when a webhook with a `timestamp_header` names no `tolerance_secs`.
+pub const DEFAULT_TOLERANCE_SECS: u64 = 300;
+
+/// The replay window to apply for a trigger's `tolerance_secs`: the default when none, and
+/// always within 1..=[`MAX_TOLERANCE_SECS`], so a host never does arithmetic on a value
+/// outside it (`validate` refuses such a value at save; this holds for stored ones too).
+pub fn effective_tolerance_secs(tolerance_secs: Option<u64>) -> u64 {
+    tolerance_secs
+        .unwrap_or(DEFAULT_TOLERANCE_SECS)
+        .clamp(1, MAX_TOLERANCE_SECS)
+}
 
 /// An HTTP header name: a non-empty RFC 9110 token.
 fn header_name_ok(name: &str) -> bool {
@@ -483,6 +495,33 @@ mod tests {
                 .validate()
                 .is_err());
         }
+    }
+
+    #[test]
+    fn the_effective_tolerance_is_the_default_or_clamped_to_one_to_nine_hundred() {
+        assert_eq!(effective_tolerance_secs(None), DEFAULT_TOLERANCE_SECS);
+        assert_eq!(effective_tolerance_secs(Some(0)), 1);
+        assert_eq!(effective_tolerance_secs(Some(60)), 60);
+        assert_eq!(
+            effective_tolerance_secs(Some(MAX_TOLERANCE_SECS)),
+            MAX_TOLERANCE_SECS
+        );
+        assert_eq!(effective_tolerance_secs(Some(u64::MAX)), MAX_TOLERANCE_SECS);
+    }
+
+    #[test]
+    fn an_unknown_signed_value_fails_to_load() {
+        for bad in ["timestamp", "Body", "timestamp-dot-body", ""] {
+            let auth = serde_json::json!({"type": "hmac_header", "header": "X-Sig",
+                "connection_id": uuid::Uuid::new_v4(), "timestamp_header": "X-T", "signed": bad});
+            assert!(
+                serde_json::from_value::<WebhookAuth>(auth).is_err(),
+                "{bad:?} loaded"
+            );
+        }
+        let ok = serde_json::json!({"type": "hmac_header", "header": "X-Sig",
+            "connection_id": uuid::Uuid::new_v4(), "timestamp_header": "X-T", "signed": "timestamp_dot_body"});
+        assert!(serde_json::from_value::<WebhookAuth>(ok).is_ok());
     }
 
     #[test]
