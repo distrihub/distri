@@ -398,6 +398,31 @@ pub trait PendingCallStore: Send + Sync {
         workspace_id: Option<&str>,
         max_depth: u32,
     ) -> anyhow::Result<Vec<PendingCall>>;
+    /// Complete `id` (a durable sub-agent's `SubAgent` call on its parent)
+    /// and finish the child's `claim`, in one transaction where the backend
+    /// has one. The child's lease must still be held, else nothing is
+    /// written (`Err`). `Ok(None)`: the backend cannot do both at once; the
+    /// caller writes them one after the other, and the tick's
+    /// reconciliation ([`Self::list_sub_agent_calls_to_reconcile`]) covers
+    /// a crash in between (T5822).
+    async fn complete_finishing(
+        &self,
+        _id: &str,
+        _result: CallResult,
+        _by: &str,
+        _finish: &Claim,
+    ) -> anyhow::Result<Option<CompleteOutcome>> {
+        Ok(None)
+    }
+    /// Pending `SubAgent` calls that may have an ended child: at least one
+    /// child task of the call's task is in an end state (completed, failed,
+    /// canceled), holds no lease and is not ready. A superset: the caller
+    /// checks each call's own child (`request.child_task_id`) before it
+    /// settles it. At most `limit`, oldest first.
+    async fn list_sub_agent_calls_to_reconcile(
+        &self,
+        limit: usize,
+    ) -> anyhow::Result<Vec<PendingCall>>;
     /// Expire every pending call whose deadline is before `now` (result
     /// `{"error":"timed out"}`) and wake its task. Returns the expired calls.
     async fn expire_due(&self, now: DateTime<Utc>) -> anyhow::Result<Vec<PendingCall>>;

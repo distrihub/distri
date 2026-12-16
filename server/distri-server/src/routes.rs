@@ -2608,8 +2608,8 @@ struct CompleteToolRequest {
 
 /// Complete an external tool execution. Durable mode (S3): a duplicate is
 /// 200 `{status:"duplicate"}`, a conflict or a late (expired) result 409, an
-/// unknown call 400 with the legacy "No pending external tool execution
-/// found" text.
+/// unknown call (or one the caller may not see) 404 with the legacy "No
+/// pending external tool execution found" text.
 ///
 /// The path's agent (`name` or `name@N`) is not used: the answer resumes the
 /// task at the version it is pinned to (spec agent-versions V3).
@@ -2643,6 +2643,7 @@ async fn complete_tool_handler(
             let mut builder = match e.http_status() {
                 409 => HttpResponse::Conflict(),
                 403 => HttpResponse::Forbidden(),
+                404 => HttpResponse::NotFound(),
                 _ => HttpResponse::BadRequest(),
             };
             builder.json(json!({

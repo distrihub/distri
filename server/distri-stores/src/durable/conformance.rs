@@ -460,6 +460,24 @@ where
     ] {
         store.create(new_call(&cid(n), t, &th)).await.unwrap();
     }
+    // A task of another workspace under the root (and its own child) is
+    // not walked, even for calls that name the root's workspace.
+    let (intruder, under) = (id(), id());
+    for (t, parent, ws) in [(&intruder, &root, "ws-2"), (&under, &intruder, "ws-1")] {
+        make_task(t.clone(), th.clone(), Some(parent.clone())).await;
+        let mut inputs = RunInputs::default();
+        inputs.principal.workspace_id = Some(ws.to_string());
+        inputs.principal.parent_task_id = Some(parent.clone());
+        store.put_inputs(t, &inputs).await.expect("put_inputs");
+    }
+    store
+        .create(new_call(&cid("tr-intruder"), &intruder, &th))
+        .await
+        .unwrap();
+    store
+        .create(new_call(&cid("tr-under"), &under, &th))
+        .await
+        .unwrap();
     // Another workspace's call on a task of the tree is never listed.
     let mut foreign = new_call(&cid("tr-foreign"), &child, &th);
     foreign.workspace_id = Some("ws-2".to_string());
@@ -490,7 +508,7 @@ where
         listed,
         sorted(vec![cid("tr-root"), cid("tr-child"), cid("tr-grand")]),
         "the root, its child and grandchild; not deeper than 2, not another tree, \
-         not another workspace, not closed"
+         not another workspace's call or task (nor below it), not closed"
     );
     let listed = ids(store
         .list_pending_in_tree(&child, Some("ws-1"), 2)
@@ -517,6 +535,145 @@ where
     );
 }
 
+/// A durable sub-agent's end (T5822): its finish and its parent's call in
+/// one write (`complete_finishing`), and the calls left open by a child
+/// that ended without settling (`list_sub_agent_calls_to_reconcile`).
+/// `make_task(id, thread, parent)` makes the task row; `end_task(id)` puts
+/// it in an end state (completed).
+pub async fn run_sub_agent_settle<S, F, Fut, G, GFut>(store: &S, make_task: F, end_task: G)
+where
+    S: RunQueue + PendingCallStore,
+    F: Fn(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+    G: Fn(String) -> GFut,
+    GFut: std::future::Future<Output = ()>,
+{
+    let id = || uuid::Uuid::new_v4().to_string();
+    let th = id();
+    let (parent, child, other_child) = (id(), id(), id());
+    for (t, p) in [
+        (&parent, None),
+        (&child, Some(&parent)),
+        (&other_child, Some(&parent)),
+    ] {
+        make_task(t.clone(), th.clone(), p.cloned()).await;
+        let mut inputs = RunInputs::default();
+        inputs.principal.workspace_id = Some("ws-1".to_string());
+        inputs.principal.parent_task_id = p.cloned();
+        store.put_inputs(t, &inputs).await.expect("put_inputs");
+    }
+    let sub_call = |call_id: &str, child_id: &str| {
+        let mut c = new_call(call_id, &parent, &th);
+        c.kind = PendingCallKind::SubAgent;
+        c.request = serde_json::json!({ "child_task_id": child_id });
+        c
+    };
+    let (call, other_call) = (format!("sa-{}", id()), format!("sa-{}", id()));
+    store.create(sub_call(&call, &child)).await.unwrap();
+    store
+        .create(sub_call(&other_call, &other_child))
+        .await
+        .unwrap();
+
+    store.wake(&child, None).await.unwrap();
+    let claim = store
+        .claim_task(&child, "w1", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .expect("the child is claimed");
+    let open = store.list_sub_agent_calls_to_reconcile(50).await.unwrap();
+    assert!(
+        !open.iter().any(|c| c.id == call),
+        "a child a worker holds is not reconciled"
+    );
+
+    // A lease that is not held writes nothing.
+    let stale = distri_types::durable::Claim {
+        lease_id: uuid::Uuid::new_v4(),
+        ..claim.clone()
+    };
+    let r = store
+        .complete_finishing(
+            &call,
+            CallResult(serde_json::json!({"x": 0})),
+            "sub_agent",
+            &stale,
+        )
+        .await;
+    if !matches!(r, Ok(None)) {
+        assert!(r.is_err(), "a stale lease is refused");
+        assert_eq!(
+            store.get(&call).await.unwrap().unwrap().status,
+            PendingStatus::Pending
+        );
+        assert!(
+            store
+                .get_entry(&child)
+                .await
+                .unwrap()
+                .unwrap()
+                .lease_id
+                .is_some()
+        );
+
+        let r = store
+            .complete_finishing(
+                &call,
+                CallResult(serde_json::json!({"x": 1})),
+                "sub_agent",
+                &claim,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r, Some(CompleteOutcome::Completed));
+        let c = store.get(&call).await.unwrap().unwrap();
+        assert_eq!(c.status, PendingStatus::Completed);
+        assert_eq!(c.completed_by.as_deref(), Some("sub_agent"));
+        let e = store.get_entry(&child).await.unwrap().unwrap();
+        assert!(
+            e.lease_id.is_none() && e.ready_at.is_none(),
+            "the child is finished"
+        );
+        assert!(
+            store
+                .get_entry(&parent)
+                .await
+                .unwrap()
+                .unwrap()
+                .ready_at
+                .is_none(),
+            "the parent still waits on its other call"
+        );
+    } else {
+        store.finish(&claim).await.unwrap();
+    }
+
+    // The other child ends with its parent's call left open (a crash).
+    store.wake(&other_child, None).await.unwrap();
+    let claim = store
+        .claim_task(&other_child, "w1", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .expect("claimed");
+    store.finish(&claim).await.unwrap();
+    end_task(other_child.clone()).await;
+    let open = store.list_sub_agent_calls_to_reconcile(50).await.unwrap();
+    assert!(
+        open.iter().any(|c| c.id == other_call),
+        "an ended child's open call is found"
+    );
+    assert!(!open.iter().any(|c| c.id == call), "a settled call is not");
+    // Leave nothing open for the next run on a shared database.
+    store
+        .complete(
+            &other_call,
+            CallResult(serde_json::json!({"x": 2})),
+            "sub_agent",
+        )
+        .await
+        .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,6 +683,7 @@ mod tests {
         let store = crate::durable::InMemoryDurableStore::new();
         run_all(&store, |_t, _th| async {}).await;
         run_tree(&store, |_t, _th, _p| async {}).await;
+        run_sub_agent_settle(&store, |_t, _th, _p| async {}, |_t| async {}).await;
     }
 
     #[cfg(feature = "sqlite")]
@@ -558,6 +716,29 @@ mod tests {
                 tasks.create_task(input).await.unwrap();
             }
         })
+        .await;
+        run_sub_agent_settle(
+            &store,
+            |t, th, parent| {
+                let tasks = &tasks;
+                async move {
+                    let mut input = CreateTaskInput::local(&th).with_id(&t);
+                    if let Some(p) = &parent {
+                        input = input.with_parent(p);
+                    }
+                    tasks.create_task(input).await.unwrap();
+                }
+            },
+            |t| {
+                let tasks = &tasks;
+                async move {
+                    tasks
+                        .update_task_status(&t, distri_types::TaskStatus::Completed)
+                        .await
+                        .unwrap();
+                }
+            },
+        )
         .await;
     }
 }
