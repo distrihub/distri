@@ -418,11 +418,33 @@ pub fn inputs_for_request(stored: Option<RunInputs>, request: RunInputs) -> (Run
     }
 }
 
+/// The client tools a segment resumed by another member offers: the run's own (stored) dynamic
+/// tools as they are, plus the resumer's client's tools with no say over the run: no
+/// `prompt` (no text into the run's prompt), never `is_final` (cannot end the run), and none
+/// that shares a name with one of the run's own (it cannot replace it). Used for that one
+/// segment, never saved.
+pub fn segment_client_tools(
+    run_tools: &[distri_types::ExternalTool],
+    resumer_tools: Vec<distri_types::ExternalTool>,
+) -> Vec<distri_types::ExternalTool> {
+    let mut tools = run_tools.to_vec();
+    for mut t in resumer_tools {
+        if tools.iter().any(|own| own.name == t.name) {
+            continue;
+        }
+        t.prompt = None;
+        t.is_final = false;
+        tools.push(t);
+    }
+    tools
+}
+
 /// The context a segment runs with when another member resumed the run: rebuilt from the
 /// stored inputs and given to the host's [`ResumeHook::before_resume`] inside its
 /// [`ResumeHook::scope`] and the starter's task-locals, as the worker's own resume is. The
 /// resumer's request context (its credentials, env vars, overrides) never reaches it.
-/// `client_tools` are the resumer's client's tools, offered to this segment only.
+/// `client_tools` are the resumer's client's tools, offered to this segment only (see
+/// [`segment_client_tools`]).
 /// Returns the context and the inputs as the hook left them (not saved).
 pub async fn starter_context(
     orchestrator: Arc<crate::AgentOrchestrator>,
@@ -432,7 +454,7 @@ pub async fn starter_context(
     client_tools: Vec<distri_types::ExternalTool>,
 ) -> Result<(ExecutorContext, RunInputs), AgentError> {
     let mut seg_inputs = inputs.clone();
-    seg_inputs.external_tools = client_tools;
+    seg_inputs.external_tools = segment_client_tools(&inputs.external_tools, client_tools);
     // As the worker's resume: an end user's own run keeps only what its request may set (T6046).
     if seg_inputs.principal.identity.is_end_user() && seg_inputs.principal.parent_task_id.is_none()
     {

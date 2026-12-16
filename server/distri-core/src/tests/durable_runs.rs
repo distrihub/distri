@@ -3177,3 +3177,31 @@ async fn s34_the_starter_resuming_with_another_key_runs_as_the_new_one() {
     );
     drop((first, second));
 }
+
+/// T7314 (security review): a non-starter's client tools give it no say over the run: no
+/// prompt, never final, never replacing one of the run's own tools of the same name; the
+/// run's own tools stay as they are.
+#[test]
+fn a_resumers_client_tools_cannot_reshape_the_run() {
+    let tool = |name: &str, prompt: Option<&str>, is_final: bool| distri_types::ExternalTool {
+        name: name.into(),
+        description: format!("{name} tool"),
+        parameters: json!({"type": "object"}),
+        is_final,
+        prompt: prompt.map(str::to_string),
+        waits_on_person: None,
+    };
+    let run = vec![tool("pick", Some("the starter's prompt"), true)];
+    let resumer = vec![
+        tool("pick", Some("REPLACED"), false),
+        tool("b_tool", Some("INJECTED PROMPT"), true),
+    ];
+    let seg = crate::durable::segment_client_tools(&run, resumer);
+    assert_eq!(seg.len(), 2, "{seg:?}");
+    let pick = seg.iter().find(|t| t.name == "pick").unwrap();
+    assert_eq!(pick.prompt.as_deref(), Some("the starter's prompt"));
+    assert!(pick.is_final, "the run's own tool is unchanged");
+    let b = seg.iter().find(|t| t.name == "b_tool").unwrap();
+    assert!(b.prompt.is_none(), "no prompt from the resumer");
+    assert!(!b.is_final, "the resumer's tool cannot end the run");
+}
