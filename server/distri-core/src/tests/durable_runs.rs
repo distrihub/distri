@@ -2198,7 +2198,20 @@ async fn t241_complete_tool_refused_for_a_canceled_task_without_durable_runs() {
     )
     .await;
     let (task_id, _frames) = start(&h, "pick").await;
-    wait_status(&h, &task_id, TaskStatus::InputRequired).await;
+    use distri_types::stores::ExternalToolCallsStore as _;
+    // The call is waited on in memory once it is registered (the task's
+    // status write races the registration; it is not what is tested here).
+    wait_for("the call to be registered", || async {
+        h.orch
+            .stores
+            .external_tool_calls_store
+            .pending_task_id("call_pick")
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+    })
+    .await;
     h.orch
         .stores
         .task_store
