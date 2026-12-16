@@ -18,7 +18,9 @@ pub use workflow_services::{
     Notifier, NotifyOrigin, NotifyOutcome, NotifyRequest, NotifyTarget, WorkflowStateKey,
     WorkflowStateStore,
 };
-pub use workflow_triggers::{ScheduleDelivery, WebhookAuth, WebhookResponse, WorkflowTrigger};
+pub use workflow_triggers::{
+    HmacSigned, ScheduleDelivery, WebhookAuth, WebhookCallback, WebhookResponse, WorkflowTrigger,
+};
 mod agent;
 pub mod api_error;
 pub use api_error::{ApiError, ApiResult};

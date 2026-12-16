@@ -288,6 +288,34 @@ mod tests {
     }
 
     #[test]
+    fn validate_triggers_names_the_entry_point_and_refuses_an_unsigned_window() {
+        let def = |auth: serde_json::Value| -> WorkflowDefinition {
+            serde_json::from_value(serde_json::json!({
+                "id": "w",
+                "steps": [{"id": "s", "label": "S", "kind": {"type": "checkpoint", "message": "ok"}}],
+                "entry_points": [{"id": "ticket", "label": "T", "starts_at": "s",
+                    "triggers": [{"type": "webhook", "path": "desk", "auth": auth}]}]
+            }))
+            .unwrap()
+        };
+        let id = uuid::Uuid::new_v4();
+        assert!(def(serde_json::json!({"type": "none"}))
+            .validate_triggers()
+            .is_ok());
+        let err = def(serde_json::json!({"type": "hmac_header", "header": "X-Sig",
+            "connection_id": id, "timestamp_header": "X-Ts"}))
+        .validate_triggers()
+        .unwrap_err();
+        assert!(err.starts_with("entry point `ticket`:"), "{err}");
+        assert!(
+            def(serde_json::json!({"type": "hmac_header", "header": "X-Sig",
+            "connection_id": id, "timestamp_header": "X-Ts", "signed": "timestamp_dot_body"}))
+            .validate_triggers()
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn validate_audiences_refuses_a_templated_kind() {
         let def = |to: serde_json::Value, then: serde_json::Value| -> WorkflowDefinition {
             let mut kind = serde_json::json!({"type": "client_tool", "tool": "t", "to": to});
