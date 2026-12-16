@@ -1045,25 +1045,16 @@ impl A2AService {
             .get_or_create_task(&thread_id, &task_id)
             .await
             .map_err(session_err)?;
-        // The relay writes as the run's owner: on a resume, the principal the run stored when
-        // it started (read before this request's inputs replace it), not whoever resumed it.
-        let stored_owner = runtime
+        // The run belongs to whoever started it. A resume (by the starter or by another
+        // member who may act on the run) saves its own inputs, but keeps the principal the run
+        // stored at start: the relay, the durable worker's rebuilt context and every later
+        // segment run as the starter, never as whoever resumed last (T7314). A failed read
+        // fails the request rather than letting the resumer's principal replace the starter's.
+        let stored = runtime
             .run_queue
             .get_inputs(&task_id)
             .await
-            .ok()
-            .flatten()
-            .map(|i| {
-                crate::agent::orchestrator::RelayOwner::new(
-                    i.principal.user_id,
-                    i.principal
-                        .workspace_id
-                        .as_deref()
-                        .and_then(|w| uuid::Uuid::parse_str(w).ok()),
-                )
-            });
-        let relay_owner =
-            stored_owner.unwrap_or_else(|| crate::agent::orchestrator::RelayOwner::of(&exec_ctx));
+            .map_err(session_err)?;
         let mut inputs = crate::durable::run_inputs_from_context(
             &exec_ctx,
             Some(&definition_overrides),
@@ -1071,6 +1062,15 @@ impl A2AService {
         )
         .await;
         runtime.resume_hook.on_store_inputs(&mut inputs).await;
+        crate::durable::keep_starter_principal(stored.as_ref(), &mut inputs);
+        let relay_owner = crate::agent::orchestrator::RelayOwner::new(
+            inputs.principal.user_id.clone(),
+            inputs
+                .principal
+                .workspace_id
+                .as_deref()
+                .and_then(|w| uuid::Uuid::parse_str(w).ok()),
+        );
         runtime
             .run_queue
             .put_inputs(&task_id, &inputs)

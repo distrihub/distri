@@ -2844,3 +2844,119 @@ async fn g2_plain_client_answers_a_declared_client_tool_durable() {
 async fn g2_plain_client_answers_a_declared_client_tool_non_durable() {
     plain_client_answers_a_declared_client_tool(false).await;
 }
+
+/// T7314: a run belongs to whoever started it. Two other members resume the same parked run
+/// with a message, one after the other; the stored principal stays the starter's, so later
+/// segments (the worker's rebuilt context, the relay) never run as whoever resumed last.
+#[tokio::test]
+async fn s33_resumes_by_other_members_keep_the_starters_principal() {
+    let h = harness(
+        ScriptedLlm::new(vec![
+            call("call_pick", "pick", json!({})),
+            call("call_pick_2", "pick", json!({})),
+            final_answer("done"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let runtime = h.orch.durable.clone().expect("durable runs are on");
+    let principal = |task_id: String| {
+        let runtime = runtime.clone();
+        async move {
+            runtime
+                .run_queue
+                .get_inputs(&task_id)
+                .await
+                .unwrap()
+                .expect("inputs stored")
+                .principal
+                .user_id
+        }
+    };
+    let parked = |task_id: String, calls: usize| {
+        let h = &h;
+        async move {
+            wait_for("park", || async {
+                h.llm.calls() == calls
+                    && h.store
+                        .get_entry_sync(&task_id)
+                        .is_some_and(|e| e.waiting_on.is_some())
+            })
+            .await;
+            wait_status(h, &task_id, TaskStatus::InputRequired).await;
+        }
+    };
+
+    // Started by u-1 (the harness's caller).
+    let (task_id, _frames) = start(&h, "pick").await;
+    parked(task_id.clone(), 1).await;
+    assert_eq!(principal(task_id.clone()).await, "u-1");
+
+    let mut sessions = Vec::new();
+    for (member, calls) in [("u-2", 2), ("u-3", 3)] {
+        let req = request(
+            "message/stream",
+            &h.thread_id,
+            Some(&task_id),
+            json!([{ "kind": "text", "text": format!("go on, from {member}") }]),
+        );
+        let mut sreq = service_request(&h, req);
+        sreq.user_id = member.into();
+        sessions.push(
+            h.service
+                .prepare_streaming_session(sreq)
+                .await
+                .expect("resumes the run"),
+        );
+        if calls == 2 {
+            parked(task_id.clone(), 2).await;
+        } else {
+            wait_status(&h, &task_id, TaskStatus::Completed).await;
+        }
+        assert_eq!(
+            principal(task_id.clone()).await,
+            "u-1",
+            "the run stays the starter's after {member} resumed it"
+        );
+    }
+    assert_eq!(h.llm.calls(), 3);
+}
+
+#[test]
+fn keep_starter_principal_keeps_the_stored_one() {
+    use distri_types::durable::{RunInputs, RunPrincipal};
+    let starter = RunInputs {
+        principal: RunPrincipal {
+            user_id: "u-1".into(),
+            workspace_id: Some("ws".into()),
+            api_key_id: Some("k-1".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut resumed = RunInputs {
+        agent_id: "a".into(),
+        principal: RunPrincipal {
+            user_id: "u-2".into(),
+            workspace_id: Some("ws".into()),
+            api_key_id: Some("k-2".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    crate::durable::keep_starter_principal(Some(&starter), &mut resumed);
+    assert_eq!(resumed.principal.user_id, "u-1");
+    assert_eq!(resumed.principal.api_key_id.as_deref(), Some("k-1"));
+    assert_eq!(
+        resumed.agent_id, "a",
+        "the rest of the resume's inputs are saved"
+    );
+
+    let mut first = resumed.clone();
+    first.principal.user_id = "u-9".into();
+    crate::durable::keep_starter_principal(None, &mut first);
+    assert_eq!(
+        first.principal.user_id, "u-9",
+        "the first request stores its own"
+    );
+}

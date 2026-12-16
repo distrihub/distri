@@ -369,6 +369,15 @@ pub async fn restore_state(ctx: &ExecutorContext, state: &RunState) {
     }
 }
 
+/// A resume saves the inputs it was given, but the run stays the starter's: when inputs are
+/// already stored for the run, their principal (user, workspace, key, scope, end user) is
+/// kept over the resumer's (T7314). The first request stores its own.
+pub fn keep_starter_principal(stored: Option<&RunInputs>, inputs: &mut RunInputs) {
+    if let Some(stored) = stored {
+        inputs.principal = stored.principal.clone();
+    }
+}
+
 /// The inputs a resume needs, from the request's context (S1, B7).
 pub async fn run_inputs_from_context(
     ctx: &ExecutorContext,
