@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use distri_types::durable::{CallResult, ClientClaimOutcome, CompleteOutcome, PendingCall};
-use distri_types::ToolResponse;
+use distri_types::{CallAction, ToolResponse};
 
 use super::RunWorker;
 use crate::AgentOrchestrator;
@@ -199,6 +199,35 @@ pub fn answer_result(
     }
 }
 
+/// A step op's `output` read as an answer: `{text?, choice?, approved?}`, a bare string (text)
+/// or a bare boolean (approved).
+pub fn answer_of_output(output: &serde_json::Value) -> PendingAnswer {
+    match output {
+        serde_json::Value::String(t) => PendingAnswer {
+            text: Some(t.clone()),
+            ..Default::default()
+        },
+        serde_json::Value::Bool(b) => PendingAnswer {
+            approved: Some(*b),
+            ..Default::default()
+        },
+        other => serde_json::from_value(other.clone()).unwrap_or_default(),
+    }
+}
+
+/// A workflow client tool call that waits on a person, seen as the question or approval it
+/// asks (so its answer is read and checked the same way). `None` for a look-up.
+pub fn person_view(call: &PendingCall) -> Option<PendingCall> {
+    use distri_types::{PendingCallKind, WaitsOnPerson};
+    let kind = match call.waits_on_person()? {
+        WaitsOnPerson::Approval => PendingCallKind::Approval,
+        WaitsOnPerson::Question => PendingCallKind::Question,
+    };
+    let mut asked = call.clone();
+    asked.kind = kind;
+    Some(asked)
+}
+
 /// Read a tool response sent for a question or an approval (by
 /// `complete-tool`, an A2A DataPart or an A2A text answer) as an answer:
 /// `{text?, choice?, approved?}` data, or plain text. A text that is one of
@@ -304,6 +333,39 @@ impl AgentOrchestrator {
         tool_call_id: &str,
         tool_response: ToolResponse,
     ) -> Result<CompleteToolOutcome, CompleteToolError> {
+        // A workflow's client tool step: the result completes the step and the run continues.
+        if let Some(call) = self.workflow_client_tool_call(tool_call_id).await {
+            // A tool that waits on a person is answered, whichever route the answer takes.
+            let action = if person_view(&call).is_some() {
+                CallAction::Answer
+            } else {
+                CallAction::Complete
+            };
+            if !self.may_take_workflow_call(&call, action).await {
+                return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
+            }
+            let tool_response = match person_view(&call) {
+                Some(asked) => {
+                    self.require_person(tool_call_id).await?;
+                    let answer = pending_answer_of(&asked, &tool_response);
+                    let value = answer_result(&asked, &answer)
+                        .map_err(|e| CompleteToolError::Invalid(e.to_string()))?;
+                    ToolResponse::from_parts(
+                        tool_call_id.to_string(),
+                        call.tool_name.clone().unwrap_or_default(),
+                        vec![distri_types::Part::Data(value)],
+                    )
+                }
+                None => tool_response,
+            };
+            return self
+                .complete_workflow_call(
+                    &call,
+                    CallResult::from_tool_response(&tool_response),
+                    action,
+                )
+                .await;
+        }
         if let Some(durable) = self.durable.clone() {
             let call = durable
                 .pending_calls
@@ -311,7 +373,9 @@ impl AgentOrchestrator {
                 .await
                 .map_err(|e| CompleteToolError::Other(e.to_string()))?;
             if let Some(call) = call {
-                if !self.caller_can_read_task(&call.task_id).await {
+                if !self.caller_can_read_task(&call.task_id).await
+                    || !self.call_access.may_act(&call, CallAction::Complete).await
+                {
                     return Err(CompleteToolError::NotFound(tool_call_id.to_string()));
                 }
                 // A question or an approval takes only an answer that fits it,
@@ -391,6 +455,30 @@ impl AgentOrchestrator {
         id: &str,
         answer: &PendingAnswer,
     ) -> Result<CompleteToolOutcome, AnswerError> {
+        // A workflow's client tool step that waits on a person.
+        if let Some(call) = self.workflow_client_tool_call(id).await {
+            if !self.may_take_workflow_call(&call, CallAction::Answer).await {
+                return Err(AnswerError::NotFound(id.to_string()));
+            }
+            let Some(asked) = person_view(&call) else {
+                return Err(AnswerError::NotAQuestion(id.to_string(), "client_tool"));
+            };
+            self.require_person(id).await?;
+            let answer = resolve_answer(&asked, answer.clone());
+            let result = answer_result(&asked, &answer)?;
+            let response = ToolResponse::from_parts(
+                id.to_string(),
+                call.tool_name.clone().unwrap_or_default(),
+                vec![distri_types::Part::Data(result)],
+            );
+            return Ok(self
+                .complete_workflow_call(
+                    &call,
+                    CallResult::from_tool_response(&response),
+                    CallAction::Answer,
+                )
+                .await?);
+        }
         let Some(durable) = self.durable.clone() else {
             return Err(AnswerError::NotFound(id.to_string()));
         };
@@ -400,7 +488,9 @@ impl AgentOrchestrator {
             .await
             .map_err(|e| AnswerError::Complete(CompleteToolError::Other(e.to_string())))?
             .ok_or_else(|| AnswerError::NotFound(id.to_string()))?;
-        if !self.caller_can_read_task(&call.task_id).await {
+        if !self.caller_can_read_task(&call.task_id).await
+            || !self.call_access.may_act(&call, CallAction::Answer).await
+        {
             return Err(AnswerError::NotFound(id.to_string()));
         }
         // A credential with no person behind it is told so before its answer
@@ -426,7 +516,8 @@ impl AgentOrchestrator {
     }
 
     /// Pending calls of a thread the caller can read (`None`: no such thread
-    /// for this caller).
+    /// for this caller). Not filtered by the host's [`distri_types::CallAccess`]
+    /// (`View`): a host that shows calls to people filters its own lists.
     pub async fn list_thread_pending_calls(
         &self,
         thread_id: &str,
@@ -456,7 +547,8 @@ impl AgentOrchestrator {
         Ok(Some(readable))
     }
 
-    /// Pending calls of a task the caller can read.
+    /// Pending calls of a task the caller can read. Not filtered by `CallAccess`
+    /// (`View`); the host filters what it shows.
     pub async fn list_task_pending_calls(
         &self,
         task_id: &str,
@@ -478,19 +570,97 @@ impl AgentOrchestrator {
         instance_id: &str,
         lease: Duration,
     ) -> anyhow::Result<ClientClaimOutcome> {
+        if let Some(call) = self.workflow_client_tool_call(id).await {
+            if !self.may_take_workflow_call(&call, CallAction::Claim).await {
+                return Ok(ClientClaimOutcome::NotFound);
+            }
+            return self
+                .workflow_pending_calls
+                .claim_client(id, instance_id, lease)
+                .await;
+        }
         let Some(durable) = &self.durable else {
             return Ok(ClientClaimOutcome::NotFound);
         };
         let Some(call) = durable.pending_calls.get(id).await? else {
             return Ok(ClientClaimOutcome::NotFound);
         };
-        if !self.caller_can_read_task(&call.task_id).await {
+        if !self.caller_can_read_task(&call.task_id).await
+            || !self.call_access.may_act(&call, CallAction::Claim).await
+        {
             return Ok(ClientClaimOutcome::NotFound);
         }
         durable
             .pending_calls
             .claim_client(id, instance_id, lease)
             .await
+    }
+
+    /// The pending call `id` when it is a workflow's `client_tool` step call (`wfrun:` task).
+    async fn workflow_client_tool_call(&self, id: &str) -> Option<PendingCall> {
+        let call = self.workflow_pending_calls.get(id).await.ok().flatten()?;
+        (call.kind == distri_types::PendingCallKind::ClientTool
+            && call.workflow_run_task_id().is_some())
+        .then_some(call)
+    }
+
+    /// The caller can read the call's run and the host lets them take `action` on it.
+    async fn may_take_workflow_call(&self, call: &PendingCall, action: CallAction) -> bool {
+        let Some(run) = call.workflow_run_task_id() else {
+            return false;
+        };
+        self.caller_can_read_task(run).await && self.call_access.may_act(call, action).await
+    }
+
+    /// A question or an approval is answered by a person, never by a key.
+    pub(crate) async fn require_person(&self, id: &str) -> Result<(), CompleteToolError> {
+        match &self.durable {
+            Some(d) if !d.resume_hook.caller_is_person().await => {
+                Err(CompleteToolError::NotAPerson(id.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Complete a workflow client tool call (access already checked): the step completes and
+    /// the run continues. First writer wins, as for every pending call.
+    async fn complete_workflow_call(
+        self: &Arc<Self>,
+        call: &PendingCall,
+        result: CallResult,
+        action: CallAction,
+    ) -> Result<CompleteToolOutcome, CompleteToolError> {
+        use distri_types::workflow_ops::StepOpError;
+        use distri_types::PendingStatus;
+        let id = call.id.clone();
+        match call.status {
+            PendingStatus::Expired => return Err(CompleteToolError::Expired(id)),
+            PendingStatus::Canceled | PendingStatus::Interrupted => {
+                return Err(CompleteToolError::Closed(id))
+            }
+            _ => {}
+        }
+        let by = distri_auth::context::current_user_id().unwrap_or_else(|| "client".into());
+        let output = crate::agent::workflow_ops::client_tool_output(&result);
+        match self
+            .complete_workflow_client_tool(call, result, &by, action)
+            .await
+        {
+            Ok(_) => Ok(CompleteToolOutcome::Completed),
+            Err(StepOpError::AlreadyResolved(prev)) => {
+                if prev.op == "complete" && prev.output.as_ref() == Some(&output) {
+                    Ok(CompleteToolOutcome::Duplicate)
+                } else if prev.op == "deadline" {
+                    Err(CompleteToolError::Expired(id))
+                } else {
+                    Err(CompleteToolError::Conflict(id))
+                }
+            }
+            Err(StepOpError::RunNotFound) => Err(CompleteToolError::NotFound(id)),
+            Err(StepOpError::NotPaused) => Err(CompleteToolError::Closed(id)),
+            Err(StepOpError::Invalid(m)) => Err(CompleteToolError::Invalid(m)),
+            Err(e) => Err(CompleteToolError::Other(e.to_string())),
+        }
     }
 
     /// Durable side of a cancel: the task's pending calls are canceled and it

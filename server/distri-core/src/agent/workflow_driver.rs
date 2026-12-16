@@ -522,14 +522,74 @@ async fn park_at(
     .await
 }
 
-/// What a person pause adds to a park.
+/// What a waiting step (`person`, `client_tool`) adds to a park.
 #[derive(Default)]
 struct ParkExtra {
-    /// `{text, to, buttons, input_schema}`.
+    /// `{text, to, audience, buttons, input_schema}`.
     ask: Option<serde_json::Value>,
     /// Overrides the workflow's `pause_deadline.after_secs`.
     deadline_secs: Option<u64>,
+    /// The deadline when neither the step nor the workflow gives one.
+    fallback_deadline_secs: Option<u64>,
     attached: Option<distri_types::workflow_ops::AttachTarget>,
+    /// The pending call's kind (default `workflow_step`) and tool name.
+    kind: Option<distri_types::PendingCallKind>,
+    tool_name: Option<String>,
+    /// Fields added to the pending call's `request` (`audience`, `tool`, `input`, …).
+    request: serde_json::Map<String, serde_json::Value>,
+    /// The audience is told after this long (`request.notify_at`).
+    notify_after_secs: Option<u64>,
+}
+
+/// How the host started the run (`WorkflowExecutionState::trigger_kind`, from the host-only
+/// `ExecutorContext::trigger_kind`), for the default audience. Never the input's `_trigger`,
+/// which a caller can write.
+async fn run_trigger_kind(
+    workflow_store: &Option<Arc<dyn WorkflowStore>>,
+    run_task_id: &str,
+) -> Option<String> {
+    let store = workflow_store.as_ref()?;
+    store.get_run(run_task_id).await.ok()??.trigger_kind
+}
+
+/// The audience of a waiting step: its `to` as the definition wrote it, with only the values
+/// after written-out kinds templated, against the run's own context. Never the step's resolved
+/// input: a rerun's input override must not change who may answer. No `to`: the default for how
+/// the host started the run. Dropped entries are logged; the audience narrows, never widens.
+async fn step_audience(
+    declared: Option<&distri_types::AudienceSpec>,
+    run_context: &serde_json::Value,
+    workflow_store: &Option<Arc<dyn WorkflowStore>>,
+    run_task_id: &str,
+    step_id: &str,
+) -> Vec<distri_types::AudienceEntry> {
+    // Never the env namespace: an audience is stored on the call and shown to people.
+    let mut ctx = run_context.clone();
+    if let Some(obj) = ctx.as_object_mut() {
+        obj.remove("env");
+    }
+    // A value whose placeholder is missing, null or empty names no one: the entry is dropped.
+    let spec = declared.map(|d| {
+        d.render_values(|v| {
+            distri_workflow::resolve::resolve_template_strict(v, &ctx).unwrap_or_default()
+        })
+    });
+    let trigger = run_trigger_kind(workflow_store, run_task_id).await;
+    let (audience, dropped) =
+        distri_types::audience::resolve_audience(spec.as_ref(), trigger.as_deref());
+    if !dropped.is_empty() {
+        tracing::warn!(
+            run_task_id,
+            step_id,
+            dropped = ?dropped,
+            "workflow step audience: entries dropped"
+        );
+    }
+    audience
+}
+
+fn secs_after(now: chrono::DateTime<Utc>, secs: u64) -> chrono::DateTime<Utc> {
+    now + chrono::Duration::seconds(secs.min(i64::MAX as u64 / 1000) as i64)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -550,26 +610,35 @@ async fn park_at_with(
     let now = Utc::now();
     let after_secs = extra
         .deadline_secs
-        .or(run.definition.pause_deadline.map(|d| d.after_secs));
-    let deadline =
-        after_secs.map(|s| now + chrono::Duration::seconds(s.min(i64::MAX as u64) as i64));
+        .or(run.definition.pause_deadline.map(|d| d.after_secs))
+        .or(extra.fallback_deadline_secs);
+    let deadline = after_secs.map(|s| secs_after(now, s));
     let pending_call_id = uuid::Uuid::new_v4().to_string();
     let attempt = run.step_runs[idx].attempt;
+    let mut request = serde_json::json!({
+        "step_id": step_id,
+        "reason": reason.as_str(),
+        "error": error,
+        "attempt": attempt,
+        "ask": extra.ask,
+    });
+    if let Some(obj) = request.as_object_mut() {
+        obj.extend(extra.request);
+        if let Some(n) = extra.notify_after_secs {
+            obj.insert("notify_at".into(), serde_json::json!(secs_after(now, n)));
+        }
+    }
     orch.workflow_pending_calls
         .create(distri_types::NewPendingCall {
             id: pending_call_id.clone(),
             workspace_id: context.workspace_id.clone(),
             task_id: super::workflow_ops::pause_task_key(run_task_id),
             thread_id: context.thread_id.clone(),
-            kind: distri_types::PendingCallKind::WorkflowStep,
-            tool_name: None,
-            request: serde_json::json!({
-                "step_id": step_id,
-                "reason": reason.as_str(),
-                "error": error,
-                "attempt": attempt,
-                "ask": extra.ask,
-            }),
+            kind: extra
+                .kind
+                .unwrap_or(distri_types::PendingCallKind::WorkflowStep),
+            tool_name: extra.tool_name,
+            request,
             deadline,
         })
         .await
@@ -800,10 +869,11 @@ async fn run_for_each(
         run.step_runs[idx].items = Some(states.clone());
         upsert_step_state(workflow_store, run_task_id, row_of(run, idx)).await;
 
-        let results = futures::future::join_all(contexts.iter().zip(children).map(|(ctx, child)| {
-            crate::agent::workflow_step_exec::execute_step_as(step, ctx, context.clone(), child)
-        }))
-        .await;
+        let results =
+            futures::future::join_all(contexts.iter().zip(children).map(|(ctx, child)| {
+                crate::agent::workflow_step_exec::execute_step_as(step, ctx, context.clone(), child)
+            }))
+            .await;
 
         let mut stop: Option<(usize, String)> = None;
         for (k, r) in (start..end).zip(results) {
@@ -865,30 +935,34 @@ async fn ask_person(
 ) -> Result<TaskStatus, String> {
     let step = run.definition.steps[idx].clone();
     let StepKind::Person {
-        to, deadline_secs, ..
+        to,
+        deadline_secs,
+        notify_after_secs,
+        ..
     } = &step.kind
     else {
         return Err("not a person step".into());
     };
     let input = run.step_runs[idx].input.clone().unwrap_or_default();
-    let to_text = input
-        .get("to")
-        .and_then(|v| v.as_str())
-        .map(String::from)
-        .or_else(|| to.clone())
-        .unwrap_or_else(|| "owner".to_string());
-    let attached = match to_text.trim().strip_prefix("user:") {
-        Some(user) if !user.trim().is_empty() => distri_types::workflow_ops::AttachTarget::User {
-            user: user.trim().to_string(),
-        },
-        _ => distri_types::workflow_ops::AttachTarget::Owner { owner: true },
-    };
+    let audience = step_audience(
+        to.as_ref(),
+        &run.context,
+        workflow_store,
+        run_task_id,
+        &step.id,
+    )
+    .await;
+    let attached = super::workflow_ops::attach_target_for(&audience);
+    let audience_strings: Vec<String> = audience.iter().map(|a| a.as_string()).collect();
     let ask = serde_json::json!({
         "text": input.get("ask").cloned().unwrap_or_default(),
-        "to": to_text,
+        "to": audience_strings.join(", "),
+        "audience": audience_strings,
         "buttons": input.get("buttons").cloned().unwrap_or(serde_json::json!([])),
         "input_schema": input.get("input_schema").cloned().unwrap_or_default(),
     });
+    let mut request = serde_json::Map::new();
+    request.insert("audience".into(), serde_json::json!(audience_strings));
     park_at_with(
         run,
         context,
@@ -901,6 +975,85 @@ async fn ask_person(
             ask: Some(ask),
             deadline_secs: *deadline_secs,
             attached: Some(attached),
+            request,
+            notify_after_secs: Some(
+                notify_after_secs.unwrap_or(distri_types::audience::DEFAULT_NOTIFY_AFTER_SECS),
+            ),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Park the run at the client tool step `idx` (started): a `client_tool` pending call with
+/// `request: {tool, input, waits_on_person, background: true, audience, notify_at}` that an open
+/// client in the audience runs. Its result completes the step.
+async fn park_client_tool(
+    run: &mut WorkflowRun,
+    context: &Arc<ExecutorContext>,
+    workflow_store: &Option<Arc<dyn WorkflowStore>>,
+    run_task_id: &str,
+    idx: usize,
+) -> Result<TaskStatus, String> {
+    let step = run.definition.steps[idx].clone();
+    let StepKind::ClientTool {
+        tool,
+        to,
+        waits_on_person,
+        notify_after_secs,
+        deadline_secs,
+        ..
+    } = &step.kind
+    else {
+        return Err("not a client_tool step".into());
+    };
+    let resolved = run.step_runs[idx].input.clone().unwrap_or_default();
+    // The tool is the definition's (templated against the run), never a rerun override's.
+    let tool_name = distri_workflow::resolve::resolve_template(tool, &run.context)
+        .trim()
+        .to_string();
+    let tool_input = resolved
+        .get("input")
+        .cloned()
+        .filter(|v| !v.is_null())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let audience = step_audience(
+        to.as_ref(),
+        &run.context,
+        workflow_store,
+        run_task_id,
+        &step.id,
+    )
+    .await;
+    let mut request = serde_json::Map::new();
+    request.insert("tool".into(), serde_json::json!(tool_name));
+    request.insert("input".into(), tool_input);
+    request.insert("waits_on_person".into(), serde_json::json!(waits_on_person));
+    request.insert("background".into(), serde_json::json!(true));
+    request.insert(
+        "audience".into(),
+        serde_json::json!(audience.iter().map(|a| a.as_string()).collect::<Vec<_>>()),
+    );
+    park_at_with(
+        run,
+        context,
+        workflow_store,
+        run_task_id,
+        idx,
+        PauseReason::ClientTool,
+        None,
+        ParkExtra {
+            deadline_secs: *deadline_secs,
+            fallback_deadline_secs: Some(
+                distri_types::audience::DEFAULT_WORKFLOW_CLIENT_TOOL_DEADLINE_SECS,
+            ),
+            kind: Some(distri_types::PendingCallKind::ClientTool),
+            tool_name: Some(tool_name),
+            request,
+            notify_after_secs: Some(
+                notify_after_secs.unwrap_or(distri_types::audience::DEFAULT_NOTIFY_AFTER_SECS),
+            ),
+            ..Default::default()
         },
     )
     .await
@@ -1030,21 +1183,34 @@ where
             }
         }
 
-        // A person step parks the run until someone answers (a pause with reason `person`).
+        // A person or client_tool step parks the run until someone answers (a pause with
+        // reason `person` / `client_tool`).
         if let Some((idx, step_id, _, step)) = executable
             .iter()
-            .find(|(_, _, _, s)| matches!(s.kind, StepKind::Person { .. }))
+            .find(|(_, _, _, s)| {
+                matches!(
+                    s.kind,
+                    StepKind::Person { .. } | StepKind::ClientTool { .. }
+                )
+            })
             .cloned()
         {
+            let kind_name = if matches!(step.kind, StepKind::ClientTool { .. }) {
+                "client_tool"
+            } else {
+                "person"
+            };
             start_step(run, idx);
             run.status = TaskStatus::Running;
             run.current_step = idx;
             upsert_step_state(workflow_store, run_task_id, row_of(run, idx)).await;
             emit_step_started(context, &step_id, idx).await;
             let refusal = if step.for_each.is_some() {
-                Some("for_each is not supported on person steps".to_string())
+                Some(format!("for_each is not supported on {kind_name} steps"))
             } else if !can_pause(context, workflow_store) {
-                Some("person steps need a run store to wait for the answer".to_string())
+                Some(format!(
+                    "{kind_name} steps need a run store to wait for the answer"
+                ))
             } else {
                 None
             };
@@ -1064,7 +1230,11 @@ where
                 }
                 continue;
             }
-            return ask_person(run, context, workflow_store, run_task_id, idx).await;
+            return if kind_name == "client_tool" {
+                park_client_tool(run, context, workflow_store, run_task_id, idx).await
+            } else {
+                ask_person(run, context, workflow_store, run_task_id, idx).await
+            };
         }
 
         // Wait-style steps park the run. Pick the first one (parallel

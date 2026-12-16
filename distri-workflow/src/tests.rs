@@ -116,6 +116,7 @@ mod tests {
             preset_results: HashMap::new(),
             required_inputs: vec![],
             triggers: vec![],
+            tags: vec![],
         }]);
 
         let run = WorkflowRun::new(def).apply_entry_point("main").unwrap();
@@ -182,7 +183,14 @@ mod tests {
                      "temperature": 0.2}
         }));
         match &s.kind {
-            StepKind::Llm { prompt, system, output_schema, temperature, model, .. } => {
+            StepKind::Llm {
+                prompt,
+                system,
+                output_schema,
+                temperature,
+                model,
+                ..
+            } => {
                 assert_eq!(prompt, "Rate {item.title}");
                 assert_eq!(system.as_deref(), Some("be terse"));
                 assert!(output_schema.is_some());
@@ -205,7 +213,14 @@ mod tests {
                      "deadline_secs": 3600}
         }));
         match &s.kind {
-            StepKind::Person { ask, to, buttons, input_schema, deadline_secs } => {
+            StepKind::Person {
+                ask,
+                to,
+                buttons,
+                input_schema,
+                deadline_secs,
+                ..
+            } => {
                 assert_eq!(ask, "Post {steps.d.title}?");
                 assert!(to.is_none());
                 assert_eq!(buttons, &vec!["Yes".to_string(), "No".to_string()]);
@@ -219,13 +234,176 @@ mod tests {
     }
 
     #[test]
+    fn client_tool_node_parses_and_round_trips() {
+        let v = serde_json::json!({
+            "id": "look", "label": "Look up",
+            "kind": {"type": "client_tool", "tool": "lookup_customer",
+                     "input": {"email": "{input.email}"},
+                     "to": ["group:support"], "notify_after_secs": 300,
+                     "deadline_secs": 14400, "then": {"to": ["role:admin"]},
+                     "waits_on_person": "question"}
+        });
+        let s = step_of(v.clone());
+        match &s.kind {
+            StepKind::ClientTool {
+                tool,
+                input,
+                to,
+                waits_on_person,
+                notify_after_secs,
+                deadline_secs,
+                then,
+            } => {
+                assert_eq!(tool, "lookup_customer");
+                assert_eq!(input["email"], "{input.email}");
+                assert_eq!(to.as_ref().unwrap().0, vec!["group:support"]);
+                assert_eq!(
+                    *waits_on_person,
+                    Some(distri_types::WaitsOnPerson::Question)
+                );
+                assert_eq!(*notify_after_secs, Some(300));
+                assert_eq!(*deadline_secs, Some(14400));
+                assert_eq!(
+                    then,
+                    &Some(distri_types::DeadlineThen::PassOn(
+                        distri_types::AudienceSpec(vec!["role:admin".into()])
+                    ))
+                );
+            }
+            other => panic!("not client_tool: {other:?}"),
+        }
+        let back = serde_json::to_value(&s).unwrap();
+        assert_eq!(back["kind"], v["kind"]);
+        assert!(!s.is_replay_safe());
+        assert_eq!(s.for_each_refused(), Some("client_tool"));
+
+        // Only `tool` is required.
+        let min = step_of(serde_json::json!({
+            "id": "m", "label": "M", "kind": {"type": "client_tool", "tool": "t"}
+        }));
+        assert!(
+            matches!(min.kind, StepKind::ClientTool { ref to, ref then, .. }
+            if to.is_none() && then.is_none())
+        );
+    }
+
+    #[test]
+    fn validate_audiences_refuses_a_templated_kind() {
+        let def = |to: serde_json::Value, then: serde_json::Value| -> WorkflowDefinition {
+            let mut kind = serde_json::json!({"type": "client_tool", "tool": "t", "to": to});
+            if !then.is_null() {
+                kind["then"] = then;
+            }
+            serde_json::from_value(serde_json::json!({
+                "id": "w", "steps": [{"id": "s", "label": "S", "kind": kind}]
+            }))
+            .unwrap()
+        };
+        assert!(def(
+            serde_json::json!(["group:support", "user:{input.assignee}"]),
+            serde_json::json!({"to": ["role:admin"]})
+        )
+        .validate_audiences()
+        .is_ok());
+        let e = def(serde_json::json!("{input.to}"), serde_json::Value::Null)
+            .validate_audiences()
+            .unwrap_err();
+        assert!(e.contains("step `s`") && e.contains("`to`"), "{e}");
+        let e = def(
+            serde_json::json!(["owner"]),
+            serde_json::json!({"to": ["{input.kind}:{input.id}"]}),
+        )
+        .validate_audiences()
+        .unwrap_err();
+        assert!(e.contains("`then.to`"), "{e}");
+    }
+
+    #[test]
+    fn old_person_json_still_loads() {
+        // `to` was a single string; `then` and `notify_after_secs` did not exist.
+        let s = step_of(serde_json::json!({
+            "id": "ok", "label": "Ask",
+            "kind": {"type": "person", "ask": "Go?", "to": "user:u1"}
+        }));
+        match &s.kind {
+            StepKind::Person {
+                to,
+                then,
+                notify_after_secs,
+                ..
+            } => {
+                assert_eq!(to.as_ref().unwrap().0, vec!["user:u1"]);
+                assert!(then.is_none());
+                assert!(notify_after_secs.is_none());
+            }
+            other => panic!("not person: {other:?}"),
+        }
+        // A person step with the new fields.
+        let s = step_of(serde_json::json!({
+            "id": "ok", "label": "Ask",
+            "kind": {"type": "person", "ask": "Go?", "to": ["members"], "then": "fail",
+                     "notify_after_secs": 60}
+        }));
+        assert!(matches!(
+            s.kind,
+            StepKind::Person {
+                then: Some(distri_types::DeadlineThen::Fail),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn old_workflow_json_without_new_fields_loads() {
+        let def: WorkflowDefinition = serde_json::from_value(serde_json::json!({
+            "id": "wf",
+            "steps": [{"id": "a", "label": "A", "kind": {"type": "checkpoint", "message": "x"}}],
+            "entry_points": [{"id": "main", "label": "Main", "starts_at": "a"}]
+        }))
+        .unwrap();
+        assert!(def.entry_points[0].tags.is_empty());
+        let back = serde_json::to_value(&def).unwrap();
+        assert!(back["entry_points"][0].get("tags").is_none());
+    }
+
+    #[test]
+    fn entry_point_tags_are_templated_from_the_input() {
+        let ep: EntryPoint = serde_json::from_value(serde_json::json!({
+            "id": "desk", "label": "Desk", "starts_at": "a",
+            "tags": ["ticket:{input.ticket_id}", "desk", "prio:{input.priority}",
+                     "who:{input.missing}", "empty:{input.blank}", "desk",
+                     "n:{input.n}"]
+        }))
+        .unwrap();
+        let tags = ep.resolve_tags(&serde_json::json!({
+            "ticket_id": "T-42", "priority": null, "blank": " ", "n": 7
+        }));
+        assert_eq!(tags, vec!["ticket:T-42", "desk", "n:7"]);
+        assert_eq!(
+            serde_json::to_value(&ep).unwrap()["tags"][0],
+            "ticket:{input.ticket_id}"
+        );
+    }
+
+    #[test]
+    fn client_tool_pause_reason_reads_and_writes() {
+        let v = serde_json::to_value(PauseReason::ClientTool).unwrap();
+        assert_eq!(v, "client_tool");
+        assert_eq!(PauseReason::ClientTool.as_str(), "client_tool");
+        let back: PauseReason = serde_json::from_value(v).unwrap();
+        assert_eq!(back, PauseReason::ClientTool);
+    }
+
+    #[test]
     fn agent_alias_reads_as_agent_run() {
         let s = step_of(serde_json::json!({
             "id": "w", "label": "Write",
             "kind": {"type": "agent", "agent": "outreach_writer", "prompt": "draft {item.account}"}
         }));
         match &s.kind {
-            StepKind::AgentRun { agent_id, prompt, .. } => {
+            StepKind::AgentRun {
+                agent_id, prompt, ..
+            } => {
                 assert_eq!(agent_id, "outreach_writer");
                 assert_eq!(prompt, "draft {item.account}");
             }
@@ -282,9 +460,15 @@ mod tests {
         assert_eq!(resolve_template("{index}:{item.title}", &ctx), "1:T");
         assert_eq!(resolve_template("{steps.x.1.name}", &ctx), "b");
         assert_eq!(resolve_template("{account.name}", &ctx), "radish");
-        assert_eq!(resolve_value(&serde_json::json!("{index}"), &ctx), serde_json::json!(1));
+        assert_eq!(
+            resolve_value(&serde_json::json!("{index}"), &ctx),
+            serde_json::json!(1)
+        );
         // Unknown names stay as written.
-        assert_eq!(resolve_template("{nope.x} {steps.x.9.name}", &ctx), "{nope.x} {steps.x.9.name}");
+        assert_eq!(
+            resolve_template("{nope.x} {steps.x.9.name}", &ctx),
+            "{nope.x} {steps.x.9.name}"
+        );
     }
 
     #[test]
@@ -329,7 +513,8 @@ mod tests {
         assert_eq!(back.items.unwrap()[0].status, "completed");
         // Old rows (no items, no script calls) still read.
         let old: WorkflowStepState =
-            serde_json::from_value(serde_json::json!({"step_id": "s", "status": "completed"})).unwrap();
+            serde_json::from_value(serde_json::json!({"step_id": "s", "status": "completed"}))
+                .unwrap();
         assert!(old.items.is_none() && old.script_calls.is_empty());
     }
 }

@@ -125,6 +125,24 @@ fn resolve_reference(reference: &str, context: &Value) -> Option<Value> {
     }
 }
 
+/// [`resolve_template`], or `None` when any placeholder is missing, `null` or an empty (or
+/// blank) string: for values that must name something (an audience entry, a tag), never
+/// `user:null` or `ticket:`.
+pub fn resolve_template_strict(template: &str, context: &Value) -> Option<String> {
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        let close = rest[open..].find('}')?;
+        let placeholder = &rest[open..open + close + 1];
+        match resolve_value(&Value::String(placeholder.to_string()), context) {
+            Value::Null => return None,
+            Value::String(v) if v.trim().is_empty() || v == placeholder => return None,
+            _ => {}
+        }
+        rest = &rest[open + close + 1..];
+    }
+    Some(resolve_template(template, context))
+}
+
 /// Recursively resolve all `{namespace.path}` references in a JSON value.
 ///
 /// If a string value is exactly `{namespace.path}` (full-value reference),
