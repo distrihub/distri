@@ -64,6 +64,11 @@ pub trait ResumeHook: Send + Sync {
 
     /// Fill host-specific principal fields when the first request stores its
     /// inputs (`api_key_id`, `auth_scope`, …). Default: leave as built.
+    ///
+    /// A host whose task rows record `started_by` must fill `token_type` and
+    /// `auth_scope` here (`main` and `workspace` for a person acting in person),
+    /// or implement [`ResumeHook::continues_in_person`] itself: the default rule
+    /// refuses a principal with no `token_type` on such a row.
     async fn on_store_inputs(&self, inputs: &mut RunInputs) {
         let _ = inputs;
     }
@@ -88,8 +93,9 @@ pub trait ResumeHook: Send + Sync {
 
     /// Whether `request` may continue `task`, a run that stored no inputs: with nothing
     /// stored to rebuild the starter's context from, only the starter, acting in person, may.
-    /// The host knows how its task rows name a starter (`started_by`) and which of its
-    /// credentials stand for a person rather than something issued on their behalf.
+    /// A host overrides it when its task rows name a starter in another format than the
+    /// principal's `user_id`, or when some of its credentials that are not a person in
+    /// person (a start replayed from its own queue, say) may still continue.
     /// Default: [`may_continue_without_inputs`].
     async fn continues_in_person(
         &self,
@@ -393,17 +399,29 @@ pub fn actor_of(principal: &RunPrincipal) -> String {
 
 /// The default of [`ResumeHook::continues_in_person`]: whether the request may continue a
 /// run that stored no inputs, whose task row names who started it (`started_by`, a user id
-/// or an end user's key, as the request's principal names them). A user matches only for
-/// itself, never through an end user acting under it; an end user matches by its key. A
-/// row that names no one (a standalone server's) leaves it to the request.
+/// or an end user's key, as the request's principal names them). A row that names no one
+/// (a standalone server's) leaves it to the request. An end user matches by its key. A user
+/// matches by `user_id` only when it acts in person ([`acts_in_person`]): credentials
+/// issued on a user's behalf (end-user and embed tokens, run tokens, API keys) carry its
+/// `user_id` too.
 pub fn may_continue_without_inputs(started_by: Option<&str>, request: &RunPrincipal) -> bool {
     let Some(owner) = started_by else {
         return true;
     };
-    match request.identity.end_user_key.as_deref() {
-        Some(key) => key == owner,
-        None => owner == request.user_id,
-    }
+    (owner == request.user_id && acts_in_person(request))
+        || request.identity.end_user_key.as_deref() == Some(owner)
+}
+
+/// Whether `principal` is its `user_id` acting in person: a `main` token, a `workspace` scope
+/// (or none recorded), and no end user, public (embed) client or API key. Fail-closed: a
+/// principal with no `token_type`, or any other token type or scope, is not.
+pub fn acts_in_person(principal: &RunPrincipal) -> bool {
+    principal.token_type.as_deref() == Some("main")
+        && principal.auth_scope.as_deref().is_none_or(|s| s == "workspace")
+        && principal.identity.end_user_key.is_none()
+        && principal.end_user_external_id.is_none()
+        && principal.public_client_id.is_none()
+        && principal.api_key_id.is_none()
 }
 
 /// Whether `request` is the run's starter: the same user, workspace and end user as the
