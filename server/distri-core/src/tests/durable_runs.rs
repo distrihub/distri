@@ -1978,15 +1978,27 @@ async fn stopped_while_the_model_works(
     )
     .await;
     let (task_id, frames) = start(&a, "go").await;
-    wait_for("stream close", || async {
-        frames
+    run_ended_or_parked(&a, &task_id, &frames).await;
+    (a, b, task_id, frames)
+}
+
+/// Until the run has ended (its stream closed) or parked: a red run that
+/// wrongly parks fails on the assertion that names what landed, not on a
+/// timeout.
+async fn run_ended_or_parked(
+    h: &Harness,
+    task_id: &str,
+    frames: &Arc<Mutex<Vec<serde_json::Value>>>,
+) {
+    wait_for("the run to end or park", || async {
+        let closed = frames
             .lock()
             .unwrap()
             .iter()
-            .any(|f| f["stream"] == "closed")
+            .any(|f| f["stream"] == "closed");
+        closed || count(&events(h, task_id).await, is_parked) > 0
     })
     .await;
-    (a, b, task_id, frames)
 }
 
 /// The task's stored step results (scratchpad `Execution` entries).
@@ -2310,14 +2322,7 @@ async fn t241_a_call_opened_while_the_cancel_runs_is_closed() {
     )
     .await;
     let (task_id, frames) = start(&a, "pick").await;
-    wait_for("stream close", || async {
-        frames
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|f| f["stream"] == "closed")
-    })
-    .await;
+    run_ended_or_parked(&a, &task_id, &frames).await;
 
     use distri_types::PendingCallStore;
     assert_eq!(
