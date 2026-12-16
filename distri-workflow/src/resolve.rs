@@ -125,11 +125,6 @@ fn resolve_reference(reference: &str, context: &Value) -> Option<Value> {
     }
 }
 
-/// Recursively resolve all `{namespace.path}` references in a JSON value.
-///
-/// If a string value is exactly `{namespace.path}` (full-value reference),
-/// returns the resolved value directly — preserving arrays, objects, numbers.
-/// If embedded in a larger string, performs string interpolation.
 /// [`resolve_template`], or `None` when any placeholder is missing, `null` or an empty (or
 /// blank) string: for values that must name something (an audience entry, a tag), never
 /// `user:null` or `ticket:`.
@@ -148,6 +143,11 @@ pub fn resolve_template_strict(template: &str, context: &Value) -> Option<String
     Some(resolve_template(template, context))
 }
 
+/// Recursively resolve all `{namespace.path}` references in a JSON value.
+///
+/// If a string value is exactly `{namespace.path}` (full-value reference),
+/// returns the resolved value directly — preserving arrays, objects, numbers.
+/// If embedded in a larger string, performs string interpolation.
 pub fn resolve_value(value: &Value, context: &Value) -> Value {
     match value {
         Value::String(s) => {

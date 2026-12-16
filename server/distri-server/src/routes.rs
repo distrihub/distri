@@ -2215,27 +2215,8 @@ async fn create_agent(
                 }
             }
         }
-    } else if let distri_types::configuration::AgentConfig::WorkflowAgent(ref def) = agent_config {
-        match serde_json::from_value::<distri_workflow::WorkflowDefinition>(def.definition.clone())
-        {
-            Ok(wf) => {
-                if let Err(e) = wf.validate_channel_surface() {
-                    return HttpResponse::UnprocessableEntity().json(json!({
-                        "error": format!("Invalid workflow channel surface: {e}")
-                    }));
-                }
-                if let Err(e) = wf.validate_audiences() {
-                    return HttpResponse::UnprocessableEntity().json(json!({
-                        "error": format!("Invalid workflow audience: {e}")
-                    }));
-                }
-            }
-            Err(e) => {
-                return HttpResponse::BadRequest().json(json!({
-                    "error": format!("Invalid workflow definition: {e}")
-                }));
-            }
-        }
+    } else if let Some(refused) = workflow_save_refusal(&agent_config) {
+        return refused;
     }
 
     // One environment per agent: fill in a missing environment and check
@@ -2296,6 +2277,35 @@ async fn create_agent(
     }
 }
 
+/// The checks a workflow definition passes before it is saved (create and update): it parses,
+/// its channel surface is valid and every waiting step's audience is written out
+/// (`validate_audiences`). `None` when it may be saved (or is not a workflow).
+fn workflow_save_refusal(
+    agent_config: &distri_types::configuration::AgentConfig,
+) -> Option<HttpResponse> {
+    let distri_types::configuration::AgentConfig::WorkflowAgent(def) = agent_config else {
+        return None;
+    };
+    match serde_json::from_value::<distri_workflow::WorkflowDefinition>(def.definition.clone()) {
+        Ok(wf) => {
+            if let Err(e) = wf.validate_channel_surface() {
+                return Some(HttpResponse::UnprocessableEntity().json(json!({
+                    "error": format!("Invalid workflow channel surface: {e}")
+                })));
+            }
+            if let Err(e) = wf.validate_audiences() {
+                return Some(HttpResponse::UnprocessableEntity().json(json!({
+                    "error": format!("Invalid workflow audience: {e}")
+                })));
+            }
+            None
+        }
+        Err(e) => Some(HttpResponse::BadRequest().json(json!({
+            "error": format!("Invalid workflow definition: {e}")
+        }))),
+    }
+}
+
 /// Request body for updating an agent - supports either full definition or markdown only
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
@@ -2325,6 +2335,17 @@ async fn update_agent(
         .get(actix_web::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+
+    // A workflow sent here passes the same checks as on create (its audiences above all).
+    if content_type.contains("application/json") {
+        if let Ok(config) =
+            serde_json::from_slice::<distri_types::configuration::AgentConfig>(&body)
+        {
+            if let Some(refused) = workflow_save_refusal(&config) {
+                return refused;
+            }
+        }
+    }
 
     // Parse the request - supports full definition, markdown-only JSON, or raw markdown
     let parsed: Result<StandardDefinition, AgentError> =
@@ -2898,6 +2919,81 @@ mod tests {
 
         let stored = executor.stores.agent_store.get("test_agent_store").await;
         assert!(stored.is_some(), "agent config should be persisted");
+    }
+
+    fn workflow_with_audience(name: &str, to: serde_json::Value) -> Vec<u8> {
+        let def = distri_types::configuration::WorkflowAgentDefinition {
+            name: name.to_string(),
+            description: "desk".into(),
+            version: "0.1.0".into(),
+            definition: json!({"id": name, "steps": [{"id": "look", "label": "Look",
+                "kind": {"type": "client_tool", "tool": "lookup_customer", "to": to}}]}),
+            input_schema: None,
+            triggers: vec![],
+            channels: None,
+            connections: vec![],
+            tools: None,
+            memory: None,
+            task: None,
+        };
+        serde_json::to_vec(&distri_types::configuration::AgentConfig::WorkflowAgent(
+            def,
+        ))
+        .unwrap()
+    }
+
+    #[actix_rt::test]
+    async fn saving_a_workflow_refuses_an_audience_the_payload_could_pick() {
+        let temp_dir = tempdir().unwrap();
+        let executor = build_executor(temp_dir.path()).await;
+        let json_req = || {
+            TestRequest::default()
+                .insert_header((header::CONTENT_TYPE, "application/json"))
+                .to_http_request()
+        };
+        for forged in [json!(["{input.to}"]), json!(["role:{input.role}"])] {
+            let created = create_agent(
+                json_req(),
+                web::Bytes::from(workflow_with_audience("desk", forged.clone())),
+                web::Data::new(executor.clone()),
+            )
+            .await;
+            assert_eq!(
+                created.status(),
+                actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "create {forged}"
+            );
+            let updated = update_agent(
+                web::Path::from("desk".to_string()),
+                json_req(),
+                web::Bytes::from(workflow_with_audience("desk", forged.clone())),
+                web::Data::new(executor.clone()),
+            )
+            .await;
+            assert_eq!(
+                updated.status(),
+                actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,
+                "update {forged}"
+            );
+            let body = body_json(updated).await;
+            assert!(
+                body["error"].as_str().unwrap().contains("audience"),
+                "{body}"
+            );
+        }
+        assert!(executor.stores.agent_store.get("desk").await.is_none());
+
+        // Written out (a template only after `user:`): saved.
+        let created = create_agent(
+            json_req(),
+            web::Bytes::from(workflow_with_audience(
+                "desk",
+                json!(["group:support", "user:{input.assignee}"]),
+            )),
+            web::Data::new(executor.clone()),
+        )
+        .await;
+        assert_eq!(created.status(), actix_web::http::StatusCode::OK);
     }
 
     fn memory_store_config() -> StoreConfig {

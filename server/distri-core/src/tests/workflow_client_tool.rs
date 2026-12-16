@@ -971,3 +971,239 @@ fn deadline_outcomes() {
         DeadlineOutcome::Fail
     );
 }
+
+// ── stores that fail ─────────────────────────────────────────────────────────
+
+/// A workflow store whose `set_paused(Some(_))` fails once `fail_pause` is set (a pass-on
+/// cannot be recorded); clearing a pause still works.
+struct PauseFailingStore {
+    inner: Arc<InMemoryWorkflowStore>,
+    fail_pause: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl WorkflowStore for PauseFailingStore {
+    async fn create_run(
+        &self,
+        state: distri_workflow::WorkflowExecutionState,
+    ) -> anyhow::Result<()> {
+        self.inner.create_run(state).await
+    }
+    async fn get_run(
+        &self,
+        run_task_id: &str,
+    ) -> anyhow::Result<Option<distri_workflow::WorkflowExecutionState>> {
+        self.inner.get_run(run_task_id).await
+    }
+    async fn update_context(
+        &self,
+        run_task_id: &str,
+        context: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        self.inner.update_context(run_task_id, context).await
+    }
+    async fn delete_run(&self, run_task_id: &str) -> anyhow::Result<()> {
+        self.inner.delete_run(run_task_id).await
+    }
+    async fn upsert_step(
+        &self,
+        run_task_id: &str,
+        step: distri_workflow::WorkflowStepState,
+    ) -> anyhow::Result<()> {
+        self.inner.upsert_step(run_task_id, step).await
+    }
+    async fn get_step(
+        &self,
+        run_task_id: &str,
+        step_id: &str,
+    ) -> anyhow::Result<Option<distri_workflow::WorkflowStepState>> {
+        self.inner.get_step(run_task_id, step_id).await
+    }
+    async fn list_steps(
+        &self,
+        run_task_id: &str,
+    ) -> anyhow::Result<Vec<distri_workflow::WorkflowStepState>> {
+        self.inner.list_steps(run_task_id).await
+    }
+    async fn set_paused(
+        &self,
+        run_task_id: &str,
+        paused: Option<distri_workflow::PauseInfo>,
+    ) -> anyhow::Result<()> {
+        if paused.is_some() && self.fail_pause.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("store down");
+        }
+        self.inner.set_paused(run_task_id, paused).await
+    }
+    async fn set_pause_requested(&self, run_task_id: &str, requested: bool) -> anyhow::Result<()> {
+        self.inner.set_pause_requested(run_task_id, requested).await
+    }
+    async fn set_run_status(&self, run_task_id: &str, status: &TaskStatus) -> anyhow::Result<()> {
+        self.inner.set_run_status(run_task_id, status).await
+    }
+}
+
+#[tokio::test]
+async fn a_pass_on_that_cannot_be_recorded_cancels_the_call_and_fails_the_run() {
+    let inner = Arc::new(InMemoryWorkflowStore::new());
+    let store = Arc::new(PauseFailingStore {
+        inner: inner.clone(),
+        fail_pause: std::sync::atomic::AtomicBool::new(false),
+    });
+    let orch = Arc::new(
+        AgentOrchestratorBuilder::default()
+            .with_store_config(test_store_config())
+            .with_workflow_store(store.clone())
+            .build()
+            .await
+            .unwrap(),
+    );
+    register(
+        &orch,
+        "desk",
+        desk(json!({"deadline_secs": 60, "then": {"to": ["role:admin"]}})),
+    )
+    .await;
+    let task = run_hooked(&orch, "desk", webhook_input("a@x")).await;
+    let first = orch
+        .workflow_pending_calls
+        .list_pending(&pause_task_key(&task))
+        .await
+        .unwrap()
+        .remove(0);
+
+    store
+        .fail_pause
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let later = Utc::now() + chrono::Duration::seconds(120);
+    assert_eq!(orch.tick_workflow_pauses(later).await, 1);
+    wait_for(&orch, &task, TaskStatus::Failed).await;
+
+    // Nothing is left open: the pass-on's call was canceled, the first one expired.
+    let calls = orch
+        .workflow_pending_calls
+        .list_for_task(&pause_task_key(&task))
+        .await
+        .unwrap();
+    assert!(calls.iter().all(|c| c.status.is_closed()), "{calls:?}");
+    let passed_on: Vec<_> = calls.iter().filter(|c| c.id != first.id).collect();
+    assert_eq!(passed_on.len(), 1, "{calls:?}");
+    assert_eq!(passed_on[0].status, PendingStatus::Canceled);
+    let look = inner.get_step(&task, "look").await.unwrap().unwrap();
+    assert_eq!(look.status, TaskStatus::Failed);
+}
+
+/// A pending-call store that loses the calls named in `hidden` (`get` answers none).
+struct HidingCalls {
+    inner: Arc<dyn distri_types::PendingCallStore>,
+    hidden: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl distri_types::PendingCallStore for HidingCalls {
+    async fn create(&self, call: distri_types::NewPendingCall) -> anyhow::Result<()> {
+        self.inner.create(call).await
+    }
+    async fn complete(
+        &self,
+        id: &str,
+        result: distri_types::CallResult,
+        by: &str,
+    ) -> anyhow::Result<distri_types::CompleteOutcome> {
+        self.inner.complete(id, result, by).await
+    }
+    async fn close(
+        &self,
+        id: &str,
+        status: PendingStatus,
+        result: distri_types::CallResult,
+    ) -> anyhow::Result<distri_types::CompleteOutcome> {
+        self.inner.close(id, status, result).await
+    }
+    async fn get(&self, id: &str) -> anyhow::Result<Option<PendingCall>> {
+        if self.hidden.lock().unwrap().iter().any(|h| h == id) {
+            return Ok(None);
+        }
+        self.inner.get(id).await
+    }
+    async fn list_pending(&self, task_id: &str) -> anyhow::Result<Vec<PendingCall>> {
+        self.inner.list_pending(task_id).await
+    }
+    async fn list_for_task(&self, task_id: &str) -> anyhow::Result<Vec<PendingCall>> {
+        self.inner.list_for_task(task_id).await
+    }
+    async fn list_pending_for_thread(&self, thread_id: &str) -> anyhow::Result<Vec<PendingCall>> {
+        self.inner.list_pending_for_thread(thread_id).await
+    }
+    async fn expire_due(&self, now: chrono::DateTime<Utc>) -> anyhow::Result<Vec<PendingCall>> {
+        self.inner.expire_due(now).await
+    }
+    async fn cancel_for_task(&self, task_id: &str) -> anyhow::Result<usize> {
+        self.inner.cancel_for_task(task_id).await
+    }
+    async fn claim_client(
+        &self,
+        id: &str,
+        instance: &str,
+        lease: Duration,
+    ) -> anyhow::Result<ClientClaimOutcome> {
+        self.inner.claim_client(id, instance, lease).await
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_step_whose_call_is_missing_refuses_every_op() {
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let calls = Arc::new(HidingCalls {
+        inner: distri_stores::DurableStores::in_memory().pending_calls,
+        hidden: Mutex::new(vec![]),
+    });
+    let access = Arc::new(RecordingAccess {
+        allow: true,
+        asked: Mutex::new(vec![]),
+    });
+    let orch = Arc::new(
+        AgentOrchestratorBuilder::default()
+            .with_store_config(test_store_config())
+            .with_workflow_store(store.clone())
+            .with_workflow_pending_calls(calls.clone())
+            .with_call_access(access.clone())
+            .build()
+            .await
+            .unwrap(),
+    );
+    register(
+        &orch,
+        "p",
+        json!({"id": "p", "steps": [{"id": "ask", "label": "Ask",
+                                      "kind": {"type": "person", "ask": "Go?"}}]}),
+    )
+    .await;
+    let task = run(&orch, "p", json!({})).await;
+    let pause = store.get_run(&task).await.unwrap().unwrap().paused.unwrap();
+    calls
+        .hidden
+        .lock()
+        .unwrap()
+        .push(pause.pending_call_id.clone());
+
+    for op in [StepOp::Complete, StepOp::Skip, StepOp::Rerun] {
+        let r = orch
+            .workflow_step_op(
+                &task,
+                "ask",
+                op,
+                StepOpRequest {
+                    output: Some(json!("yes")),
+                    force: true,
+                    ..Default::default()
+                },
+                "user:u-owner",
+            )
+            .await;
+        assert!(matches!(r, Err(StepOpError::RunNotFound)), "{op:?}: {r:?}");
+    }
+    // Refused without asking the host (there was nothing to ask about), and nothing moved.
+    assert!(access.asked.lock().unwrap().is_empty());
+    assert_eq!(status(&orch, &task).await, TaskStatus::InputRequired);
+}

@@ -105,9 +105,10 @@ pub struct AudienceSpec(pub Vec<String>);
 const ENTRY_KINDS: &[&str] = &["group", "role", "user", "end_user"];
 
 /// An entry as written in a definition: `members`, `owner`, or `<kind>:<value>` whose kind is
-/// written out (never templated). A template may appear only in the value
-/// (`user:{input.assignee}`), so the input can name a person but never pick the kind
-/// (`{input.to}` or `{input.kind}:{input.id}` could make it `members` or `role:owner`).
+/// written out (never templated). A template may appear only in the value of `user:` and
+/// `end_user:` (`user:{input.assignee}`), so the input can name one person but never pick the
+/// kind (`{input.to}` or `{input.kind}:{input.id}` could make it `members` or `role:owner`), a
+/// role (`role:{input.r}` could be `role:member`) or a group.
 pub fn check_entry_as_written(raw: &str) -> Result<(), String> {
     let t = raw.trim();
     if t == "members" || t == "owner" {
@@ -126,6 +127,11 @@ pub fn check_entry_as_written(raw: &str) -> Result<(), String> {
     }
     if value.trim().is_empty() {
         return Err(format!("audience `{t}` names no one"));
+    }
+    if matches!(kind, "group" | "role") && value.contains('{') {
+        return Err(format!(
+            "audience `{t}`: a {kind} is written out; only `user:` and `end_user:` take a template"
+        ));
     }
     Ok(())
 }
@@ -416,6 +422,7 @@ mod tests {
             "owner",
             "group:support",
             "user:{input.assignee}",
+            "end_user:{input.customer}",
             "role:admin",
         ] {
             assert!(check_entry_as_written(ok).is_ok(), "{ok}");
@@ -426,6 +433,9 @@ mod tests {
             "team:x",
             "user:",
             "{input.who}",
+            "role:{input.role}",
+            "group:{input.team}",
+            "group:night-{input.shift}",
         ] {
             assert!(check_entry_as_written(bad).is_err(), "{bad}");
         }
@@ -446,6 +456,13 @@ mod tests {
         assert_eq!(aud, vec![AudienceEntry::User("u7".into())]);
         assert_eq!(dropped.len(), 2);
         // Only forged entries: the owner, never members.
+        // A templated role or group is not rendered: it stays unparsable and is dropped.
+        let role = AudienceSpec(vec!["role:{input.kind}".into()]).render_values(render);
+        assert_eq!(role.0, vec!["role:{input.kind}"]);
+        assert_eq!(
+            resolve_audience(Some(&role), Some("webhook")).0,
+            vec![AudienceEntry::Owner]
+        );
         let forged = AudienceSpec(vec!["{input.to}".into()]).render_values(render);
         assert_eq!(
             resolve_audience(Some(&forged), Some("webhook")).0,

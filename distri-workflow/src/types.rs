@@ -1605,6 +1605,9 @@ pub enum StepKind {
     /// output. `input` is templated. `to`, `notify_after_secs` and `then` as on `person`; the
     /// deadline is `deadline_secs`, else the workflow's `pause_deadline.after_secs`, else 72 h.
     ClientTool {
+        /// The client tool to run. Templated against the run (never a rerun's override): a
+        /// template here (`"{input.tool}"`) lets the starting payload pick **which** of the
+        /// client's registered tools runs, so write the name out unless that is intended.
         tool: String,
         #[serde(default)]
         input: serde_json::Value,
