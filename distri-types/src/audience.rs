@@ -319,6 +319,16 @@ pub enum CallAction {
 #[async_trait]
 pub trait CallAccess: Send + Sync {
     async fn may_act(&self, call: &PendingCall, action: CallAction) -> bool;
+
+    /// Is the current caller a person (not a run's own token or an execute-only key)? A
+    /// question or an approval is answered by a person only, so an agent cannot grant its own
+    /// approval. The engine asks it whether or not durable runs are on (it reads the caller's
+    /// credential, not the runtime) and refuses when this or the durable runtime's
+    /// `ResumeHook::caller_is_person` says no. Default: everyone (the standalone server has
+    /// no other kind of caller).
+    async fn caller_is_person(&self) -> bool {
+        true
+    }
 }
 
 /// The standalone server's check: every caller who can read the call's task may act (the

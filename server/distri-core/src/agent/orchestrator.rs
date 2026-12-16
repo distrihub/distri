@@ -2020,8 +2020,15 @@ impl AgentOrchestrator {
         let runtime = self.runtime.clone();
         let executor = Arc::new(self.clone());
         let thread_store = self.stores.thread_store.clone();
+        // A spawned task inherits no task-locals: carry the caller's user and workspace (both
+        // crates') so the relay's store writes (the context budget, completing the task) are
+        // made in the run's scope, which a host's tenant store needs.
+        let types_scope = distri_types::context::current_user_id()
+            .map(|u| (u, distri_types::context::current_workspace_id()));
+        let auth_scope = distri_auth::context::current_user_id()
+            .map(|u| (u, distri_auth::context::current_workspace_id()));
 
-        tokio::spawn(async move {
+        let relay = async move {
             while let Some(event) = event_rx.recv().await {
                 // "Terminal" here means THIS task's own run finishing —
                 // not a sub-agent's. Sub-agent RunFinished/RunError
@@ -2081,6 +2088,20 @@ impl AgentOrchestrator {
                     let _ = runtime.coordinator().complete_task(&task_id).await;
                     break;
                 }
+            }
+        };
+        tokio::spawn(async move {
+            let relay = async move {
+                match types_scope {
+                    Some((u, w)) => {
+                        distri_types::context::with_user_and_workspace(u, w, relay).await
+                    }
+                    None => relay.await,
+                }
+            };
+            match auth_scope {
+                Some((u, w)) => distri_auth::context::with_user_and_workspace(u, w, relay).await,
+                None => relay.await,
             }
         });
     }
@@ -2857,8 +2878,12 @@ impl AgentOrchestrator {
         };
         let self_inner = self.clone();
         let run_task_id_for_ctx = run_task_id.clone();
+        let auth_user = user_id.clone();
 
-        distri_types::context::with_user_and_workspace(
+        // The redrive runs in a spawned task that inherits no task-locals: scope
+        // both the distri_types and the distri_auth ones (the cloud's task store
+        // reads the latter) to the run's owner, as the first run had.
+        let fut = distri_types::context::with_user_and_workspace(
             user_id.clone(),
             workspace_uuid,
             async move {
@@ -2898,8 +2923,9 @@ impl AgentOrchestrator {
                 );
                 Ok::<(), String>(())
             },
-        )
-        .await
+        );
+        distri_auth::context::with_user_and_workspace(auth_user, workspace_uuid, Box::pin(fut))
+            .await
     }
 
     pub async fn complete_inline_hook(

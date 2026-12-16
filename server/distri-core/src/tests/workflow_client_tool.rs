@@ -1207,3 +1207,99 @@ async fn a_waiting_step_whose_call_is_missing_refuses_every_op() {
     assert!(access.asked.lock().unwrap().is_empty());
     assert_eq!(status(&orch, &task).await, TaskStatus::InputRequired);
 }
+
+// ── a person answers, whether or not durable runs are on ────────────────────
+
+/// A host whose current caller is not a person (a run's token, an execute-only key), and
+/// which otherwise lets everyone act.
+struct KeyCaller;
+
+#[async_trait::async_trait]
+impl CallAccess for KeyCaller {
+    async fn may_act(&self, _call: &PendingCall, _action: CallAction) -> bool {
+        true
+    }
+    async fn caller_is_person(&self) -> bool {
+        false
+    }
+}
+
+/// With durable runs off (no `ResumeHook`), the host's person check still holds on every
+/// way a person-waiting call is answered: complete-tool, `/answer` (and A2A), and a step's
+/// `complete` op, for a client tool that waits on a person and for a person step.
+#[tokio::test]
+async fn a_key_cannot_answer_for_a_person_with_durable_runs_off() {
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = Arc::new(
+        AgentOrchestratorBuilder::default()
+            .with_store_config(test_store_config())
+            .with_workflow_store(store.clone())
+            .with_call_access(Arc::new(KeyCaller))
+            .build()
+            .await
+            .unwrap(),
+    );
+    assert!(orch.durable.is_none(), "durable runs are off");
+    let h = Harness {
+        orch: orch.clone(),
+        store,
+        access: Arc::new(RecordingAccess {
+            allow: true,
+            asked: Mutex::new(vec![]),
+        }),
+    };
+    register(
+        &orch,
+        "desk",
+        desk(json!({"tool": "approve_refund", "waits_on_person": "approval"})),
+    )
+    .await;
+    let task = run_hooked(&orch, "desk", webhook_input("a@x")).await;
+    let call = open_call(&h, &task).await;
+
+    let r = orch
+        .clone()
+        .complete_tool_call(&call.id, result(&call, json!({"approved": true})))
+        .await;
+    assert!(matches!(r, Err(CompleteToolError::NotAPerson(_))), "{r:?}");
+    let r = orch
+        .clone()
+        .answer_pending_call(
+            &call.id,
+            &PendingAnswer {
+                text: Some("yes".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(AnswerError::Complete(CompleteToolError::NotAPerson(_)))
+        ),
+        "{r:?}"
+    );
+    let op = StepOpRequest {
+        output: Some(json!("yes")),
+        ..Default::default()
+    };
+    let r = orch
+        .workflow_step_op(&task, "look", StepOp::Complete, op.clone(), "user:u1")
+        .await;
+    assert!(matches!(r, Err(StepOpError::NotAPerson)), "{r:?}");
+    assert_eq!(status(&orch, &task).await, TaskStatus::InputRequired);
+
+    register(
+        &orch,
+        "ask",
+        json!({"id": "ask", "steps": [
+            {"id": "ok", "label": "Ask", "kind": {"type": "person", "ask": "Go?"}}]}),
+    )
+    .await;
+    let asked = run_hooked(&orch, "ask", webhook_input("a@x")).await;
+    let r = orch
+        .workflow_step_op(&asked, "ok", StepOp::Complete, op, "user:u1")
+        .await;
+    assert!(matches!(r, Err(StepOpError::NotAPerson)), "{r:?}");
+    assert_eq!(status(&orch, &asked).await, TaskStatus::InputRequired);
+}

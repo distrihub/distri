@@ -385,8 +385,8 @@ impl AgentOrchestrator {
                     distri_types::PendingCallKind::Question
                         | distri_types::PendingCallKind::Approval
                 );
-                if asks_a_person && !durable.resume_hook.caller_is_person().await {
-                    return Err(CompleteToolError::NotAPerson(tool_call_id.to_string()));
+                if asks_a_person {
+                    self.require_person(tool_call_id).await?;
                 }
                 let tool_response = if asks_a_person {
                     let answer = pending_answer_of(&call, &tool_response);
@@ -499,10 +499,8 @@ impl AgentOrchestrator {
             call.kind,
             distri_types::PendingCallKind::Question | distri_types::PendingCallKind::Approval
         );
-        if asks_a_person && !durable.resume_hook.caller_is_person().await {
-            return Err(AnswerError::Complete(CompleteToolError::NotAPerson(
-                id.to_string(),
-            )));
+        if asks_a_person {
+            self.require_person(id).await?;
         }
         let answer = resolve_answer(&call, answer.clone());
         let result = answer_result(&call, &answer)?;
@@ -612,14 +610,18 @@ impl AgentOrchestrator {
         self.caller_can_read_task(run).await && self.call_access.may_act(call, action).await
     }
 
-    /// A question or an approval is answered by a person, never by a key.
+    /// A question or an approval is answered by a person, never by a key. The host's
+    /// [`distri_types::CallAccess::caller_is_person`] is asked whether or not durable runs are on; the
+    /// durable runtime's hook, when there is one, must agree too.
     pub(crate) async fn require_person(&self, id: &str) -> Result<(), CompleteToolError> {
-        match &self.durable {
-            Some(d) if !d.resume_hook.caller_is_person().await => {
-                Err(CompleteToolError::NotAPerson(id.to_string()))
-            }
-            _ => Ok(()),
+        let durable_says_no = match &self.durable {
+            Some(d) => !d.resume_hook.caller_is_person().await,
+            None => false,
+        };
+        if durable_says_no || !self.call_access.caller_is_person().await {
+            return Err(CompleteToolError::NotAPerson(id.to_string()));
         }
+        Ok(())
     }
 
     /// Complete a workflow client tool call (access already checked): the step completes and
