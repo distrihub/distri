@@ -8,6 +8,7 @@
 //! old in-memory wait path is used unchanged.
 
 pub mod api;
+pub mod sub_agent;
 pub mod worker;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -565,6 +566,10 @@ pub async fn run_inputs_from_context(
         load_skills: ctx.load_skills.clone(),
         additional_attributes: ctx.additional_attributes.clone(),
         caller_env_supplied,
+        root_task_id: None,
+        parent_call_id: None,
+        parent_run_id: None,
+        start_message: None,
     }
 }
 
@@ -607,6 +612,7 @@ pub fn context_from_inputs(
         verbose: inputs.verbose,
         tool_metadata: inputs.tool_metadata.clone(),
         parent_task_id: p.parent_task_id.clone(),
+        parent_run_id: inputs.parent_run_id.clone(),
         child: p.child.clone(),
         depth: p.depth,
         dynamic_tools: Some(Arc::new(RwLock::new(tools))),

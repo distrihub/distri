@@ -134,6 +134,8 @@ where
 /// Outcome of closing a call inside a transaction.
 enum CloseResult {
     Done(CompleteOutcome),
+    /// The child's lease to finish was not held: nothing written.
+    LeaseLost,
 }
 
 impl<Conn> DieselDurableStore<Conn>
@@ -221,9 +223,33 @@ where
         result: CallResult,
         by: Option<&str>,
     ) -> Result<CompleteOutcome> {
+        match self
+            .close_call_finishing(id, status, result, by, None)
+            .await?
+        {
+            Some(o) => Ok(o),
+            None => Err(anyhow!("close pending call {id}: lease lost")),
+        }
+    }
+
+    /// [`Self::close_call`], and when `finish` is given, finish that claim
+    /// (a durable child's) in the same transaction. `None`: the claim's
+    /// lease was not held; nothing written.
+    async fn close_call_finishing(
+        &self,
+        id: &str,
+        status: PendingStatus,
+        result: CallResult,
+        by: Option<&str>,
+        finish: Option<&Claim>,
+    ) -> Result<Option<CompleteOutcome>> {
         for attempt in 0..20 {
-            match self.close_call_once(id, status, result.clone(), by).await {
-                Ok(CloseResult::Done(o)) => return Ok(o),
+            match self
+                .close_call_once(id, status, result.clone(), by, finish)
+                .await
+            {
+                Ok(CloseResult::Done(o)) => return Ok(Some(o)),
+                Ok(CloseResult::LeaseLost) => return Ok(None),
                 Err(e) if attempt < 19 && is_lock_conflict(&e) => {
                     tokio::time::sleep(Duration::from_millis(5 * (attempt + 1))).await;
                 }
@@ -239,14 +265,37 @@ where
         status: PendingStatus,
         result: CallResult,
         by: Option<&str>,
+        finish: Option<&Claim>,
     ) -> Result<CloseResult> {
         let mut c = self.conn().await?;
         let id = id.to_string();
         let by = by.map(str::to_string);
+        let finish = finish.map(|c| (c.task_id.clone(), c.lease_id.to_string()));
         let out = c
             .transaction::<_, diesel::result::Error, _>(|conn| {
                 Box::pin(async move {
                     let now = ms(Utc::now());
+                    // A durable child's end (T5822): its queue entry is
+                    // finished with its parent's call, or neither is.
+                    if let Some((task_id, lease_id)) = &finish {
+                        let n = diesel::update(
+                            task_queue::table
+                                .filter(task_queue::id.eq(task_id))
+                                .filter(task_queue::lease_id.eq(lease_id)),
+                        )
+                        .set((
+                            task_queue::ready_at.eq(None::<i64>),
+                            task_queue::waiting_on.eq(None::<String>),
+                            task_queue::lease_owner.eq(None::<String>),
+                            task_queue::lease_until.eq(None::<i64>),
+                            task_queue::lease_id.eq(None::<String>),
+                        ))
+                        .execute(conn)
+                        .await?;
+                        if n != 1 {
+                            return Ok(CloseResult::LeaseLost);
+                        }
+                    }
                     let row: Option<PendingCallRow> = pending_calls::table
                         .filter(pending_calls::id.eq(&id))
                         .select(PendingCallRow::as_select())
@@ -254,11 +303,16 @@ where
                         .await
                         .optional()?;
                     let Some(row) = row else {
-                        return Ok(CompleteOutcome::NotFound);
+                        return Ok(CloseResult::Done(CompleteOutcome::NotFound));
                     };
                     let current = PendingStatus::parse(&row.status);
                     if current != PendingStatus::Pending {
-                        return Ok(settled_outcome(current, &row.result, status, &result));
+                        return Ok(CloseResult::Done(settled_outcome(
+                            current,
+                            &row.result,
+                            status,
+                            &result,
+                        )));
                     }
                     // Lock the task row before touching its calls (T6086), the
                     // same order as `park`: completions of one task then run one
@@ -299,12 +353,12 @@ where
                             .select(PendingCallRow::as_select())
                             .first(conn)
                             .await?;
-                        return Ok(settled_outcome(
+                        return Ok(CloseResult::Done(settled_outcome(
                             PendingStatus::parse(&row.status),
                             &row.result,
                             status,
                             &result,
-                        ));
+                        )));
                     }
                     if status != PendingStatus::Canceled {
                         let left: i64 = pending_calls::table
@@ -331,15 +385,15 @@ where
                             .await?;
                         }
                     }
-                    Ok(match status {
+                    Ok(CloseResult::Done(match status {
                         PendingStatus::Expired => CompleteOutcome::Expired,
                         _ => CompleteOutcome::Completed,
-                    })
+                    }))
                 })
             })
             .await
             .map_err(|e| anyhow!("close pending call: {e}"))?;
-        Ok(CloseResult::Done(out))
+        Ok(out)
     }
 }
 
@@ -805,6 +859,68 @@ where
         self.close_call(id, status, result, None).await
     }
 
+    async fn complete_finishing(
+        &self,
+        id: &str,
+        result: CallResult,
+        by: &str,
+        finish: &Claim,
+    ) -> Result<Option<CompleteOutcome>> {
+        match self
+            .close_call_finishing(id, PendingStatus::Completed, result, Some(by), Some(finish))
+            .await?
+        {
+            Some(o) => Ok(Some(o)),
+            None => Err(anyhow!("lease lost for task {}", finish.task_id)),
+        }
+    }
+
+    async fn list_sub_agent_calls_to_reconcile(&self, limit: usize) -> Result<Vec<PendingCall>> {
+        #[derive(QueryableByName)]
+        struct IdRow {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            id: String,
+        }
+        // The call's own child (`request.child_task_id`, under the call's
+        // task) ended and no worker holds or will run it. Only that child:
+        // a parent with another child that ended never fills the batch.
+        #[cfg(feature = "sqlite")]
+        const CHILD_OF_CALL: &str = "json_extract(pc.request, '$.child_task_id')";
+        #[cfg(not(feature = "sqlite"))]
+        const CHILD_OF_CALL: &str = "((pc.request)::jsonb ->> 'child_task_id')";
+        let sql = format!(
+            "SELECT pc.id AS id FROM pending_calls pc \
+              WHERE pc.status = 'pending' AND pc.kind = 'sub_agent' \
+                AND EXISTS ( \
+                    SELECT 1 FROM tasks t \
+                     WHERE t.id = {CHILD_OF_CALL} \
+                       AND t.parent_task_id = pc.task_id \
+                       AND t.status IN ('completed', 'failed', 'canceled') \
+                       AND t.lease_id IS NULL AND t.ready_at IS NULL \
+                ) \
+              ORDER BY pc.created_at ASC, pc.id ASC \
+              LIMIT $1"
+        );
+        let mut c = self.conn().await?;
+        let ids: Vec<IdRow> = diesel::sql_query(sql)
+            .bind::<diesel::sql_types::BigInt, _>(limit as i64)
+            .load(&mut c)
+            .await
+            .context("failed to list sub-agent calls to reconcile")?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = ids.into_iter().map(|r| r.id).collect();
+        let rows: Vec<PendingCallRow> = pending_calls::table
+            .filter(pending_calls::id.eq_any(&ids))
+            .filter(pending_calls::status.eq("pending"))
+            .order((pending_calls::created_at.asc(), pending_calls::id.asc()))
+            .select(PendingCallRow::as_select())
+            .load(&mut c)
+            .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
     async fn get(&self, id: &str) -> Result<Option<PendingCall>> {
         let mut c = self.conn().await?;
         Ok(pending_calls::table
@@ -843,6 +959,93 @@ where
         let mut c = self.conn().await?;
         let rows: Vec<PendingCallRow> = pending_calls::table
             .filter(pending_calls::thread_id.eq(thread_id))
+            .filter(pending_calls::status.eq("pending"))
+            .order((pending_calls::created_at.asc(), pending_calls::id.asc()))
+            .select(PendingCallRow::as_select())
+            .load(&mut c)
+            .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn list_pending_in_tree(
+        &self,
+        root_task_id: &str,
+        workspace_id: Option<&str>,
+        max_depth: u32,
+    ) -> Result<Vec<PendingCall>> {
+        #[derive(QueryableByName)]
+        struct IdRow {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            id: String,
+        }
+        // The tree by `parent_task_id`, bounded by depth; the calls of its
+        // tasks in the workspace only.
+        // Every task of the tree is of the workspace too (its stored run
+        // inputs name it), not only the calls: the walk never crosses into
+        // another workspace's tasks.
+        // Numbered placeholders: `?N` on sqlite (a `$N` there is a named
+        // parameter, numbered by first use, and the workspace's is used
+        // before the depth's), `$N` on Postgres.
+        #[cfg(feature = "sqlite")]
+        const TASK_WS: &str = "json_extract(t.run_inputs, '$.principal.workspace_id')";
+        #[cfg(feature = "sqlite")]
+        const WS: &str = "?3";
+        #[cfg(feature = "sqlite")]
+        const P1: &str = "?1";
+        #[cfg(feature = "sqlite")]
+        const P2: &str = "?2";
+        #[cfg(not(feature = "sqlite"))]
+        const TASK_WS: &str = "((t.run_inputs)::jsonb -> 'principal' ->> 'workspace_id')";
+        #[cfg(not(feature = "sqlite"))]
+        const WS: &str = "$3";
+        #[cfg(not(feature = "sqlite"))]
+        const P1: &str = "$1";
+        #[cfg(not(feature = "sqlite"))]
+        const P2: &str = "$2";
+        let (call_ws, task_ws) = if workspace_id.is_some() {
+            (
+                format!("pc.workspace_id = {WS}"),
+                format!("{TASK_WS} = {WS}"),
+            )
+        } else {
+            (
+                "pc.workspace_id IS NULL".to_string(),
+                format!("{TASK_WS} IS NULL"),
+            )
+        };
+        let sql = format!(
+            "WITH RECURSIVE tree(id, depth) AS ( \
+                 SELECT t.id, 0 FROM tasks t WHERE t.id = {P1} AND {task_ws} \
+                 UNION ALL \
+                 SELECT t.id, tree.depth + 1 FROM tasks t \
+                   JOIN tree ON t.parent_task_id = tree.id \
+                  WHERE tree.depth < {P2} AND {task_ws} \
+             ) \
+             SELECT pc.id AS id FROM pending_calls pc \
+               JOIN tree ON pc.task_id = tree.id \
+              WHERE pc.status = 'pending' AND {call_ws} \
+              ORDER BY pc.created_at ASC, pc.id ASC"
+        );
+        let mut c = self.conn().await?;
+        let query = diesel::sql_query(sql)
+            .bind::<diesel::sql_types::Text, _>(root_task_id)
+            .bind::<diesel::sql_types::Integer, _>(max_depth as i32);
+        let ids: Vec<IdRow> = match workspace_id {
+            Some(ws) => {
+                query
+                    .bind::<diesel::sql_types::Text, _>(ws)
+                    .load(&mut c)
+                    .await
+            }
+            None => query.load(&mut c).await,
+        }
+        .context("failed to list the tree's pending calls")?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<String> = ids.into_iter().map(|r| r.id).collect();
+        let rows: Vec<PendingCallRow> = pending_calls::table
+            .filter(pending_calls::id.eq_any(&ids))
             .filter(pending_calls::status.eq("pending"))
             .order((pending_calls::created_at.asc(), pending_calls::id.asc()))
             .select(PendingCallRow::as_select())

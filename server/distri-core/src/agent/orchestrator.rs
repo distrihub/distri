@@ -2017,9 +2017,23 @@ impl AgentOrchestrator {
     pub fn spawn_task_relay(
         &self,
         task_id: String,
+        event_rx: tokio::sync::mpsc::Receiver<distri_types::AgentEvent>,
+        owner: RelayOwner,
+    ) {
+        self.spawn_task_relay_also(task_id, None, event_rx, owner)
+    }
+
+    /// [`Self::spawn_task_relay`] that also publishes every event on
+    /// `also_to`'s topic: a durable sub-agent's root, whose stream follows
+    /// the whole tree (T5822). Only `task_id`'s own terminal event ends it.
+    pub fn spawn_task_relay_also(
+        &self,
+        task_id: String,
+        also_to: Option<String>,
         mut event_rx: tokio::sync::mpsc::Receiver<distri_types::AgentEvent>,
         owner: RelayOwner,
     ) {
+        let also_to = also_to.filter(|t| t != &task_id);
         let runtime = self.runtime.clone();
         let executor = Arc::new(self.clone());
         let thread_store = self.stores.thread_store.clone();
@@ -2081,6 +2095,9 @@ impl AgentOrchestrator {
                 // listens — without feeding the loop. The envelope still
                 // carries `event.task_id = child_task_id` so consumers
                 // route per-task correctly.
+                if let Some(root) = &also_to {
+                    let _ = runtime.broadcaster().publish(root, event.clone()).await;
+                }
                 let _ = runtime.broadcaster().publish(&task_id, event).await;
 
                 if is_terminal {

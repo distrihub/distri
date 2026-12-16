@@ -1135,6 +1135,22 @@ impl distri_types::PendingCallStore for HidingCalls {
     async fn list_pending_for_thread(&self, thread_id: &str) -> anyhow::Result<Vec<PendingCall>> {
         self.inner.list_pending_for_thread(thread_id).await
     }
+    async fn list_pending_in_tree(
+        &self,
+        root_task_id: &str,
+        workspace_id: Option<&str>,
+        max_depth: u32,
+    ) -> anyhow::Result<Vec<PendingCall>> {
+        self.inner
+            .list_pending_in_tree(root_task_id, workspace_id, max_depth)
+            .await
+    }
+    async fn list_sub_agent_calls_to_reconcile(
+        &self,
+        limit: usize,
+    ) -> anyhow::Result<Vec<PendingCall>> {
+        self.inner.list_sub_agent_calls_to_reconcile(limit).await
+    }
     async fn expire_due(&self, now: chrono::DateTime<Utc>) -> anyhow::Result<Vec<PendingCall>> {
         self.inner.expire_due(now).await
     }

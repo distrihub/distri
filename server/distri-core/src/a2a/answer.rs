@@ -138,13 +138,9 @@ impl AgentOrchestrator {
             return Vec::new();
         };
         let mut calls: Vec<WaitingCall> = Vec::new();
-        if let Some(durable) = &self.durable {
-            for c in durable
-                .pending_calls
-                .list_pending(task_id)
-                .await
-                .unwrap_or_default()
-            {
+        if self.durable.is_some() {
+            // Its own calls and its durable sub-agents' (T5822).
+            for c in self.tree_client_calls(task_id).await.unwrap_or_default() {
                 if !matches!(
                     c.kind,
                     distri_types::PendingCallKind::ClientTool

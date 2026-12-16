@@ -711,6 +711,9 @@ pub async fn execute_tool_calls_with_timeout(
     // BEFORE the ToolCalls event (a client claims it as soon as it sees the
     // event). Nothing waits in memory: the step parks.
     let durable = context.durable.clone().filter(|_| !context.dry_run);
+    // Durable `invoke_agent` (wait) calls running as durable children
+    // (T5822): tool call id -> child task id.
+    let mut sub_agents: HashMap<String, String> = HashMap::new();
     if let Some(d) = &durable {
         let deadline_secs = d
             .deadline_secs
@@ -783,6 +786,19 @@ pub async fn execute_tool_calls_with_timeout(
                     )));
                 }
                 pending.push(tool_call.tool_call_id.clone());
+            } else if let Some(child) = match tool.get_name().as_str() {
+                crate::durable::sub_agent::INVOKE_AGENT_TOOL => {
+                    context
+                        .get_orchestrator()?
+                        .clone()
+                        .start_durable_sub_agent(&context, tool_call)
+                        .await?
+                }
+                _ => None,
+            } {
+                // A durable child: the step waits on its `SubAgent` call.
+                pending.push(tool_call.tool_call_id.clone());
+                sub_agents.insert(tool_call.tool_call_id.clone(), child);
             } else if tool.replay_safe() {
                 replay_safe.push(tool_call.tool_call_id.clone());
             }
@@ -863,6 +879,7 @@ pub async fn execute_tool_calls_with_timeout(
         tool_tuples.len().max(1)
     };
     let semaphore = Arc::new(tokio::sync::Semaphore::new(max_parallel));
+    let sub_agents = Arc::new(sub_agents);
 
     let results = futures::future::join_all(tool_tuples.iter().map(|tuple| {
         let context = context.clone();
@@ -871,6 +888,7 @@ pub async fn execute_tool_calls_with_timeout(
         let pending_receivers = pending_receivers.clone();
         let semaphore = semaphore.clone();
         let durable = durable.clone();
+        let sub_agents = sub_agents.clone();
         async move {
             // Hold a permit for the duration of this tool's execution. With
             // `max_parallel == 1` (a batch containing a mutating tool) this
@@ -943,6 +961,25 @@ pub async fn execute_tool_calls_with_timeout(
                         input: tool_call.input.clone(),
                     })
                     .await;
+                return ToolResultWithSkip::Skip {
+                    tool_call_id: tool_call.tool_call_id.clone(),
+                    reason: "pending".to_string(),
+                };
+            }
+
+            if let Some(child) = sub_agents.get(&tool_call.tool_call_id) {
+                // A durable child runs it; the step parks on its call.
+                context
+                    .emit(AgentEventType::ToolExecutionStart {
+                        step_id: step_id.clone(),
+                        tool_call_id: tool_call.tool_call_id.clone(),
+                        tool_call_name: tool_call.tool_name.clone(),
+                        input: tool_call.input.clone(),
+                    })
+                    .await;
+                if let Ok(orch) = context.get_orchestrator() {
+                    orch.clone().kick_durable_child(child).await;
+                }
                 return ToolResultWithSkip::Skip {
                     tool_call_id: tool_call.tool_call_id.clone(),
                     reason: "pending".to_string(),
