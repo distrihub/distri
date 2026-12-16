@@ -1222,6 +1222,15 @@ pub trait SecretStore: Send + Sync {
     async fn create(&self, secret: NewSecret) -> anyhow::Result<SecretRecord>;
     async fn update(&self, key: &str, value: &str) -> anyhow::Result<SecretRecord>;
     async fn delete(&self, key: &str) -> anyhow::Result<()>;
+
+    /// Whether this store keeps allowed hosts for its secrets (T7145). When
+    /// it does, a provider key it lacks is not taken from the process
+    /// environment for an endpoint other than the provider's default: the
+    /// operator's own key never goes where a member pointed a model. The
+    /// standalone server's stores keep no lists and behave as before.
+    fn keeps_host_lists(&self) -> bool {
+        false
+    }
 }
 
 // ========== Provider Store ==========

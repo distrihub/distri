@@ -88,7 +88,9 @@ impl SecretResolver {
     /// (T7145). A key from the secret store goes only where
     /// [`ModelProvider::check_key_destination`] allows; otherwise this is
     /// the refusal, never the value. A process env var (the operator's own)
-    /// is used as before. Empty when neither has it.
+    /// is used as before, except that a store which keeps host lists
+    /// ([`SecretStore::keeps_host_lists`]) allows it only at the provider's
+    /// default endpoint. Empty when neither has it.
     pub async fn resolve_provider_key(
         &self,
         provider: &ModelProvider,
@@ -101,6 +103,9 @@ impl SecretResolver {
                     .await
                     .map_err(AgentError::InvalidConfiguration)?;
                 return Ok(record.value);
+            }
+            if store.keeps_host_lists() && !provider.at_default_endpoint() {
+                return Ok(String::new());
             }
         }
         Ok(std::env::var(key).unwrap_or_default())
