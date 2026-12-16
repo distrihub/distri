@@ -1579,7 +1579,7 @@ async fn s27_duplicate_conflict_and_not_found() {
         .complete_tool_call("nope", pick_result("nope", "a"))
         .await;
     let err = missing.unwrap_err();
-    assert_eq!(err.http_status(), 400);
+    assert_eq!(err.http_status(), 404);
     assert!(err
         .to_string()
         .contains("No pending external tool execution found"));
@@ -3175,4 +3175,151 @@ async fn t5822_d_canceling_the_sub_agent_resumes_the_parent() {
     assert_eq!(status(&h, &child).await, TaskStatus::Canceled);
     wait_status(&h, &root, TaskStatus::Completed).await;
     assert!(tool_result_text(&h.llm.seen(3), "call_sub").contains("canceled"));
+}
+
+/// T5822 (review): the child ended, then the server died before its
+/// parent's `SubAgent` call was completed (the two writes of a store
+/// without one transaction for both). One tick settles the call from the
+/// child's end state and wakes the parent, which completes; the next tick
+/// finds nothing.
+#[tokio::test]
+async fn t5822_e_a_tick_settles_a_call_an_ended_child_left_open() {
+    use distri_types::{PendingCallStore, RunQueue};
+    let h = harness(
+        ScriptedLlm::new(vec![
+            invoke("pick"),
+            call("call_pick", "pick", json!({})),
+            final_answer("parent: done"),
+        ]),
+        Opts::default(),
+    )
+    .await;
+    let (_root_id, _frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    // The first write only: the child ended (its calls closed, out of the
+    // queue, status completed); the parent's call is still open.
+    h.store.cancel_for_task(&child).await.unwrap();
+    h.store.cancel(&child).await.unwrap();
+    h.orch
+        .stores
+        .task_store
+        .update_task_status(&child, TaskStatus::Completed)
+        .await
+        .unwrap();
+    assert_eq!(
+        h.store.get("call_sub").await.unwrap().unwrap().status,
+        PendingStatus::Pending
+    );
+    let report = h
+        .worker
+        .as_ref()
+        .unwrap()
+        .tick(chrono::Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(report.settled, vec![root.clone()], "{report:?}");
+    let sub = h.store.get("call_sub").await.unwrap().unwrap();
+    assert_eq!(sub.status, PendingStatus::Completed);
+    assert_eq!(sub.completed_by.as_deref(), Some("sub_agent"));
+    wait_status(&h, &root, TaskStatus::Completed).await;
+    let report = h
+        .worker
+        .as_ref()
+        .unwrap()
+        .tick(chrono::Utc::now())
+        .await
+        .unwrap();
+    assert!(report.settled.is_empty(), "{report:?}");
+}
+
+/// T5822 (review): a parent that fails cancels the children it waits on:
+/// the child and its call are canceled, nothing is woken.
+#[tokio::test]
+async fn t5822_f_a_failed_parent_cancels_its_sub_agent() {
+    use distri_types::PendingCallStore;
+    let h = harness(
+        ScriptedLlm::new(vec![invoke("pick"), call("call_pick", "pick", json!({}))]),
+        Opts::default(),
+    )
+    .await;
+    let (_root_id, _frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    crate::durable::worker::fail_task(&h.orch, &root, "boom", None).await;
+    assert_eq!(status(&h, &root).await, TaskStatus::Failed);
+    assert_eq!(status(&h, &child).await, TaskStatus::Canceled);
+    for id in ["call_pick", "call_sub"] {
+        assert_eq!(
+            h.store.get(id).await.unwrap().unwrap().status,
+            PendingStatus::Canceled,
+            "{id}"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for id in [&root, &child] {
+        assert!(
+            h.store.get_entry_sync(id).unwrap().ready_at.is_none(),
+            "{id} not woken"
+        );
+    }
+    assert_eq!(h.llm.calls(), 2, "nothing resumed");
+}
+
+/// T5822 (review): the child's id is derived from the parent's task and
+/// the call, and a re-run of the step (a crash after the child was made,
+/// before the parent parked) finds that child: no second child, and the
+/// child, parked on its client, is not woken.
+#[tokio::test]
+async fn t5822_g_a_replayed_step_does_not_spawn_twice() {
+    use distri_types::RunQueue;
+    let h = harness(
+        ScriptedLlm::new(vec![invoke("pick"), call("call_pick", "pick", json!({}))]),
+        Opts::default(),
+    )
+    .await;
+    let (_root_id, _frames) = start(&h, "go").await;
+    let (root, child) = parked_tree(&h.store).await;
+    assert_eq!(
+        child,
+        crate::durable::sub_agent::child_task_id_for(&root, "call_sub")
+    );
+
+    let inputs = h.store.get_inputs(&root).await.unwrap().unwrap();
+    let mut ctx = crate::durable::context_from_inputs(h.orch.clone(), &root, &inputs);
+    ctx.durable = Some(Arc::new(crate::durable::DurableRun::new(
+        distri_types::durable::Claim {
+            task_id: root.clone(),
+            workspace_id: None,
+            lease_id: uuid::Uuid::new_v4(),
+            attempt: 0,
+            worker: "replay".into(),
+            lease_ms: 30_000,
+        },
+        h.orch.durable.clone().unwrap(),
+        crate::durable::SegmentKind::Resume,
+        Default::default(),
+    )));
+    let tool_call = invoke("pick").tool_calls.into_iter().next().unwrap();
+    let again = h
+        .orch
+        .start_durable_sub_agent(&Arc::new(ctx), &tool_call)
+        .await
+        .unwrap();
+    assert_eq!(again.as_deref(), Some(child.as_str()), "the same child");
+    let children = h
+        .orch
+        .stores
+        .task_store
+        .list_descendant_tasks(&root)
+        .await
+        .unwrap();
+    assert_eq!(
+        children.iter().filter(|t| t.id != root).count(),
+        1,
+        "{children:?}"
+    );
+    let e = h.store.get_entry_sync(&child).unwrap();
+    assert!(
+        e.ready_at.is_none() && e.waiting_on.is_some(),
+        "the parked child is not woken: {e:?}"
+    );
 }

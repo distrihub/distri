@@ -42,7 +42,9 @@ pub enum CompleteToolError {
     /// 400: the answer does not fit the question or approval it answers.
     #[error("{0}")]
     Invalid(String),
-    /// 400 with the legacy "No pending external tool execution found" text.
+    /// 404 (with the legacy "No pending external tool execution found"
+    /// text): no such call, or one the caller may not see; the two are not
+    /// told apart.
     #[error("{}", not_found_message(.0))]
     NotFound(String),
     #[error("{0}")]
@@ -69,6 +71,7 @@ impl CompleteToolError {
             | CompleteToolError::Expired(_)
             | CompleteToolError::Closed(_) => 409,
             CompleteToolError::NotAPerson(_) => 403,
+            CompleteToolError::NotFound(_) => 404,
             _ => 400,
         }
     }

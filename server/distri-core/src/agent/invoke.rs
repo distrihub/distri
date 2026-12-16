@@ -668,6 +668,7 @@ impl AgentOrchestrator {
                     &task.id,
                     None,
                     crate::durable::sub_agent::ChildEnd::Canceled,
+                    None,
                 )
                 .await;
             }

@@ -18,14 +18,26 @@
 //! any end state, [`AgentOrchestrator::settle_sub_agent_parent`] completes the
 //! parent's call with the child's result or failure, which wakes the parent.
 //!
+//! The child's end and its parent's call are written in one transaction
+//! where the store has one ([`PendingCallStore::complete_finishing`]); the
+//! worker's tick reconciles any call a child left open (a crash between two
+//! writes, a store without transactions): [`AgentOrchestrator::reconcile_sub_agents`].
+//!
+//! The child's task id is derived from the parent's task id and the call
+//! id, so a step re-run after a crash finds the child it made, never a
+//! second one.
+//!
 //! A cancel cascades through `parent_task_id` (`cancel_task`); only the top of
-//! a canceled subtree completes its (live) parent's call.
+//! a canceled subtree completes its (live) parent's call. A parent that fails
+//! cancels the children it waits on.
 //!
 //! Non-durable runs are unchanged: their sub-agents run inline.
 
 use std::sync::Arc;
 
-use distri_types::durable::{CallResult, CompleteOutcome, NewPendingCall, PendingCall, RunInputs};
+use distri_types::durable::{
+    CallResult, Claim, CompleteOutcome, NewPendingCall, PendingCall, RunInputs,
+};
 use distri_types::invocation::{AgentResult, InvocationResult, Join};
 use distri_types::stores::CreateTaskInput;
 use distri_types::{Message, Part, PendingCallKind, TaskStatus, ToolCall, ToolResponse};
@@ -41,6 +53,20 @@ pub const INVOKE_AGENT_TOOL: &str = "invoke_agent";
 
 /// Who answers a `SubAgent` call: the engine, never a client.
 const COMPLETED_BY: &str = "sub_agent";
+
+/// How many open `SubAgent` calls one tick reconciles at most.
+const RECONCILE_BATCH: usize = 100;
+
+/// The durable child's task id for call `call_id` of task `parent_task_id`:
+/// the same on every re-run of the step (T5822).
+pub fn child_task_id_for(parent_task_id: &str, call_id: &str) -> String {
+    const NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x6a1f_4c2e_9b0d_4e57_8f3a_d5c1_2b7e_9a40);
+    uuid::Uuid::new_v5(
+        &NAMESPACE,
+        format!("{parent_task_id}\u{1f}{call_id}").as_bytes(),
+    )
+    .to_string()
+}
 
 /// How a durable child ended.
 #[derive(Debug, Clone)]
@@ -143,12 +169,13 @@ impl AgentOrchestrator {
         let inherited = self.parent_tools_for_inheritance(ctx).await;
         let resolved = ResolvedTarget::from_target(&target, inherited);
         let origin = origin_for(&invocation, &target);
-        let Ok(child) = self.child_context(&resolved, &origin, ctx).await else {
+        let Ok(mut child) = self.child_context(&resolved, &origin, ctx).await else {
             return Ok(None);
         };
+        let call_id = tool_call.tool_call_id.clone();
+        child.task_id = child_task_id_for(&ctx.task_id, &call_id);
         let invocation_blob = serde_json::to_value(&invocation)
             .map_err(|e| AgentError::Session(format!("failed to serialize invocation: {e}")))?;
-        let call_id = tool_call.tool_call_id.clone();
         let child_task_id = child.task_id.clone();
 
         // The parent's wait first: a child that ends at once always finds it.
@@ -183,23 +210,40 @@ impl AgentOrchestrator {
             &call_id,
             target.message.clone(),
         );
+        // Idempotent: a re-run of this step (a crash before the parent
+        // parked) finds the child it made and goes on from where it was.
         let started: anyhow::Result<()> = async {
-            self.stores
+            let rq = &durable.runtime.run_queue;
+            if self
+                .stores
                 .task_store
-                .create_task(
-                    CreateTaskInput::local(&child.thread_id)
-                        .with_id(&child_task_id)
-                        .with_status(TaskStatus::Running)
-                        .with_parent(&ctx.task_id)
-                        .with_invocation(invocation_blob),
-                )
-                .await?;
-            durable
-                .runtime
-                .run_queue
-                .put_inputs(&child_task_id, &inputs)
-                .await?;
-            durable.runtime.run_queue.wake(&child_task_id, None).await?;
+                .get_task(&child_task_id)
+                .await?
+                .is_none()
+            {
+                self.stores
+                    .task_store
+                    .create_task(
+                        CreateTaskInput::local(&child.thread_id)
+                            .with_id(&child_task_id)
+                            .with_status(TaskStatus::Running)
+                            .with_parent(&ctx.task_id)
+                            .with_invocation(invocation_blob),
+                    )
+                    .await?;
+            }
+            if rq.get_inputs(&child_task_id).await?.is_none() {
+                rq.put_inputs(&child_task_id, &inputs).await?;
+            }
+            // Never started a segment: ready it (again). One that did runs,
+            // waits or ended on its own; a wake would cut its wait short.
+            let started = rq
+                .get_state(&child_task_id)
+                .await?
+                .is_some_and(|s| s.segments > 0);
+            if !started {
+                rq.wake(&child_task_id, None).await?;
+            }
             Ok(())
         }
         .await;
@@ -248,34 +292,61 @@ impl AgentOrchestrator {
         let _ = durable.notifier.publish(child_task_id).await;
     }
 
-    /// A durable child ended: complete its parent's `SubAgent` call with the
-    /// result (or the failure), which wakes the parent. Nothing for a task
-    /// that is not a durable child, or whose parent was canceled with it.
+    /// A durable task ended: finish its `claim` (when it holds one) and, for
+    /// a durable child, complete its parent's `SubAgent` call with the result
+    /// (or the failure), which wakes the parent. Both in one transaction
+    /// where the store has one; else the finish first, and a crash before the
+    /// call is completed is the tick's to reconcile. No call to complete for
+    /// a task that is not a durable child, or whose parent ended already (a
+    /// parent canceled with it, or one that failed and canceled it).
     /// `inputs`: the child's, when the caller has them.
     pub(crate) async fn settle_sub_agent_parent(
         &self,
         task_id: &str,
         inputs: Option<&RunInputs>,
         end: ChildEnd,
+        finish: Option<&Claim>,
     ) {
         let Some(durable) = self.durable.clone() else {
             return;
+        };
+        let finish_alone = || {
+            let rq = durable.run_queue.clone();
+            async move {
+                if let Some(claim) = finish {
+                    let _ = rq.finish(claim).await;
+                }
+            }
         };
         let inputs = match inputs {
             Some(i) => i.clone(),
             None => match durable.run_queue.get_inputs(task_id).await {
                 Ok(Some(i)) => i,
-                _ => return,
+                _ => return finish_alone().await,
             },
         };
         let (Some(call_id), Some(parent_id)) = (
             inputs.parent_call_id.clone(),
             inputs.principal.parent_task_id.clone(),
         ) else {
-            return;
+            return finish_alone().await;
         };
         if let Ok(Some(parent)) = self.stores.task_store.get_task(&parent_id).await {
-            if parent.status == TaskStatus::Canceled {
+            if matches!(
+                parent.status,
+                TaskStatus::Canceled | TaskStatus::Failed | TaskStatus::Completed
+            ) {
+                finish_alone().await;
+                // Nothing to resume: close the call (it wakes nothing) so it
+                // is never reconciled again.
+                let _ = durable
+                    .pending_calls
+                    .close(
+                        &call_id,
+                        distri_types::PendingStatus::Canceled,
+                        CallResult::canceled("the parent run ended"),
+                    )
+                    .await;
                 return;
             }
         }
@@ -308,15 +379,28 @@ impl AgentOrchestrator {
             ))],
         };
         let response = ToolResponse::from_parts(call_id.clone(), INVOKE_AGENT_TOOL.into(), parts);
-        match durable
-            .pending_calls
-            .complete(
-                &call_id,
-                CallResult::from_tool_response(&response),
-                COMPLETED_BY,
-            )
-            .await
-        {
+        let result = CallResult::from_tool_response(&response);
+        let together = match finish {
+            Some(claim) => durable
+                .pending_calls
+                .complete_finishing(&call_id, result.clone(), COMPLETED_BY, claim)
+                .await
+                .transpose(),
+            None => None,
+        };
+        let outcome = match together {
+            Some(outcome) => outcome,
+            None => {
+                // No shared transaction: the child's end first, then the
+                // call (a crash in between: the tick reconciles it).
+                finish_alone().await;
+                durable
+                    .pending_calls
+                    .complete(&call_id, result, COMPLETED_BY)
+                    .await
+            }
+        };
+        match outcome {
             Ok(CompleteOutcome::Completed) => {
                 let _ = durable.notifier.publish(&parent_id).await;
             }
@@ -327,6 +411,115 @@ impl AgentOrchestrator {
                 tracing::warn!(task_id, call_id, error = %e, "failed to settle the sub-agent's parent call");
             }
         }
+    }
+
+    /// Complete the open `SubAgent` calls whose child ended without settling
+    /// them (a crash between the child's end and its parent's call, a store
+    /// without transactions, a cancel cut short) from the child's end state,
+    /// and wake their parents. A child a worker holds or will run is left to
+    /// it. Returns the parents woken. Run by the worker's tick (T5822).
+    pub async fn reconcile_sub_agents(&self) -> anyhow::Result<Vec<String>> {
+        let Some(durable) = self.durable.clone() else {
+            return Ok(Vec::new());
+        };
+        let calls = durable
+            .pending_calls
+            .list_sub_agent_calls_to_reconcile(RECONCILE_BATCH)
+            .await?;
+        let mut woken = Vec::new();
+        for call in calls {
+            let Some(child_id) = call.request.get("child_task_id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Ok(Some(child)) = self.stores.task_store.get_task(child_id).await else {
+                continue;
+            };
+            // Only the call's own child, ended, and that no worker holds or
+            // will run (its end and its parent's call may still be on the
+            // way).
+            let idle = match durable.run_queue.get_entry(child_id).await {
+                Ok(Some(e)) => e.lease_id.is_none() && e.ready_at.is_none(),
+                Ok(None) => true,
+                Err(_) => false,
+            };
+            let end = match child.status {
+                TaskStatus::Completed => ChildEnd::Finished {
+                    content: self.child_answer(&child.thread_id, child_id).await,
+                },
+                TaskStatus::Failed => ChildEnd::Failed("the run ended in failure".to_string()),
+                TaskStatus::Canceled => ChildEnd::Canceled,
+                _ => continue,
+            };
+            if !idle || child.parent_task_id.as_deref() != Some(call.task_id.as_str()) {
+                continue;
+            }
+            let inputs = match durable.run_queue.get_inputs(child_id).await {
+                Ok(Some(i)) if i.parent_call_id.as_deref() == Some(call.id.as_str()) => i,
+                _ => continue,
+            };
+            tracing::warn!(
+                parent_task_id = %call.task_id,
+                child_task_id = child_id,
+                call_id = %call.id,
+                "durable tick: settling a sub-agent call its ended child left open"
+            );
+            self.settle_sub_agent_parent(child_id, Some(&inputs), end, None)
+                .await;
+            if durable
+                .pending_calls
+                .get(&call.id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.status != distri_types::PendingStatus::Pending)
+            {
+                woken.push(call.task_id.clone());
+            }
+        }
+        woken.sort();
+        woken.dedup();
+        Ok(woken)
+    }
+
+    /// A child's answer from its history: its last assistant text, if any
+    /// (the reconcile path; a live end passes its `final` result).
+    async fn child_answer(&self, thread_id: &str, task_id: &str) -> serde_json::Value {
+        let Ok(history) = self.stores.task_store.get_history(thread_id, None).await else {
+            return serde_json::Value::Null;
+        };
+        history
+            .into_iter()
+            .filter(|(row, _)| row.id == task_id)
+            .flat_map(|(_, msgs)| msgs)
+            .filter_map(|m| match m {
+                distri_types::TaskMessage::Message(m)
+                    if m.role == distri_types::MessageRole::Assistant =>
+                {
+                    m.as_text().filter(|t| !t.trim().is_empty())
+                }
+                _ => None,
+            })
+            .next_back()
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    /// A durable task failed: cancel its open calls and the durable children
+    /// it waits on (their ends then wake nothing).
+    pub(crate) async fn cancel_sub_agents_of_failed(&self, task_id: &str) {
+        let Some(durable) = self.durable.clone() else {
+            return;
+        };
+        let open = durable
+            .pending_calls
+            .list_pending(task_id)
+            .await
+            .unwrap_or_default();
+        if !open.iter().any(|c| c.kind == PendingCallKind::SubAgent) {
+            return;
+        }
+        let _ = durable.pending_calls.cancel_for_task(task_id).await;
+        self.cancel_sub_agents_of(&open).await;
     }
 
     /// The root of a durable task's tree (itself for a root, or a task that

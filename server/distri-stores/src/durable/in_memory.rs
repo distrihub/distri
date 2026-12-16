@@ -449,6 +449,62 @@ impl PendingCallStore for InMemoryDurableStore {
         Ok(self.lock().close_call(id, status, result, None, Utc::now()))
     }
 
+    async fn complete_finishing(
+        &self,
+        id: &str,
+        result: CallResult,
+        by: &str,
+        finish: &Claim,
+    ) -> anyhow::Result<Option<CompleteOutcome>> {
+        // One lock: the child's finish and its parent's call together.
+        let mut inner = self.lock();
+        match inner.entries.get_mut(&finish.task_id) {
+            Some(e) if e.holds(finish) => {
+                e.release();
+                e.ready_at = None;
+                e.waiting_on = None;
+            }
+            _ => anyhow::bail!("lease lost for task {}", finish.task_id),
+        }
+        Ok(Some(inner.close_call(
+            id,
+            PendingStatus::Completed,
+            result,
+            Some(by),
+            Utc::now(),
+        )))
+    }
+
+    /// No task statuses here: every pending `SubAgent` call whose child
+    /// (`request.child_task_id`) is neither leased nor ready (the caller
+    /// checks the child's status).
+    async fn list_sub_agent_calls_to_reconcile(
+        &self,
+        limit: usize,
+    ) -> anyhow::Result<Vec<PendingCall>> {
+        let inner = self.lock();
+        let now = Utc::now();
+        let idle = |c: &PendingCall| {
+            c.request
+                .get("child_task_id")
+                .and_then(|v| v.as_str())
+                .and_then(|child| inner.entries.get(child))
+                .is_some_and(|e| !e.leased(now) && e.ready_at.is_none())
+        };
+        Ok(inner
+            .order
+            .iter()
+            .filter_map(|id| inner.calls.get(id))
+            .filter(|c| {
+                c.status == PendingStatus::Pending
+                    && c.kind == distri_types::PendingCallKind::SubAgent
+                    && idle(c)
+            })
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
     async fn get(&self, id: &str) -> anyhow::Result<Option<PendingCall>> {
         Ok(self.lock().calls.get(id).cloned())
     }
@@ -493,6 +549,11 @@ impl PendingCallStore for InMemoryDurableStore {
         max_depth: u32,
     ) -> anyhow::Result<Vec<PendingCall>> {
         let inner = self.lock();
+        // Every task of the tree is of the workspace (its inputs name it).
+        let in_ws = |e: &Entry| e.workspace_id().as_deref() == workspace_id;
+        if !inner.entries.get(root_task_id).is_some_and(in_ws) {
+            return Ok(Vec::new());
+        }
         // The parent links are the ones the children's inputs name.
         let mut tree = vec![root_task_id.to_string()];
         let mut level = vec![root_task_id.to_string()];
@@ -502,6 +563,7 @@ impl PendingCallStore for InMemoryDurableStore {
                 .iter()
                 .filter(|(id, e)| {
                     !tree.contains(id)
+                        && in_ws(e)
                         && e.inputs
                             .as_ref()
                             .and_then(|i| i.principal.parent_task_id.as_ref())
