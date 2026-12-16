@@ -1697,7 +1697,10 @@ async fn get_client_with_context(
     let api_key = if let Some(key) = &pcc.inline_api_key {
         key.clone()
     } else if !pcc.api_key_secret.is_empty() {
-        secret_resolver.resolve_or_empty(pcc.api_key_secret).await
+        // The stored key goes only where its allowed hosts say (T7145).
+        secret_resolver
+            .resolve_provider_key(&ms.inner.provider)
+            .await?
     } else {
         String::new()
     };

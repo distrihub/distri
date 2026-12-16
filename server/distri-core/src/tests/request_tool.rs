@@ -709,3 +709,45 @@ async fn an_http_entry_lets_the_secret_go_over_http() {
         .expect("sent");
     assert_eq!(result.status, 200);
 }
+
+/// T7145: an LLM client whose settings carry no key reads the stored one
+/// through `SecretResolver::resolve_provider_key`, under the same rule as
+/// `hydrate_creds`: never toward an endpoint off the key's list.
+#[tokio::test]
+async fn a_clients_own_provider_key_lookup_keeps_to_the_keys_hosts() {
+    use distri_types::ModelProvider;
+    let mut store = InMemorySecretStore::new(HashMap::from([(
+        "OPENAI_API_KEY".to_string(),
+        "sk-stored-value".to_string(),
+    )]));
+    store
+        .hosts
+        .insert("OPENAI_API_KEY".to_string(), vec!["llm.example".to_string()]);
+    let resolver = crate::secrets::SecretResolver::new(Some(Arc::new(store)));
+    let at = |url: &str| ModelProvider::OpenAICompatible {
+        base_url: url.to_string(),
+        api_key: None,
+        project_id: None,
+    };
+
+    let err = resolver
+        .resolve_provider_key(&at("https://elsewhere.example/v1"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Ask an admin to allow elsewhere.example"), "{err}");
+    assert!(!err.contains("sk-stored-value"), "the refusal never shows the value");
+
+    assert_eq!(
+        resolver
+            .resolve_provider_key(&at("https://llm.example/v1"))
+            .await
+            .unwrap(),
+        "sk-stored-value"
+    );
+    // The provider's own endpoint needs no list.
+    assert_eq!(
+        resolver.resolve_provider_key(&ModelProvider::OpenAI {}).await.unwrap(),
+        "sk-stored-value"
+    );
+}

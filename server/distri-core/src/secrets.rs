@@ -84,6 +84,28 @@ impl SecretResolver {
         self.resolve(key).await.map(|r| r.value).unwrap_or_default()
     }
 
+    /// `provider`'s api key, for an LLM client whose settings carry none
+    /// (T7145). A key from the secret store goes only where
+    /// [`ModelProvider::check_key_destination`] allows; otherwise this is
+    /// the refusal, never the value. A process env var (the operator's own)
+    /// is used as before. Empty when neither has it.
+    pub async fn resolve_provider_key(
+        &self,
+        provider: &ModelProvider,
+    ) -> Result<String, AgentError> {
+        let key = provider.api_key_secret();
+        if let Some(store) = &self.secret_store {
+            if let Ok(Some(record)) = store.get(key).await {
+                provider
+                    .check_key_destination(key, &record.allowed_hosts, store.as_ref())
+                    .await
+                    .map_err(AgentError::InvalidConfiguration)?;
+                return Ok(record.value);
+            }
+        }
+        Ok(std::env::var(key).unwrap_or_default())
+    }
+
     /// Validate that all required secrets for a provider are configured
     pub async fn validate_provider(&self, provider: &ModelProvider) -> Result<(), AgentError> {
         let required_keys = provider.required_secret_keys();
