@@ -60,6 +60,23 @@ async fn emit_text(context: &Arc<ExecutorContext>, text: &str) {
 /// Why a `script` step fails on a host that has not opted in to running shells.
 pub const HOST_SHELL_DISABLED: &str = "host shell steps are disabled on this server";
 
+/// The most of an upstream body a step error repeats.
+const ERROR_BODY_CAP_BYTES: usize = 1024;
+
+/// An upstream response body as a step error repeats it: its JSON text, cut at a char
+/// boundary after [`ERROR_BODY_CAP_BYTES`] with `…` appended.
+fn capped_body(body: &serde_json::Value) -> String {
+    let text = body.to_string();
+    if text.len() <= ERROR_BODY_CAP_BYTES {
+        return text;
+    }
+    let mut end = ERROR_BODY_CAP_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
 pub(crate) async fn execute_step(
     step: &WorkflowStep,
     wf_context: &serde_json::Value,
@@ -148,7 +165,7 @@ pub(crate) async fn execute_step_as(
                     Err(e) => StepResult::done(serde_json::json!({
                         "ok": false,
                         "status": 0,
-                        "error": e.to_string(),
+                        "error": e.without_url().to_string(),
                         "latency_ms": started.elapsed().as_millis() as u64,
                     })),
                 });
@@ -193,16 +210,22 @@ pub(crate) async fn execute_step_as(
                         Ok(StepResult::failed(&format!(
                             "needs_configure: upstream returned HTTP {} — \
                              run /configure to set up missing connections. Body: {}",
-                            status_code, resp_body
+                            status_code,
+                            capped_body(&resp_body)
                         )))
                     } else {
                         Ok(StepResult::failed(&format!(
                             "HTTP {} — {}",
-                            status_code, resp_body
+                            status_code,
+                            capped_body(&resp_body)
                         )))
                     }
                 }
-                Err(e) => Ok(StepResult::failed(&format!("Request failed: {}", e))),
+                // Never the URL: it may carry a token.
+                Err(e) => Ok(StepResult::failed(&format!(
+                    "Request failed: {}",
+                    e.without_url()
+                ))),
             }
         }
 

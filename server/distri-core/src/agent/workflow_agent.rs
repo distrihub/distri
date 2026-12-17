@@ -428,7 +428,13 @@ impl WorkflowAgent {
                 .unwrap()
                 .await
                 .unwrap_or_default();
-            hydrate_run(saved, step_states)
+            let mut run = hydrate_run(saved, step_states);
+            // A resumed run has not completed (again) yet: a result kept from an earlier
+            // completion is not its result, whatever happens next.
+            if let Some(ctx_obj) = run.context.as_object_mut() {
+                ctx_obj.remove("result");
+            }
+            run
         } else {
             // Fresh run: parse input + apply entry point.
             let definition: WorkflowDefinition =
@@ -543,7 +549,7 @@ impl WorkflowAgent {
         // wait-style step.
         let run_task_id_for_wait = context.task_id.clone();
         let context_for_wait = context.clone();
-        let status = super::workflow_driver::run_to_completion(
+        let driven = super::workflow_driver::run_to_completion(
             &mut run,
             &context,
             &workflow_store,
@@ -554,8 +560,45 @@ impl WorkflowAgent {
                 async move { create_wait_task(&ctx, &run_task_id).await }
             },
         )
-        .await
-        .map_err(AgentError::Execution)?;
+        .await;
+        let status = match driven {
+            Ok(status) => status,
+            Err(e) => {
+                // The kept context loses any earlier result (the resume above dropped it).
+                if let Some(store) = workflow_store.as_ref() {
+                    if let Err(err) = store
+                        .update_context(&context.task_id, context_to_keep(&run.context))
+                        .await
+                    {
+                        tracing::warn!(error = %err, task_id = %context.task_id, "workflow_store update_context failed");
+                    }
+                }
+                return Err(AgentError::Execution(e));
+            }
+        };
+        // A completed run's result: the definition's `result` template, evaluated once over
+        // the run's own `input` and `steps` (never `env` or `state`) and kept at
+        // `context.result`, which the context saved below carries. A failed, canceled or
+        // parked run has none (a result left from an earlier completion is dropped).
+        // A run canceled while its steps finished is not completed.
+        let completed =
+            status == distri_types::TaskStatus::Completed && !context.is_canceled().await;
+        let result = if completed {
+            run.definition
+                .evaluate_result(&context_to_keep(&run.context))
+        } else {
+            None
+        };
+        if let Some(ctx_obj) = run.context.as_object_mut() {
+            match result {
+                Some(result) => {
+                    ctx_obj.insert("result".to_string(), result);
+                }
+                None => {
+                    ctx_obj.remove("result");
+                }
+            }
+        }
         let final_state = run;
 
         // The run's task carries its status (the conversation's status is

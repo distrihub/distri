@@ -2307,8 +2307,9 @@ async fn saved_agent_response(
 
 /// The checks a workflow definition passes before it is saved (create and update): it parses,
 /// its channel surface is valid, every waiting step's audience is written out
-/// (`validate_audiences`) and its triggers pass their checks (`validate_triggers`). `None` when
-/// it may be saved (or is not a workflow).
+/// (`validate_audiences`), its triggers pass their checks (`validate_triggers`) and its `result`
+/// template reads only `input` and `steps` (`validate_result`). `None` when it may be saved (or
+/// is not a workflow).
 fn workflow_save_refusal(
     agent_config: &distri_types::configuration::AgentConfig,
 ) -> Option<HttpResponse> {
@@ -2330,6 +2331,11 @@ fn workflow_save_refusal(
             if let Err(e) = wf.validate_triggers() {
                 return Some(HttpResponse::UnprocessableEntity().json(json!({
                     "error": format!("Invalid workflow trigger: {e}")
+                })));
+            }
+            if let Err(e) = wf.validate_result() {
+                return Some(HttpResponse::UnprocessableEntity().json(json!({
+                    "error": format!("Invalid workflow result: {e}")
                 })));
             }
             None
