@@ -90,6 +90,10 @@ pub mod error_code {
     pub const EXTENDED_CARD_NOT_CONFIGURED: i32 = -32007;
     pub const EXTENSION_SUPPORT_REQUIRED: i32 = -32008;
     pub const VERSION_NOT_SUPPORTED: i32 = -32009;
+    /// distri's own: a message named a task that was stopped (canceled); its `data.code` is
+    /// `task_terminal`. Kept well away from A2A's sequence (-32001 to -32009 today), so a
+    /// code A2A adds next never collides with it.
+    pub const TASK_TERMINAL: i32 = -32050;
     pub const PARSE_ERROR: i32 = -32700;
     pub const INVALID_REQUEST: i32 = -32600;
     pub const METHOD_NOT_FOUND: i32 = -32601;
@@ -122,6 +126,19 @@ impl JsonRpcError {
     }
     pub fn task_not_cancelable(msg: impl Into<String>) -> Self {
         Self::new(error_code::TASK_NOT_CANCELABLE, msg)
+    }
+    /// A message named a task that was stopped (`data`: `code` `task_terminal`, the task id
+    /// and its state). Served as HTTP 409.
+    pub fn task_terminal(msg: impl Into<String>, task_id: &str, state: &str) -> Self {
+        let mut e = Self::new(error_code::TASK_TERMINAL, msg);
+        e.data = Some(serde_json::json!({
+            "code": "task_terminal", "task_id": task_id, "state": state
+        }));
+        e
+    }
+    /// Whether this is [`Self::task_terminal`].
+    pub fn is_task_terminal(&self) -> bool {
+        self.code == error_code::TASK_TERMINAL
     }
     pub fn push_notification_not_supported() -> Self {
         Self::new(

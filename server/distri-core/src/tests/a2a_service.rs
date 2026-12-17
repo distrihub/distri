@@ -592,3 +592,111 @@ fn history_message_carries_final_flag_and_parts_metadata() {
         Some(&json!({ "0": { "save": true, "developer": true } }))
     );
 }
+
+// ── A message naming a canceled task (distri-cloud T8496) ───────────────────
+//
+// `message/send` and `message/stream` (and their A2A 1.0 names) with the
+// `taskId` of a canceled task run nothing on it: each answers the JSON-RPC
+// error `task_terminal` (-32050, served as HTTP 409), never an SSE stream
+// that replays the old `run_started` and closes. This agent has no model, so
+// its own "nothing stored" check is weak (a send would stop at secret
+// validation anyway); the run-level tests in `durable_runs.rs` are the real
+// check, in both modes, with the completed / failed guard.
+#[tokio::test]
+async fn a_message_to_a_canceled_task_is_refused_before_anything_runs() {
+    use distri_types::StandardDefinition;
+    let service = build_service().await;
+    let orchestrator = service.orchestrator.clone();
+    orchestrator
+        .register_agent_definition(StandardDefinition {
+            name: "terminal_desk".to_string(),
+            description: "never runs in this test".to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let thread = orchestrator
+        .create_thread(CreateThreadRequest {
+            agent_id: "terminal_desk".to_string(),
+            title: Some("terminal".to_string()),
+            thread_id: None,
+            attributes: None,
+            user_id: None,
+            external_id: None,
+            channel_id: None,
+        })
+        .await
+        .unwrap();
+
+    for (status, state) in [(TaskStatus::Canceled, "TASK_STATE_CANCELED")] {
+        let task_id = format!("task-{}", uuid::Uuid::new_v4());
+        orchestrator
+            .stores
+            .task_store
+            .create_task(
+                CreateTaskInput::local(&thread.id)
+                    .with_id(&task_id)
+                    .with_status(TaskStatus::Running),
+            )
+            .await
+            .unwrap();
+        orchestrator
+            .stores
+            .task_store
+            .update_task_status(&task_id, status.clone())
+            .await
+            .unwrap();
+        let params = json!({
+            "message": {
+                "messageId": format!("m-{}", uuid::Uuid::new_v4()),
+                "role": "ROLE_USER",
+                "parts": [{ "text": "again" }],
+                "contextId": thread.id,
+                "taskId": task_id,
+            }
+        });
+        for method in ["message/send", "message/stream", "SendMessage", "SendStreamingMessage"] {
+            let mut req = make_service_request(method, params.clone());
+            req.agent_id = "terminal_desk".to_string();
+            let err = match service.handle(req).await {
+                Either::Right(r) => r.error.unwrap_or_else(|| {
+                    panic!("{method} on a {status:?} task must be refused: {:?}", r.result)
+                }),
+                Either::Left(_) => {
+                    panic!("{method} on a {status:?} task must not open a stream")
+                }
+            };
+            assert_eq!(err.code, distri_a2a::error_code::TASK_TERMINAL, "{method}: {err:?}");
+            assert!(err.is_task_terminal());
+            assert_eq!(
+                err.message,
+                "This task was stopped; send without its task id to start a new one"
+            );
+            let data = err.data.expect("data");
+            assert_eq!(data["code"], "task_terminal", "{data}");
+            assert_eq!(data["task_id"], task_id.as_str());
+            // The state in the caller's spelling: 0.x method names get the 0.x name.
+            let want = if method.contains('/') { "canceled" } else { state };
+            assert_eq!(data["state"], want, "{method}: {data}");
+        }
+        // Nothing ran: the task is as it was, with no message added.
+        let task = orchestrator
+            .stores
+            .task_store
+            .get_task(&task_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.status, status);
+        let history = orchestrator
+            .stores
+            .task_store
+            .get_history(&thread.id, None)
+            .await
+            .unwrap_or_default();
+        assert!(
+            history.iter().all(|(t, msgs)| t.id != task_id || msgs.is_empty()),
+            "no message lands on the ended task"
+        );
+    }
+}

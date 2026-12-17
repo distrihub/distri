@@ -284,7 +284,9 @@ impl A2AService {
             );
         }
         let ok = |v: serde_json::Value| Either::Right(JsonRpcResponse::success(req_id.clone(), v));
-        let err = |e: JsonRpcError| Either::Right(JsonRpcResponse::error(req_id.clone(), e));
+        let err = |e: JsonRpcError| {
+            Either::Right(JsonRpcResponse::error(req_id.clone(), terminal_for_dialect(e, legacy)))
+        };
         let stream_err = |e: JsonRpcError| {
             Either::Left(Box::pin(single_error_frame_stream(req_id.clone(), e)) as BoxedSseStream)
         };
@@ -294,7 +296,11 @@ impl A2AService {
             Method::SendStreamingMessage | Method::SendMessage => {
                 match self.answer_session(&input).await {
                     Ok(s) => s,
-                    Err(e) if method == Method::SendStreamingMessage => return stream_err(e),
+                    // A refused send to a canceled task is a JSON error (HTTP 409), never a
+                    // stream (T8496).
+                    Err(e) if method == Method::SendStreamingMessage && !e.is_task_terminal() => {
+                        return stream_err(e)
+                    }
                     Err(e) => return err(e),
                 }
             }
@@ -312,6 +318,9 @@ impl A2AService {
                         Some(idle) => self.run_streaming_session_with_idle(session, idle),
                         None => Self::run_streaming_session(session),
                     }),
+                    // A task that already ended is refused before any stream opens: a JSON
+                    // answer (HTTP 409 at the route), never an SSE stream that closes.
+                    Err(e @ AgentError::TaskTerminal { .. }) => err(agent_error_to_jsonrpc(e)),
                     Err(e) => stream_err(agent_error_to_jsonrpc(e)),
                 }
             }
@@ -589,6 +598,26 @@ impl A2AService {
         Ok(a2a_task)
     }
 
+    /// `Err(AgentError::TaskTerminal)` when `task_id` names a stored task that was canceled
+    /// (T7397: a canceled task takes nothing more). A completed or failed task named by id
+    /// is left as before: some clients continue a task that way (durable mode re-queues it).
+    /// A task that does not exist yet is a new one.
+    async fn refuse_canceled_task(&self, task_id: &str) -> Result<(), AgentError> {
+        let task = self
+            .orchestrator
+            .stores
+            .task_store
+            .get_task(task_id)
+            .await
+            .map_err(|e| AgentError::Session(e.to_string()))?;
+        match task {
+            Some(task) if task.status == crate::types::TaskStatus::Canceled => {
+                Err(canceled_task_error(task_id))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The state of a finished, non-canceled task named by `params.id`.
     async fn finished_state(&self, params: &serde_json::Value) -> Option<distri_a2a::TaskState> {
         let id = params.get("id")?.as_str()?;
@@ -749,6 +778,9 @@ impl A2AService {
             match self.answer_session(&input).await {
                 Ok(Some(session)) => return Ok(session),
                 Ok(None) => {}
+                Err(e) if e.is_task_terminal() => {
+                    return Err(canceled_task_error(&terminal_task_id(&e)))
+                }
                 Err(e) => return Err(AgentError::Validation(e.message)),
             }
         }
@@ -793,6 +825,10 @@ impl A2AService {
                     .await?
             }
         };
+        // A message naming a canceled task runs nothing on it (T8496): refused before
+        // any check, store write or run, so no old `run_started` is replayed and no stream
+        // closes silently. An answer to a waiting task has already returned above.
+        self.refuse_canceled_task(&executor_context.task_id).await?;
         if identity.is_end_user() {
             executor_context.identity = identity;
         }
@@ -1048,6 +1084,10 @@ impl A2AService {
             SegmentKind::Fresh
         };
 
+        // A canceled task was refused before this (`refuse_canceled_task`, T8496). A cancel
+        // landing between that read and the enqueue below is not re-checked here: closing that
+        // window needs a check-and-set enqueue on the task row (skip a canceled one) in the
+        // task store, a store change of its own.
         task_store
             .get_or_create_task(&thread_id, &task_id)
             .await
@@ -2133,6 +2173,14 @@ impl A2AService {
             return Ok(None);
         };
         let answer = answer_parts(&params.message.parts);
+        // A message to a canceled task is refused with `task_terminal` (T8496), even when the
+        // task's calls are still listed as waiting (durable runs off). A tool result for one of
+        // its calls is an answer and is refused as closed by `complete_tool_call` (distri#241).
+        if task.status == crate::types::TaskStatus::Canceled
+            && !matches!(answer, AnswerParts::Results(_))
+        {
+            return Err(agent_error_to_jsonrpc(canceled_task_error(&task_id)));
+        }
         let waiting = orch.waiting_calls(&task_id).await;
         // A result for a call this task already had (durable: answered,
         // expired, …) is an answer too, so a retry gets duplicate / expired.
@@ -2369,6 +2417,37 @@ pub async fn build_final_message(
         &executor_context.thread_id,
         executor_context.parent_task_id.as_deref(),
     ))
+}
+
+/// A `task_terminal` error's `data.state` in the caller's spelling: the 0.x name
+/// (`canceled`) for a 0.x method, as every other state it is sent. Other errors pass as they are.
+fn terminal_for_dialect(mut e: JsonRpcError, legacy: bool) -> JsonRpcError {
+    if legacy && e.is_task_terminal() {
+        if let Some(state) = e.data.as_mut().and_then(|d| d.get_mut("state")) {
+            if let Some(parsed) = state.as_str().and_then(distri_a2a::TaskState::parse) {
+                *state = serde_json::Value::from(parsed.legacy_str());
+            }
+        }
+    }
+    e
+}
+
+/// The refusal of a message naming a canceled task (T8496).
+fn canceled_task_error(task_id: &str) -> AgentError {
+    AgentError::TaskTerminal {
+        task_id: task_id.to_string(),
+        state: distri_a2a::TaskState::Canceled.as_str().to_string(),
+    }
+}
+
+/// The task id a `task_terminal` error names.
+fn terminal_task_id(e: &JsonRpcError) -> String {
+    e.data
+        .as_ref()
+        .and_then(|d| d.get("task_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[cfg(test)]
