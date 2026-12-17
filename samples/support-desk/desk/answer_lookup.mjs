@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Answers the workflow's lookup_customer calls the way the desk app will, from a terminal.
 //
-// Northwind Help (app/) serves these calls by itself once @distri/react serves background
-// client-tool calls. Until then, a member of Support runs this:
+// @distri/react and @distri/core 0.6.0, which serve these calls from the open desk app
+// (Northwind Help, app/), are not on npm yet (the latest there is 0.5.1). Until they are, a
+// member of Support answers look-ups with this; once 0.6 is out, the desk app runs them by
+// itself while it is open (see the README):
 //
 //   DISTRI_API_URL=https://api.distri.dev DISTRI_WORKSPACE_ID=<workspace id> \
 //   DISTRI_API_KEY=<a key of a member of Support> node desk/answer_lookup.mjs

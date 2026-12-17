@@ -21,12 +21,19 @@ desk ──signed POST──▶ distri: support_triage                         �
 | Agent | `support_writer` | Drafts the refund and the reply (`agent_run`). |
 | Step | `approve` (`person`) | "Approve and send" or "Do not refund", for the group `support` only. Answered in the desk's panel, on distri's Tasks page, or from the message Support gets. Others in the workspace can see it, not answer it. |
 | Step | `decide` (`condition`) | `refunded` when Support pressed "Approve and send", else `declined`. |
-| Result | `result` | What a finished run returns: `{outcome, ticket_id, order_id, amount, currency, reply, approved_by}`. |
-| Callback | `callback_url` | When the task ends (done, failed, timed out, declined, canceled), distri posts `{task_id, status, result, …, output, error}` to your server, signed with the desk's secret. `output` is the workflow's result for a `done` run (else `null`); `error` is `{step, message}` for a run that did not finish (else `null`). |
+| Result | `result` | What a finished run returns: `{outcome, ticket_id, order_id, amount, currency, reply, answered_by}`; `answered_by` is the Support member who approved or declined. |
+| Callback | `callback_url` | When the task ends (done, failed, timed out, declined, canceled), distri posts `{task_id, status, result, …, output, error}` to your server, signed with the desk's secret. `output` is the workflow's result for a `done` run (else `null`); `error` is `{step, message}` for a run that did not finish (else `null`). The callback status `declined` means a waiting approval call was declined; Support pressing "Do not refund" here is a `done` run whose `output.outcome` is `declined`. |
 | Desk app | [`app/`](app) | **Northwind Help**, a React app on `@distri/react`: the inbox, the ticket, and a panel with the task and its approval card. |
 | Fake desk | [`desk/`](desk) | `send_ticket.mjs` signs and sends a ticket; `receiver.mjs` takes the callback and checks its signature; `answer_lookup.mjs` answers look-ups from a terminal. Node 18+, no packages. |
 
 ## Before you apply it
+
+Read keys and secrets with `read -s` (nothing is echoed or kept in your shell history) and export them; never put them inline in a command. The steps below that make the connection and the webhook's secret need a workspace owner's or admin's key:
+
+```bash
+export DISTRI_WORKSPACE_ID=<workspace id>
+read -rs -p 'distri key (owner or admin): ' DISTRI_API_KEY && echo && export DISTRI_API_KEY
+```
 
 1. **A group called `support`.** In distri, Settings → Members: put the people who answer tickets in the group `support`.
 2. **A connection for the desk.** It holds the webhook's secret, which also signs the callback. Make one named `desk` and keep its id:
@@ -63,7 +70,7 @@ Making it again rotates it: the old one keeps working for 10 minutes.
 
 ## Run it
 
-Read secrets with `read -s` (nothing is echoed or kept in your shell history) and export them; never put them inline in a command.
+Secrets again with `read -s`, as above:
 
 ```bash
 export DISTRI_API_URL=https://api.distri.dev DISTRI_WORKSPACE_ID=<workspace id>
@@ -76,8 +83,9 @@ PORT=8787 node desk/receiver.mjs
 node desk/send_ticket.mjs desk/tickets/4812.json
 # ticket #4812 sent: task … started
 
-# 3. The look-up. In the desk app (below), with the desk open, it runs by itself.
-#    Without the app, as a member of Support (their key, read the same way):
+# 3. The look-up, as a member of Support (their key, read the same way). Until
+#    @distri/react 0.6.0 is on npm this is how look-ups are answered; with 0.6 the desk
+#    app (below) runs them by itself while it is open.
 read -rs -p 'Support member key: ' DISTRI_API_KEY && echo && export DISTRI_API_KEY
 node desk/answer_lookup.mjs
 
@@ -103,11 +111,24 @@ npm install && npm run dev
 > owner's or admin's key), on your own machine. The key stays in that tab (sessionStorage) and is
 > never written to a file.
 
-Open it and sign in with the workspace id and that key. The inbox marks the tickets distri works, and the ticket's panel shows the task and the approval card ([AskCard](https://github.com/distrihub/distrijs)). The app is pinned to `@distri/react` 0.6.0.
+Open it and sign in with the workspace id and that key. The inbox marks the tickets distri works, and the ticket's panel shows the task and the approval card ([AskCard](https://github.com/distrihub/distrijs)).
 
-The look-up is the desk's tool [`lookup_customer`](app/src/tools.ts), marked `background: true` so a workflow may use it. The desk passes its tools to `<DistriProvider tools={…}>` ([`App.tsx`](app/src/App.tsx)): while the desk is open, `@distri/react` 0.6 picks up the look-ups this person may take, runs `lookup_customer` in exactly one open tab and sends its result. The sidebar shows what ran here ([`lookupStatus.tsx`](app/src/lookupStatus.tsx), with `useBackgroundCalls`), and "let distri look up here" turns serving off for this tab.
+**`@distri/react` and `@distri/core` 0.6.0 are not on npm yet** (the latest there is 0.5.1), and the app is pinned to 0.6.0, so `npm install` fails until they are released. Until then, answer look-ups with `node desk/answer_lookup.mjs` (step 3 above), and to try the app, build it against a local distrijs checkout:
 
-## Two choices in this sample
+```bash
+git clone https://github.com/distrihub/distrijs && cd distrijs
+pnpm install && for p in core state react; do (cd packages/$p && pnpm build && pnpm pack --pack-destination /tmp/distri-packs); done
+cd <this sample>/app
+npm pkg set dependencies.@distri/core=file:/tmp/distri-packs/distri-core-0.6.0.tgz \
+  dependencies.@distri/react=file:/tmp/distri-packs/distri-react-0.6.0.tgz \
+  overrides.@distri/state=file:/tmp/distri-packs/distri-state-0.6.0.tgz \
+  overrides.@distri/core=file:/tmp/distri-packs/distri-core-0.6.0.tgz
+npm install && npm run dev      # do not commit the changed package.json
+```
+
+The look-up is the desk's tool [`lookup_customer`](app/src/tools.ts), marked `background: true` so a workflow may use it. The desk passes its tools to `<DistriProvider tools={…}>` ([`App.tsx`](app/src/App.tsx)): with `@distri/react` 0.6, while the desk is open, it picks up the look-ups this person may take, runs `lookup_customer` in exactly one open tab and sends its result. The sidebar shows what ran here ([`lookupStatus.tsx`](app/src/lookupStatus.tsx), with `useBackgroundCalls`), and "let distri look up here" turns serving off for this tab.
+
+## Three choices in this sample
 
 - **Support approves in a `person` step**, not in a tool the desk draws. A person step can be answered today from the desk's panel (AskCard), from distri's Tasks page and from the message Support gets. The desk does not need to be open. The desk's own tool is kept for what only the desk can do: the look-up behind the support agent's login. To draw your own approval card instead, make the step `client_tool` with `waits_on_person: "approval"`.
 - **The refund and the reply are made by your server, from the callback.** The workflow has no `api_call` steps to the shop: the callback's `output` (the workflow's `result`) carries the outcome, the amount, the reply and who answered, so distri holds no key to your shop. Act only on a `done` callback whose `output.outcome` is `refunded`; `amount` and `reply` are the draft, also present when Support declined. If you would rather distri refunds and replies itself, add `api_call` steps after `decide`, with the shop's key kept as a workspace secret.
@@ -130,8 +151,8 @@ The callback:
 | Header | Value |
 |---|---|
 | `X-Distri-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>` |
-| `X-Distri-Delivery` | the same on every retry; distri retries 5 times over an hour |
+| `X-Distri-Delivery` | the same on every try; distri tries 5 times in all, at about 1, 6, 16, 36 and 61 minutes after the run ends |
 
 The body: `{task_id, workflow, entry_point, status, result, started_at, finished_at, output, error}`. `result` is the task's outputs; read the workflow's result from `output`.
 
-Check the signature over the raw body before you act on it, refuse an old `t` and a body over a size you expect (`desk/receiver.mjs` shows how).
+Check the signature over the raw body before you act on it, refuse an old `t` and a body over a size you expect (`desk/receiver.mjs` shows how). Make the refund idempotent on `task_id`, which is inside the signed body; the `X-Distri-Delivery` header is not signed.

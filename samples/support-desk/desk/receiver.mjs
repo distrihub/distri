@@ -91,12 +91,18 @@ createServer((req, res) => {
       res.writeHead(400).end();
       return;
     }
+    if (!msg || typeof msg !== "object") {
+      console.log("refused a callback: signed, but not a JSON object");
+      res.writeHead(400).end();
+      return;
+    }
     if (delivery) seen.add(delivery);
     console.log(`signature ok · task ${msg.task_id} · ${msg.status}`);
     if (msg.status === "done") {
       // The workflow's result. A real desk would check `order_id` and `amount` against its own
-      // records first, then refund (only when outcome is "refunded"), post the reply and solve
-      // the ticket.
+      // records first, then refund (only when outcome is "refunded") idempotently on `task_id`,
+      // which is signed (the X-Distri-Delivery header is not), post the reply and solve the
+      // ticket.
       console.log(JSON.stringify(msg.output ?? null, null, 2));
     } else {
       console.log(JSON.stringify(msg.error ?? null, null, 2));

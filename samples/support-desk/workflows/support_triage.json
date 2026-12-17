@@ -81,7 +81,7 @@
       "amount": "{steps.draft.refund}",
       "currency": "{steps.draft.currency}",
       "reply": "{steps.draft.reply}",
-      "approved_by": "{steps.approve.by}"
+      "answered_by": "{steps.approve.by}"
     },
     "entry_points": [
       {

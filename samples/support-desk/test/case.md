@@ -11,6 +11,6 @@
 **Expect:**
 - the webhook answers 202 with the task id; the same delivery sent twice starts one task;
 - a member who is not in Support sees the waiting call on the Tasks page but cannot answer it;
-- the receiver prints `signature ok` and a body with `status: done`, `output.outcome: refunded`, `output.amount` and `output.reply`; `result` is the task's outputs, and `error` is `null`;
+- the receiver prints `signature ok` and a body with `status: done`, `output.outcome: refunded`, `output.amount`, `output.reply` and `output.answered_by` (who pressed the button); `result` is the task's outputs, and `error` is `null`;
 - with **Do not refund** instead, the callback has `status: done` and `output.outcome: declined`; a run that fails or times out has `output: null` and `error: {step, message}`;
 - the secret is never printed by any script, and never sent to the desk app.

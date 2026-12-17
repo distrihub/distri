@@ -11,7 +11,8 @@ export function LookupStatus({ on }: { on: boolean }) {
       </span>
     );
   }
-  const last = recent[0];
+  // The last look-up that ran here to the end: not one that failed or whose claim was lost.
+  const last = recent.find((r) => r.outcome !== 'failed' && r.outcome !== 'claim_lost');
   return (
     <span>
       <span className="dot on" /> distri connected
