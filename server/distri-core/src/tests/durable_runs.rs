@@ -4433,3 +4433,107 @@ async fn t5822_h_a_call_no_child_can_settle_is_closed_once() {
     assert!(tool_result_text(&h.llm.seen(3), "call_sub").contains("could not be delivered"));
     assert!(tick().await.settled.is_empty());
 }
+
+// ── a message naming a canceled task (distri-cloud T8496) ───────────────────
+
+/// `message/send` or `message/stream` naming `task_id`, through the service.
+async fn send_to_task(
+    h: &Harness,
+    method: &str,
+    task_id: &str,
+    text: &str,
+) -> Either<crate::a2a::service::BoxedSseStream, distri_a2a::JsonRpcResponse> {
+    let req = request(
+        method,
+        &h.thread_id,
+        Some(task_id),
+        json!([{ "kind": "text", "text": text }]),
+    );
+    h.service.handle(service_request(h, req)).await
+}
+
+/// T8496, both modes: a send and a stream naming a canceled task are refused
+/// with `task_terminal` before anything runs. No model call, no new
+/// `run_started`, no message stored, and the task stays canceled.
+#[tokio::test]
+async fn t8496_a_message_to_a_canceled_task_is_refused_in_both_modes() {
+    for durable in [true, false] {
+        let h = harness(
+            ScriptedLlm::new(vec![
+                call("call_pick", "pick", json!({})),
+                final_answer("should not run"),
+            ]),
+            Opts {
+                durable,
+                ..Default::default()
+            },
+        )
+        .await;
+        let (task_id, _frames) = start(&h, "pick").await;
+        wait_for("the first model call", || async { h.llm.calls() == 1 }).await;
+        h.orch.cancel_task(&task_id).await.unwrap();
+        wait_status(&h, &task_id, TaskStatus::Canceled).await;
+        let before = events(&h, &task_id).await;
+
+        for method in ["message/send", "message/stream"] {
+            let err = match send_to_task(&h, method, &task_id, "again").await {
+                Either::Right(r) => r.error.unwrap_or_else(|| {
+                    panic!("durable={durable} {method}: refused, got {:?}", r.result)
+                }),
+                Either::Left(_) => panic!("durable={durable} {method}: no stream opens"),
+            };
+            assert_eq!(
+                err.code,
+                distri_a2a::error_code::TASK_TERMINAL,
+                "durable={durable} {method}: {err:?}"
+            );
+            assert_eq!(
+                err.message,
+                "This task was stopped; send without its task id to start a new one"
+            );
+            let data = err.data.expect("data");
+            assert_eq!(data["code"], "task_terminal", "{data}");
+            assert_eq!(data["task_id"], task_id.as_str());
+            assert_eq!(data["state"], "TASK_STATE_CANCELED");
+        }
+
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(h.llm.calls(), 1, "durable={durable}: nothing ran");
+        assert_eq!(status(&h, &task_id).await, TaskStatus::Canceled);
+        let after = events(&h, &task_id).await;
+        let started = |e: &AgentEventType| matches!(e, AgentEventType::RunStarted { .. });
+        assert_eq!(
+            count(&after, started),
+            count(&before, started),
+            "durable={durable}: no run_started replayed"
+        );
+        assert_eq!(after.len(), before.len(), "durable={durable}: no event stored");
+    }
+}
+
+/// T8496 guard, both modes: only a canceled task is refused. A stream naming
+/// a completed task by its id is not refused and runs again as before.
+#[tokio::test]
+async fn t8496_a_message_to_a_completed_task_runs_as_before() {
+    for durable in [true, false] {
+        let h = harness(
+            ScriptedLlm::new(vec![final_answer("first"), final_answer("second")]),
+            Opts {
+                durable,
+                ..Default::default()
+            },
+        )
+        .await;
+        let (task_id, _frames) = start(&h, "go").await;
+        wait_status(&h, &task_id, TaskStatus::Completed).await;
+        assert_eq!(h.llm.calls(), 1);
+
+        let mut stream = match send_to_task(&h, "message/stream", &task_id, "go on").await {
+            Either::Left(s) => s,
+            Either::Right(r) => panic!("durable={durable}: not refused, got {r:?}"),
+        };
+        tokio::spawn(async move { while stream.next().await.is_some() {} });
+        wait_for("the second model call", || async { h.llm.calls() == 2 }).await;
+        wait_status(&h, &task_id, TaskStatus::Completed).await;
+    }
+}

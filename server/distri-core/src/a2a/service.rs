@@ -593,9 +593,11 @@ impl A2AService {
     }
 
     /// The state of a finished, non-canceled task named by `params.id`.
-    /// `Err(AgentError::TaskTerminal)` when `task_id` names a stored task that already ended
-    /// (canceled, completed or failed). A task that does not exist yet is a new one.
-    async fn refuse_terminal_task(&self, task_id: &str) -> Result<(), AgentError> {
+    /// `Err(AgentError::TaskTerminal)` when `task_id` names a stored task that was canceled
+    /// (T7397: a canceled task takes nothing more). A completed or failed task named by id
+    /// is left as before: some clients continue a task that way (durable mode re-queues it).
+    /// A task that does not exist yet is a new one.
+    async fn refuse_canceled_task(&self, task_id: &str) -> Result<(), AgentError> {
         let task = self
             .orchestrator
             .stores
@@ -604,7 +606,7 @@ impl A2AService {
             .await
             .map_err(|e| AgentError::Session(e.to_string()))?;
         match task {
-            Some(task) if task.status.is_terminal() => {
+            Some(task) if task.status == crate::types::TaskStatus::Canceled => {
                 let state: distri_a2a::TaskState = task.status.into();
                 Err(AgentError::TaskTerminal {
                     task_id: task_id.to_string(),
@@ -818,10 +820,10 @@ impl A2AService {
                     .await?
             }
         };
-        // A message naming a task that already ended runs nothing on it (T8496): refused before
+        // A message naming a canceled task runs nothing on it (T8496): refused before
         // any check, store write or run, so no old `run_started` is replayed and no stream
         // closes silently. An answer to a waiting task has already returned above.
-        self.refuse_terminal_task(&executor_context.task_id).await?;
+        self.refuse_canceled_task(&executor_context.task_id).await?;
         if identity.is_end_user() {
             executor_context.identity = identity;
         }

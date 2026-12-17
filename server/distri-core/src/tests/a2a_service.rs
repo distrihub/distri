@@ -593,15 +593,15 @@ fn history_message_carries_final_flag_and_parts_metadata() {
     );
 }
 
-// ── A message naming a task that already ended (distri-cloud T8496) ─────────
+// ── A message naming a canceled task (distri-cloud T8496) ───────────────────
 //
-// `message/send` and `message/stream` with the `taskId` of a canceled,
-// completed or failed task run nothing on it: both answer the JSON-RPC error
-// `task_terminal` (-32010, served as HTTP 409), never an SSE stream that
-// replays the old `run_started` and closes. The check comes before the
-// durable / non-durable split, so it holds in both modes.
+// `message/send` and `message/stream` (and their A2A 1.0 names) with the
+// `taskId` of a canceled task run nothing on it: each answers the JSON-RPC
+// error `task_terminal` (-32010, served as HTTP 409), never an SSE stream
+// that replays the old `run_started` and closes. The run-level tests in
+// `durable_runs.rs` cover both modes and the completed-task guard.
 #[tokio::test]
-async fn a_message_to_a_task_that_ended_is_refused_before_anything_runs() {
+async fn a_message_to_a_canceled_task_is_refused_before_anything_runs() {
     use distri_types::StandardDefinition;
     let service = build_service().await;
     let orchestrator = service.orchestrator.clone();
@@ -626,11 +626,7 @@ async fn a_message_to_a_task_that_ended_is_refused_before_anything_runs() {
         .await
         .unwrap();
 
-    for (status, state) in [
-        (TaskStatus::Canceled, "TASK_STATE_CANCELED"),
-        (TaskStatus::Completed, "TASK_STATE_COMPLETED"),
-        (TaskStatus::Failed, "TASK_STATE_FAILED"),
-    ] {
+    for (status, state) in [(TaskStatus::Canceled, "TASK_STATE_CANCELED")] {
         let task_id = format!("task-{}", uuid::Uuid::new_v4());
         orchestrator
             .stores
@@ -677,10 +673,7 @@ async fn a_message_to_a_task_that_ended_is_refused_before_anything_runs() {
             let data = err.data.expect("data");
             assert_eq!(data["code"], "task_terminal", "{data}");
             assert_eq!(data["task_id"], task_id.as_str());
-            assert!(
-                data["state"].as_str().is_some_and(|s| !s.is_empty()),
-                "{data} (expected a state like {state})"
-            );
+            assert_eq!(data["state"], state, "{data}");
         }
         // Nothing ran: the task is as it was, with no message added.
         let task = orchestrator

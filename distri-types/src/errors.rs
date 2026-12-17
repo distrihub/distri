@@ -57,8 +57,9 @@ pub enum AgentError {
     Initialization(String),
     #[error("Task canceled")]
     Canceled,
-    /// A message named a task that already ended (canceled, completed or failed): nothing
-    /// runs on it (distri-cloud T8496). `state` is its A2A state name.
+    /// A message named a task that was canceled: nothing runs on it (distri-cloud T8496).
+    /// `state` is its A2A state name. Only a canceled task is refused today; a completed or
+    /// failed one named by id still runs as before.
     #[error("This task was stopped; send without its task id to start a new one")]
     TaskTerminal { task_id: String, state: String },
 }
