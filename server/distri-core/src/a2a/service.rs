@@ -312,6 +312,9 @@ impl A2AService {
                         Some(idle) => self.run_streaming_session_with_idle(session, idle),
                         None => Self::run_streaming_session(session),
                     }),
+                    // A task that already ended is refused before any stream opens: a JSON
+                    // answer (HTTP 409 at the route), never an SSE stream that closes.
+                    Err(e @ AgentError::TaskTerminal { .. }) => err(agent_error_to_jsonrpc(e)),
                     Err(e) => stream_err(agent_error_to_jsonrpc(e)),
                 }
             }
@@ -590,6 +593,28 @@ impl A2AService {
     }
 
     /// The state of a finished, non-canceled task named by `params.id`.
+    /// `Err(AgentError::TaskTerminal)` when `task_id` names a stored task that already ended
+    /// (canceled, completed or failed). A task that does not exist yet is a new one.
+    async fn refuse_terminal_task(&self, task_id: &str) -> Result<(), AgentError> {
+        let task = self
+            .orchestrator
+            .stores
+            .task_store
+            .get_task(task_id)
+            .await
+            .map_err(|e| AgentError::Session(e.to_string()))?;
+        match task {
+            Some(task) if task.status.is_terminal() => {
+                let state: distri_a2a::TaskState = task.status.into();
+                Err(AgentError::TaskTerminal {
+                    task_id: task_id.to_string(),
+                    state: state.as_str().to_string(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn finished_state(&self, params: &serde_json::Value) -> Option<distri_a2a::TaskState> {
         let id = params.get("id")?.as_str()?;
         let task = self
@@ -793,6 +818,10 @@ impl A2AService {
                     .await?
             }
         };
+        // A message naming a task that already ended runs nothing on it (T8496): refused before
+        // any check, store write or run, so no old `run_started` is replayed and no stream
+        // closes silently. An answer to a waiting task has already returned above.
+        self.refuse_terminal_task(&executor_context.task_id).await?;
         if identity.is_end_user() {
             executor_context.identity = identity;
         }

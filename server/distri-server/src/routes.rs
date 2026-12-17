@@ -959,7 +959,16 @@ async fn a2a_handler(
             actix_web::Either::Left(sse)
         }
         futures_util::future::Either::Right(response) => {
-            let mut builder = HttpResponse::Ok();
+            // A message naming a task that already ended: 409, the JSON-RPC error as its body.
+            let mut builder = if response
+                .error
+                .as_ref()
+                .is_some_and(distri_a2a::JsonRpcError::is_task_terminal)
+            {
+                HttpResponse::Conflict()
+            } else {
+                HttpResponse::Ok()
+            };
             if let Some(v) = &echo_header {
                 builder.insert_header((distri_a2a::EXTENSIONS_HEADER, v.clone()));
             }

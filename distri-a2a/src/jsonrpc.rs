@@ -90,6 +90,8 @@ pub mod error_code {
     pub const EXTENDED_CARD_NOT_CONFIGURED: i32 = -32007;
     pub const EXTENSION_SUPPORT_REQUIRED: i32 = -32008;
     pub const VERSION_NOT_SUPPORTED: i32 = -32009;
+    /// distri: a message named a task that already ended; its `data.code` is `task_terminal`.
+    pub const TASK_TERMINAL: i32 = -32010;
     pub const PARSE_ERROR: i32 = -32700;
     pub const INVALID_REQUEST: i32 = -32600;
     pub const METHOD_NOT_FOUND: i32 = -32601;
@@ -122,6 +124,19 @@ impl JsonRpcError {
     }
     pub fn task_not_cancelable(msg: impl Into<String>) -> Self {
         Self::new(error_code::TASK_NOT_CANCELABLE, msg)
+    }
+    /// A message named a task that already ended (`data`: `code` `task_terminal`, the task id
+    /// and its state). Served as HTTP 409.
+    pub fn task_terminal(msg: impl Into<String>, task_id: &str, state: &str) -> Self {
+        let mut e = Self::new(error_code::TASK_TERMINAL, msg);
+        e.data = Some(serde_json::json!({
+            "code": "task_terminal", "task_id": task_id, "state": state
+        }));
+        e
+    }
+    /// Whether this is [`Self::task_terminal`].
+    pub fn is_task_terminal(&self) -> bool {
+        self.code == error_code::TASK_TERMINAL
     }
     pub fn push_notification_not_supported() -> Self {
         Self::new(

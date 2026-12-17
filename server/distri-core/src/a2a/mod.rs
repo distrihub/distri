@@ -232,6 +232,12 @@ pub fn agent_error_to_jsonrpc(e: AgentError) -> distri_a2a::JsonRpcError {
             e
         }
         AgentError::NotImplemented(m) => distri_a2a::JsonRpcError::unsupported_operation(m),
+        e @ AgentError::TaskTerminal { .. } => {
+            let AgentError::TaskTerminal { task_id, state } = &e else {
+                unreachable!()
+            };
+            distri_a2a::JsonRpcError::task_terminal(e.to_string(), task_id, state)
+        }
         other => distri_a2a::JsonRpcError::internal(other.to_string()),
     }
 }
