@@ -1,0 +1,7 @@
+{
+  "ticket_id": 4812,
+  "subject": "My order arrived broken, I want my money back",
+  "requester": { "email": "priya@example.com", "name": "Priya S." },
+  "body": "Hi, my bag of Ethiopia Guji (order 10931) was split open when it came, coffee everywhere. I'd like my money back please.",
+  "channel": "email"
+}

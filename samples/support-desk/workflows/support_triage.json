@@ -1,0 +1,114 @@
+{
+  "agent_type": "workflow_agent",
+  "name": "support_triage",
+  "description": "Works a support ticket sent by the desk's webhook: reads it, looks the customer up in a support agent's open desk, drafts a refund and a reply, waits for Support to approve, and returns the outcome to the shop through the callback.",
+  "version": "0.1.0",
+  "definition": {
+    "id": "support_triage",
+    "pause_deadline": { "after_secs": 259200, "then": "fail" },
+    "steps": [
+      {
+        "id": "classify",
+        "label": "Read the ticket",
+        "kind": {
+          "type": "llm",
+          "system": "You sort support tickets for {{params.shop_name}}, a shop that sells coffee online. Answer with JSON only.",
+          "prompt": "Ticket #{input.ticket_id} from {input.requester.name}.\nSubject: {input.subject}\n\n{input.body}\n\nWhat does the customer want (intent: refund, where-is-it, change-order or other), and which order is it about (order_id, or an empty string)?",
+          "output_schema": {
+            "type": "object",
+            "required": ["intent", "order_id"],
+            "properties": {
+              "intent": { "type": "string", "enum": ["refund", "where-is-it", "change-order", "other"] },
+              "order_id": { "type": "string" }
+            }
+          }
+        }
+      },
+      {
+        "id": "lookup",
+        "label": "Look the customer up in the desk",
+        "depends_on": ["classify"],
+        "kind": {
+          "type": "client_tool",
+          "tool": "lookup_customer",
+          "input": { "email": "{input.requester.email}", "order_id": "{steps.classify.order_id}" },
+          "to": "group:support",
+          "notify_after_secs": 300,
+          "deadline_secs": 259200,
+          "then": "fail"
+        }
+      },
+      {
+        "id": "draft",
+        "label": "Draft the refund and the reply",
+        "depends_on": ["lookup"],
+        "kind": {
+          "type": "agent_run",
+          "agent_id": "support_writer",
+          "prompt": "Ticket: {input}\nWhat the customer wants: {steps.classify}\nThe customer, from the shop's admin: {steps.lookup}"
+        }
+      },
+      {
+        "id": "approve",
+        "label": "Support approves",
+        "depends_on": ["draft"],
+        "kind": {
+          "type": "person",
+          "ask": "Ticket #{input.ticket_id} from {input.requester.name}: refund {steps.draft.refund} {steps.draft.currency} and send this reply?\n\n{steps.draft.reply}",
+          "to": "group:support",
+          "buttons": ["Approve and send", "Do not refund"],
+          "notify_after_secs": 300,
+          "deadline_secs": 259200,
+          "then": "fail"
+        }
+      },
+      {
+        "id": "decide",
+        "label": "Result: refunded or declined",
+        "depends_on": ["approve"],
+        "kind": {
+          "type": "condition",
+          "expression": "{steps.approve.answer} == \"Approve and send\"",
+          "if_true": { "type": "checkpoint", "message": "refunded" },
+          "if_false": { "type": "checkpoint", "message": "declined" }
+        }
+      }
+    ],
+    "result": {
+      "outcome": "{steps.decide.result.message}",
+      "ticket_id": "{input.ticket_id}",
+      "order_id": "{steps.draft.order_id}",
+      "amount": "{steps.draft.refund}",
+      "currency": "{steps.draft.currency}",
+      "reply": "{steps.draft.reply}",
+      "answered_by": "{steps.approve.by}"
+    },
+    "entry_points": [
+      {
+        "id": "ticket",
+        "label": "A new ticket from the desk",
+        "starts_at": "classify",
+        "tags": ["ticket:{input.ticket_id}"],
+        "triggers": [
+          {
+            "type": "webhook",
+            "path": "tickets",
+            "auth": {
+              "type": "hmac_header",
+              "header": "X-Desk-Signature",
+              "connection_id": "{{params.desk_connection_id}}",
+              "timestamp_header": "X-Desk-Timestamp",
+              "signed": "timestamp_dot_body",
+              "id_header": "X-Desk-Delivery"
+            },
+            "response": { "type": "ack" },
+            "callback": {
+              "url": "{{params.callback_url}}",
+              "connection_id": "{{params.desk_connection_id}}"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
