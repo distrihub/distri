@@ -58,8 +58,10 @@ pub struct WorkflowDefinition {
     pub debug_can_set_state: bool,
     /// What a completed run returns: a JSON template over `{input.*}` and `{steps.<id>.*}`,
     /// evaluated once when the run completes and kept at `context.result`. `None` (default):
-    /// the run has no result. It may not read `{env.*}`, `{state.*}` or `{context.*}`
-    /// ([`WorkflowDefinition::validate_result`]).
+    /// the run has no result. Step outputs are included as they are, except a `set_state`
+    /// step's `state` (the workflow's shared state document), which is left out; a `code`
+    /// step's output is whatever its author returns. It may not read `{env.*}`, `{state.*}`
+    /// or `{context.*}` ([`WorkflowDefinition::validate_result`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
 }
@@ -226,13 +228,28 @@ impl WorkflowDefinition {
     }
 
     /// The run's result: the `result` template resolved against the run's `input` and
-    /// `steps` only (never `env` or `state`, whatever the context holds). `None` without a
-    /// template.
+    /// `steps` only (never `env` or `state`, whatever the context holds). A `set_state`
+    /// step's output loses its `state` key (the shared document every run of the workflow
+    /// writes); its `set` stays. `None` without a template.
     pub fn evaluate_result(&self, context: &serde_json::Value) -> Option<serde_json::Value> {
         let template = self.result.as_ref()?;
+        let mut steps = context
+            .get("steps")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(outputs) = steps.as_object_mut() {
+            for step in &self.steps {
+                if matches!(step.kind, StepKind::SetState { .. }) {
+                    if let Some(output) = outputs.get_mut(&step.id).and_then(|o| o.as_object_mut())
+                    {
+                        output.remove("state");
+                    }
+                }
+            }
+        }
         let scope = serde_json::json!({
             "input": context.get("input").cloned().unwrap_or(serde_json::Value::Null),
-            "steps": context.get("steps").cloned().unwrap_or_else(|| serde_json::json!({})),
+            "steps": steps,
         });
         Some(crate::resolve::resolve_value(template, &scope))
     }
