@@ -4,7 +4,8 @@
 //
 //   DESK_WEBHOOK_SECRET=<the same secret> PORT=8787 node desk/receiver.mjs
 //
-// distri posts {task_id, workflow, entry_point, status, result, started_at, finished_at} with
+// distri posts {task_id, workflow, entry_point, status, result, started_at, finished_at, output,
+// error} with
 //   X-Distri-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>
 //   X-Distri-Delivery:  <id, the same on every retry>
 // distri only calls https addresses on port 443, so put this behind an https address you own
@@ -20,6 +21,8 @@ if (!secret) {
 const port = Number(process.env.PORT ?? 8787);
 const path = process.env.CALLBACK_PATH ?? "/hooks/distri";
 const TOLERANCE_SECS = 300;
+/** The largest body read; a bigger one is refused before its signature is checked. */
+const MAX_BODY_BYTES = 1024 * 1024;
 const seen = new Set();
 
 /** Whether `header` (t=…,v1=…) signs `body` with the secret, within the time window. */
@@ -44,9 +47,29 @@ createServer((req, res) => {
     res.writeHead(404).end();
     return;
   }
+  if (Number(req.headers["content-length"] ?? 0) > MAX_BODY_BYTES) {
+    console.log("refused a callback: body too large");
+    res.writeHead(413, { connection: "close" }).end();
+    req.destroy();
+    return;
+  }
   const chunks = [];
-  req.on("data", (c) => chunks.push(c));
+  let size = 0;
+  let tooLarge = false;
+  req.on("data", (c) => {
+    if (tooLarge) return;
+    size += c.length;
+    if (size > MAX_BODY_BYTES) {
+      tooLarge = true;
+      console.log("refused a callback: body too large");
+      res.writeHead(413, { connection: "close" }).end();
+      req.destroy();
+      return;
+    }
+    chunks.push(c);
+  });
   req.on("end", () => {
+    if (tooLarge) return;
     const body = Buffer.concat(chunks);
     const check = verify(req.headers["x-distri-signature"], body);
     if (!check.ok) {
@@ -60,12 +83,24 @@ createServer((req, res) => {
       res.writeHead(204).end();
       return;
     }
+    let msg;
+    try {
+      msg = JSON.parse(body.toString("utf8"));
+    } catch {
+      console.log("refused a callback: signed, but not JSON");
+      res.writeHead(400).end();
+      return;
+    }
     if (delivery) seen.add(delivery);
-    const msg = JSON.parse(body.toString("utf8"));
-    const r = msg.result ?? {};
     console.log(`signature ok · task ${msg.task_id} · ${msg.status}`);
-    // The desk's part: here a real desk would refund, post the reply and solve the ticket.
-    console.log(JSON.stringify(r, null, 2));
+    if (msg.status === "done") {
+      // The workflow's result. A real desk would check `order_id` and `amount` against its own
+      // records first, then refund (only when outcome is "refunded"), post the reply and solve
+      // the ticket.
+      console.log(JSON.stringify(msg.output ?? null, null, 2));
+    } else {
+      console.log(JSON.stringify(msg.error ?? null, null, 2));
+    }
     res.writeHead(204).end();
   });
 }).listen(port, () => console.log(`receiver: POST http://localhost:${port}${path}`));
