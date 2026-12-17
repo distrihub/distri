@@ -9,8 +9,8 @@
     "preview": "vite preview --port 5190"
   },
   "dependencies": {
-    "@distri/core": "^0.6.0",
-    "@distri/react": "^0.6.0",
+    "@distri/core": "0.6.0",
+    "@distri/react": "0.6.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

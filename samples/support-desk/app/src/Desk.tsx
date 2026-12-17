@@ -2,8 +2,7 @@ import { useMemo, useState } from 'react';
 import { useQuestions, useTasks } from '@distri/react';
 import type { TaskRow } from '@distri/core';
 import { tickets } from './shop';
-import { deskTools } from './tools';
-import { ServeBackgroundTools } from './serveTools';
+import { LookupStatus } from './lookupStatus';
 import { TicketView } from './TicketView';
 
 const WORKFLOW = 'support_triage';
@@ -14,9 +13,16 @@ export function ticketOf(task: TaskRow): number | null {
   return tag ? Number(tag.slice('ticket:'.length)) : null;
 }
 
-export function Desk({ onSignOut }: { onSignOut: () => void }) {
+export function Desk({
+  lookupsOn,
+  onLookupsOn,
+  onSignOut,
+}: {
+  lookupsOn: boolean;
+  onLookupsOn: (on: boolean) => void;
+  onSignOut: () => void;
+}) {
   const [openId, setOpenId] = useState<number>(tickets[0].id);
-  const [lookupsOn, setLookupsOn] = useState(true);
   // Every support_triage task this person may see, live; and what waits on them.
   const { tasks } = useTasks({ agentId: WORKFLOW, startedOnly: false });
   const { questions } = useQuestions();
@@ -72,9 +78,9 @@ export function Desk({ onSignOut }: { onSignOut: () => void }) {
           })}
         </ul>
         <footer>
-          <ServeBackgroundTools tools={deskTools} enabled={lookupsOn} />
+          <LookupStatus on={lookupsOn} />
           <label className="small">
-            <input type="checkbox" checked={lookupsOn} onChange={(e) => setLookupsOn(e.target.checked)} /> let distri look up here
+            <input type="checkbox" checked={lookupsOn} onChange={(e) => onLookupsOn(e.target.checked)} /> let distri look up here
           </label>
           <button className="link small" onClick={onSignOut}>
             sign out
