@@ -1,7 +1,7 @@
 {
   "agent_type": "workflow_agent",
   "name": "support_triage",
-  "description": "Works a support ticket sent by the desk's webhook: reads it, looks the customer up in a support agent's open desk, drafts a refund and a reply, waits for Support to approve, and tells the shop the result through the callback.",
+  "description": "Works a support ticket sent by the desk's webhook: reads it, looks the customer up in a support agent's open desk, drafts a refund and a reply, waits for Support to approve, and returns the outcome to the shop through the callback.",
   "version": "0.1.0",
   "definition": {
     "id": "support_triage",
@@ -63,37 +63,26 @@
         }
       },
       {
-        "id": "approved",
-        "label": "Result: refund and reply",
+        "id": "decide",
+        "label": "Result: refunded or declined",
         "depends_on": ["approve"],
-        "when": "{steps.approve.answer} == \"Approve and send\"",
         "kind": {
-          "type": "set_state",
-          "values": {
-            "outcome": "refunded",
-            "ticket_id": "{input.ticket_id}",
-            "amount": "{steps.draft.refund}",
-            "currency": "{steps.draft.currency}",
-            "reply": "{steps.draft.reply}",
-            "approved_by": "{steps.approve.by}"
-          }
-        }
-      },
-      {
-        "id": "declined",
-        "label": "Result: left for a person",
-        "depends_on": ["approve"],
-        "when": "{steps.approve.answer} != \"Approve and send\"",
-        "kind": {
-          "type": "set_state",
-          "values": {
-            "outcome": "declined",
-            "ticket_id": "{input.ticket_id}",
-            "declined_by": "{steps.approve.by}"
-          }
+          "type": "condition",
+          "expression": "{steps.approve.answer} == \"Approve and send\"",
+          "if_true": { "type": "checkpoint", "message": "refunded" },
+          "if_false": { "type": "checkpoint", "message": "declined" }
         }
       }
     ],
+    "result": {
+      "outcome": "{steps.decide.result.message}",
+      "ticket_id": "{input.ticket_id}",
+      "order_id": "{steps.draft.order_id}",
+      "amount": "{steps.draft.refund}",
+      "currency": "{steps.draft.currency}",
+      "reply": "{steps.draft.reply}",
+      "approved_by": "{steps.approve.by}"
+    },
     "entry_points": [
       {
         "id": "ticket",

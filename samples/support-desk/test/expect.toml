@@ -3,4 +3,4 @@ runtime = "server"
 
 [[workflows]]
 triggers = ["webhook"]
-steps_include = ["llm", "client_tool", "agent_run", "person"]
+steps_include = ["llm", "client_tool", "agent_run", "person", "condition"]
