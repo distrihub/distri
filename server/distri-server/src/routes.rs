@@ -2376,6 +2376,14 @@ async fn update_agent(
     }
 
     if let Err(e) = executor.update_agent_config(agent_config.clone()).await {
+        // An agent the caller has no row of (a system agent, another's): a bare 404 that
+        // says nothing of it.
+        if matches!(
+            e.downcast_ref::<distri_types::AgentError>(),
+            Some(distri_types::AgentError::AgentNotFound(_))
+        ) {
+            return HttpResponse::NotFound().json(json!({ "error": "agent not found" }));
+        }
         return HttpResponse::BadRequest().json(json!({
             "error": format!("Failed to update agent: {}", e)
         }));
@@ -2979,6 +2987,63 @@ mod tests {
             .collect();
         assert_eq!(steps, ["look", "tell"]);
         assert!(executor.stores.agent_store.get("other").await.is_none());
+    }
+
+    #[actix_rt::test]
+    async fn updating_a_standard_agent_keeps_it_standard() {
+        let temp_dir = tempdir().unwrap();
+        let executor = build_executor(temp_dir.path()).await;
+        let json_req = || {
+            TestRequest::default()
+                .insert_header((header::CONTENT_TYPE, "application/json"))
+                .to_http_request()
+        };
+        let def = |instructions: &str| StandardDefinition {
+            name: "helper".to_string(),
+            description: "Helps".to_string(),
+            instructions: instructions.to_string(),
+            ..Default::default()
+        };
+        let created = create_agent(
+            json_req(),
+            web::Bytes::from(serde_json::to_vec(&def("Help.")).unwrap()),
+            web::Data::new(executor.clone()),
+        )
+        .await;
+        assert_eq!(created.status(), actix_web::http::StatusCode::OK);
+
+        // A bare definition, then the tagged form, then markdown only: each stays standard.
+        let tagged = serde_json::to_vec(
+            &distri_types::configuration::AgentConfig::StandardAgent(def("Help twice.")),
+        )
+        .unwrap();
+        let markdown = serde_json::to_vec(&json!({
+            "markdown": build_markdown_from_definition(&def("Help thrice."))
+        }))
+        .unwrap();
+        for (body, instructions) in [
+            (serde_json::to_vec(&def("Help once.")).unwrap(), "Help once."),
+            (tagged, "Help twice."),
+            (markdown, "Help thrice."),
+        ] {
+            let updated = update_agent(
+                web::Path::from("helper".to_string()),
+                json_req(),
+                web::Bytes::from(body),
+                web::Data::new(executor.clone()),
+            )
+            .await;
+            assert_eq!(updated.status(), actix_web::http::StatusCode::OK, "{instructions}");
+            let answer = body_json(updated).await;
+            assert_eq!(answer["agent_type"], "standard_agent", "{answer}");
+            assert!(answer["markdown"].is_string(), "{answer}");
+            let stored = executor.stores.agent_store.get("helper").await;
+            let Some(distri_types::configuration::AgentConfig::StandardAgent(saved)) = stored
+            else {
+                panic!("PUT must keep a standard agent standard: {stored:?}");
+            };
+            assert_eq!(saved.instructions.trim(), instructions);
+        }
     }
 
     fn memory_store_config() -> StoreConfig {
