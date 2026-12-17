@@ -51,6 +51,15 @@ async fn register(orch: &Arc<AgentOrchestrator>, name: &str, definition: serde_j
 /// Run once through `execute` (the triggered-run path: no A2A settle);
 /// returns the run's task id.
 async fn run(orch: &Arc<AgentOrchestrator>, name: &str, input: serde_json::Value) -> String {
+    run_with_summary(orch, name, input).await.0
+}
+
+/// [`run`], with the run's summary (its final answer) as JSON.
+async fn run_with_summary(
+    orch: &Arc<AgentOrchestrator>,
+    name: &str,
+    input: serde_json::Value,
+) -> (String, serde_json::Value) {
     let mut ctx = ExecutorContext::default();
     ctx.orchestrator = Some(orch.clone());
     // The orchestrator's own stores, not per-run ephemeral ones, so the
@@ -72,10 +81,12 @@ async fn run(orch: &Arc<AgentOrchestrator>, name: &str, input: serde_json::Value
         parts: vec![Part::Text(input.to_string())],
         ..Default::default()
     };
-    orch.execute(name, msg, Arc::new(ctx), None)
+    let out = orch
+        .execute(name, msg, Arc::new(ctx), None)
         .await
         .expect("workflow runs");
-    task_id
+    let summary = serde_json::from_str(&out.content.unwrap_or_default()).expect("summary JSON");
+    (task_id, summary)
 }
 
 fn workflow(base: &str) -> serde_json::Value {
@@ -211,4 +222,275 @@ async fn an_invalid_definition_fails_the_run_task() {
         .await
         .is_err());
     assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Failed);
+}
+
+// ── The run's result (T8668) ────────────────────────────────────────────────
+
+/// [`workflow`] with a `result` template.
+fn workflow_with_result(base: &str, result: serde_json::Value) -> serde_json::Value {
+    let mut def = workflow(base);
+    def["result"] = result;
+    def
+}
+
+async fn mock_count(server: &MockServer, item: u32, count: u32) {
+    Mock::given(method("GET"))
+        .and(path(format!("/items/{item}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"count": count})))
+        .mount(server)
+        .await;
+}
+
+async fn kept_context(store: &InMemoryWorkflowStore, task_id: &str) -> serde_json::Value {
+    store
+        .get_run(task_id)
+        .await
+        .unwrap()
+        .expect("run kept")
+        .context
+}
+
+/// A completed run evaluates the template once over its input and step outputs, keeps it at
+/// `context.result` and returns it in the summary. Even a definition stored without the
+/// save check never reads `env` or `state` into it.
+#[tokio::test]
+async fn t8668_a_completed_run_keeps_its_result_over_input_and_steps() {
+    let server = MockServer::start().await;
+    mock_count(&server, 42, 3).await;
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    register(
+        &orch,
+        "probe",
+        workflow_with_result(
+            &server.uri(),
+            serde_json::json!({
+                "item": "{input.item}",
+                "count": "{steps.fetch.body.count}",
+                "line": "item {input.item} has {steps.fetch.body.count}",
+                "nested": ["{steps.fetch.body}"],
+                // Registered straight into the store (no save check): still never read.
+                "token": "{env.TOKEN}",
+                "last": "{state.last}"
+            }),
+        ),
+    )
+    .await;
+
+    let (task_id, summary) =
+        run_with_summary(&orch, "probe", serde_json::json!({"item": 42})).await;
+
+    assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Completed);
+    let context = kept_context(&store, &task_id).await;
+    let result = &context["result"];
+    assert_eq!(result["item"], 42);
+    assert_eq!(result["count"], 3);
+    assert_eq!(result["line"], "item 42 has 3");
+    assert_eq!(result["nested"][0]["count"], 3);
+    assert_eq!(result["token"], "{env.TOKEN}");
+    assert!(result["last"].is_null(), "state read into result: {result}");
+    assert_eq!(context["state"]["last"], 3, "the run did set the state");
+    assert!(!context.to_string().contains("s3cret"));
+    assert_eq!(summary["status"], "completed");
+    assert_eq!(&summary["result"], result);
+}
+
+/// A `result` that names `env`, `state` or the legacy `context` is refused when the
+/// workflow is saved (`prepare_agent_for_save`, which every host calls before it writes),
+/// not first at run time.
+#[tokio::test]
+async fn t8668_a_result_naming_env_or_state_is_refused_at_registration() {
+    let orch = orchestrator(Arc::new(InMemoryWorkflowStore::new())).await;
+    let config = |result: Option<serde_json::Value>| {
+        let mut def = workflow("http://127.0.0.1:9");
+        if let Some(r) = result {
+            def["result"] = r;
+        }
+        AgentConfig::WorkflowAgent(WorkflowAgentDefinition {
+            name: "probe".into(),
+            description: "test".into(),
+            version: "0.1.0".into(),
+            definition: def,
+            input_schema: None,
+            triggers: vec![],
+            channels: None,
+            connections: vec![],
+            tools: None,
+            memory: None,
+            task: None,
+        })
+    };
+    for (bad, namespace) in [
+        (serde_json::json!({"t": "{env.TOKEN}"}), "env"),
+        (serde_json::json!("Bearer {env.TOKEN}"), "env"),
+        (serde_json::json!({"a": ["{state.last}"]}), "state"),
+        (serde_json::json!("{state}"), "state"),
+        (serde_json::json!({"t": "{context.TOKEN}"}), "context"),
+    ] {
+        let err = orch
+            .prepare_agent_for_save(&mut config(Some(bad.clone())))
+            .await
+            .expect_err(&format!("{bad} must be refused"));
+        assert!(err.contains(namespace), "{err}");
+        assert!(
+            !err.contains("TOKEN"),
+            "the error repeats the template: {err}"
+        );
+    }
+    for fine in [
+        None,
+        Some(serde_json::json!({"item": "{input.item}", "n": "{steps.fetch.body.count}"})),
+        Some(serde_json::json!("plain text with {braces} and 7")),
+    ] {
+        orch.prepare_agent_for_save(&mut config(fine.clone()))
+            .await
+            .unwrap_or_else(|e| panic!("{fine:?} refused: {e}"));
+    }
+}
+
+/// No template, no result: nothing at `context.result` and `null` in the summary (no
+/// "last step" stand-in).
+#[tokio::test]
+async fn t8668_without_a_template_a_run_has_no_result() {
+    let server = MockServer::start().await;
+    mock_count(&server, 42, 3).await;
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    register(&orch, "probe", workflow(&server.uri())).await;
+
+    let (task_id, summary) =
+        run_with_summary(&orch, "probe", serde_json::json!({"item": 42})).await;
+
+    assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Completed);
+    assert!(kept_context(&store, &task_id).await.get("result").is_none());
+    assert!(summary["result"].is_null(), "{summary}");
+}
+
+/// Two runs of one workflow each keep their own result.
+#[tokio::test]
+async fn t8668_each_run_keeps_its_own_result() {
+    let server = MockServer::start().await;
+    mock_count(&server, 1, 10).await;
+    mock_count(&server, 2, 20).await;
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    register(
+        &orch,
+        "probe",
+        workflow_with_result(
+            &server.uri(),
+            serde_json::json!({"item": "{input.item}", "count": "{steps.fetch.body.count}"}),
+        ),
+    )
+    .await;
+
+    let first = run(&orch, "probe", serde_json::json!({"item": 1})).await;
+    let second = run(&orch, "probe", serde_json::json!({"item": 2})).await;
+
+    assert_eq!(
+        kept_context(&store, &first).await["result"],
+        serde_json::json!({"item": 1, "count": 10})
+    );
+    assert_eq!(
+        kept_context(&store, &second).await["result"],
+        serde_json::json!({"item": 2, "count": 20})
+    );
+}
+
+/// A failed run has no result, even with a template.
+#[tokio::test]
+async fn t8668_a_failed_run_has_no_result() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    register(
+        &orch,
+        "probe",
+        workflow_with_result(&server.uri(), serde_json::json!({"item": "{input.item}"})),
+    )
+    .await;
+
+    let (task_id, summary) = run_with_summary(&orch, "probe", serde_json::json!({"item": 7})).await;
+
+    assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Failed);
+    assert!(kept_context(&store, &task_id).await.get("result").is_none());
+    assert!(summary["result"].is_null(), "{summary}");
+}
+
+/// A run whose task was canceled has no result, even when its steps go on to finish.
+#[tokio::test]
+async fn t8668_a_canceled_run_has_no_result() {
+    let server = MockServer::start().await;
+    mock_count(&server, 42, 3).await;
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    register(
+        &orch,
+        "probe",
+        workflow_with_result(&server.uri(), serde_json::json!({"item": "{input.item}"})),
+    )
+    .await;
+
+    let thread = orch
+        .stores
+        .thread_store
+        .create_thread(distri_types::CreateThreadRequest {
+            agent_id: "probe".to_string(),
+            title: Some("canceled".into()),
+            thread_id: None,
+            attributes: None,
+            user_id: None,
+            external_id: None,
+            channel_id: None,
+        })
+        .await
+        .unwrap();
+    let task_id = uuid::Uuid::new_v4().to_string();
+    orch.stores
+        .task_store
+        .create_task(
+            distri_types::stores::CreateTaskInput::local(&thread.id)
+                .with_id(&task_id)
+                .with_status(TaskStatus::Running),
+        )
+        .await
+        .unwrap();
+    orch.stores
+        .task_store
+        .cancel_task_cascade(&task_id)
+        .await
+        .unwrap();
+
+    let mut ctx = ExecutorContext::default();
+    ctx.orchestrator = Some(orch.clone());
+    ctx.stores = Some(orch.stores.clone());
+    ctx.agent_id = "probe".into();
+    ctx.workspace_id = Some("ws-1".into());
+    ctx.task_id = task_id.clone();
+    ctx.thread_id = thread.id.clone();
+    ctx.run_id = uuid::Uuid::new_v4().to_string();
+    let msg = Message {
+        role: MessageRole::User,
+        parts: vec![Part::Text(serde_json::json!({"item": 42}).to_string())],
+        ..Default::default()
+    };
+    let out = orch.execute("probe", msg, Arc::new(ctx), None).await;
+
+    assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Canceled);
+    if let Some(state) = store.get_run(&task_id).await.unwrap() {
+        assert!(
+            state.context.get("result").is_none(),
+            "canceled run kept a result: {}",
+            state.context
+        );
+    }
+    if let Ok(out) = out {
+        let summary: serde_json::Value =
+            serde_json::from_str(&out.content.unwrap_or_default()).unwrap_or_default();
+        assert!(summary["result"].is_null(), "{summary}");
+    }
 }
