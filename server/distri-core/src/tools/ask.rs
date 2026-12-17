@@ -25,6 +25,29 @@ fn refused(name: &str) -> anyhow::Error {
     )
 }
 
+/// `ask_user`'s `choices` as a list. A list of strings is taken as it is. A
+/// string is taken too, because models send one even with the schema in front
+/// of them (`"choices": "v0.7.0"`, or `"a, b"`): it is split on commas, pipes
+/// and new lines, and a string with none of them is one choice. Without this the
+/// call was refused and the model asked again until the run ran out of steps.
+/// `None` for anything else (numbers, mixed lists, objects).
+fn choices_list(c: &Value) -> Option<Vec<String>> {
+    match c {
+        Value::Array(a) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>(),
+        Value::String(s) => Some(
+            s.split([',', '|', '\n'])
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
 /// Check a call's input before it is recorded: an empty question is an error
 /// the model can fix, not something to park on.
 pub fn validate_input(name: &str, input: &Value) -> Result<(), String> {
@@ -39,23 +62,16 @@ pub fn validate_input(name: &str, input: &Value) -> Result<(), String> {
             if !non_empty("question") {
                 return Err("ask_user needs a non-empty `question`".into());
             }
-            if let Some(c) = input.get("choices") {
-                if !c.is_null()
-                    && !c
-                        .as_array()
-                        .is_some_and(|a| a.iter().all(|v| v.as_str().is_some()))
-                {
-                    return Err("ask_user `choices` must be a list of strings".into());
-                }
-            }
+            let choices = match input.get("choices") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(c) => choices_list(c)
+                    .ok_or_else(|| "ask_user `choices` must be a list of strings".to_string())?,
+            };
             let allow_text = input
                 .get("allow_text")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            let has_choices = input
-                .get("choices")
-                .and_then(Value::as_array)
-                .is_some_and(|a| !a.is_empty());
+            let has_choices = !choices.is_empty();
             if !allow_text && !has_choices {
                 return Err("ask_user with allow_text=false needs `choices`".into());
             }
@@ -71,13 +87,21 @@ pub fn validate_input(name: &str, input: &Value) -> Result<(), String> {
     }
 }
 
-/// The input as stored on the pending call: `allow_text` made explicit.
+/// The input as stored on the pending call: `allow_text` made explicit, and
+/// `choices` always a list (a string the model sent becomes the list it names).
 pub fn normalized_input(name: &str, input: &Value) -> Value {
     let mut v = input.clone();
     if name == ASK_USER_TOOL {
         if let Some(o) = v.as_object_mut() {
             if !o.get("allow_text").is_some_and(Value::is_boolean) {
                 o.insert("allow_text".into(), Value::Bool(true));
+            }
+            if let Some(list) = o
+                .get("choices")
+                .filter(|c| c.is_string())
+                .and_then(choices_list)
+            {
+                o.insert("choices".into(), json!(list));
             }
         }
     }
@@ -196,6 +220,51 @@ mod tests {
         .is_ok());
         assert!(validate_input(APPROVAL_TOOL, &json!({"summary": "Publish"})).is_ok());
         assert!(validate_input(APPROVAL_TOOL, &json!({})).is_err());
+    }
+
+    /// Seen on staging (17 Dec): a model sent `"choices": "v0.7.0"` with
+    /// `allow_text: false`; the call was refused four times and the task failed
+    /// at max_iterations. A string is now taken as its list of choices.
+    #[test]
+    fn choices_as_a_string_are_taken_as_a_list() {
+        let one = json!({"question": "Which release?", "allow_text": false, "choices": "v0.7.0"});
+        assert!(validate_input(ASK_USER_TOOL, &one).is_ok());
+        assert_eq!(
+            normalized_input(ASK_USER_TOOL, &one)["choices"],
+            json!(["v0.7.0"])
+        );
+
+        let several = json!({"question": "q", "choices": "v0.6.0, v0.7.0 | v0.8.0\nlater"});
+        assert!(validate_input(ASK_USER_TOOL, &several).is_ok());
+        assert_eq!(
+            normalized_input(ASK_USER_TOOL, &several)["choices"],
+            json!(["v0.6.0", "v0.7.0", "v0.8.0", "later"])
+        );
+
+        // An empty string names no choice: fine with free text, refused without it.
+        assert!(validate_input(ASK_USER_TOOL, &json!({"question": "q", "choices": " "})).is_ok());
+        assert!(validate_input(
+            ASK_USER_TOOL,
+            &json!({"question": "q", "allow_text": false, "choices": " , "})
+        )
+        .is_err());
+
+        // A list is stored as it came; other shapes are still refused.
+        let list = json!({"question": "q", "choices": ["a", "b"]});
+        assert_eq!(
+            normalized_input(ASK_USER_TOOL, &list)["choices"],
+            json!(["a", "b"])
+        );
+        assert!(validate_input(
+            ASK_USER_TOOL,
+            &json!({"question": "q", "choices": {"a": 1}})
+        )
+        .is_err());
+        assert!(validate_input(
+            ASK_USER_TOOL,
+            &json!({"question": "q", "choices": ["a", 2]})
+        )
+        .is_err());
     }
 
     #[test]
