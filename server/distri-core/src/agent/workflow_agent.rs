@@ -556,6 +556,29 @@ impl WorkflowAgent {
         )
         .await
         .map_err(AgentError::Execution)?;
+        // A completed run's result: the definition's `result` template, evaluated once over
+        // the run's own `input` and `steps` (never `env` or `state`) and kept at
+        // `context.result`, which the context saved below carries. A failed, canceled or
+        // parked run has none (a result left from an earlier completion is dropped).
+        // A run canceled while its steps finished is not completed.
+        let completed =
+            status == distri_types::TaskStatus::Completed && !context.is_canceled().await;
+        let result = if completed {
+            run.definition
+                .evaluate_result(&context_to_keep(&run.context))
+        } else {
+            None
+        };
+        if let Some(ctx_obj) = run.context.as_object_mut() {
+            match result {
+                Some(result) => {
+                    ctx_obj.insert("result".to_string(), result);
+                }
+                None => {
+                    ctx_obj.remove("result");
+                }
+            }
+        }
         let final_state = run;
 
         // The run's task carries its status (the conversation's status is

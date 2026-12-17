@@ -862,6 +862,7 @@ impl AgentOrchestrator {
                     // The caller validates the definition's shape separately.
                     return Ok(());
                 };
+                definition.validate_result()?;
                 for step in &definition.steps {
                     if let distri_workflow::StepKind::AgentRun { agent_id, .. } = &step.kind {
                         if let Some(AgentConfig::StandardAgent(agent)) =
