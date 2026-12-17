@@ -1536,13 +1536,20 @@ impl AgentOrchestrator {
         &self,
         definition: crate::types::StandardDefinition,
     ) -> anyhow::Result<()> {
-        let agent_config =
-            distri_types::configuration::AgentConfig::StandardAgent(definition.clone());
-        self.stores
-            .agent_store
-            .update(agent_config)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))
+        self.update_agent_config(distri_types::configuration::AgentConfig::StandardAgent(
+            definition,
+        ))
+        .await
+    }
+
+    /// Save a changed agent of either kind: a workflow stays a workflow (`PUT /v1/agents/{id}`).
+    /// The store's error is kept as it is, so a host's `AgentError::AgentNotFound` reaches the
+    /// caller.
+    pub async fn update_agent_config(
+        &self,
+        agent_config: distri_types::configuration::AgentConfig,
+    ) -> anyhow::Result<()> {
+        self.stores.agent_store.update(agent_config).await
     }
 
     async fn call_agent(
