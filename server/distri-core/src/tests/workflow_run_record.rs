@@ -478,19 +478,193 @@ async fn t8668_a_canceled_run_has_no_result() {
         parts: vec![Part::Text(serde_json::json!({"item": 42}).to_string())],
         ..Default::default()
     };
-    let out = orch.execute("probe", msg, Arc::new(ctx), None).await;
+    let out = orch
+        .execute("probe", msg, Arc::new(ctx), None)
+        .await
+        .expect("the run returns its summary");
 
     assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Canceled);
-    if let Some(state) = store.get_run(&task_id).await.unwrap() {
+    // The run was made and its steps ran to the end: the result path was reached.
+    let state = store
+        .get_run(&task_id)
+        .await
+        .unwrap()
+        .expect("the run row exists");
+    let fetch = store
+        .get_step(&task_id, "fetch")
+        .await
+        .unwrap()
+        .expect("fetch ran");
+    assert_eq!(fetch.status, TaskStatus::Completed);
+    assert_eq!(state.context["steps"]["fetch"]["body"]["count"], 3);
+    assert!(
+        state.context.get("result").is_none(),
+        "canceled run kept a result: {}",
+        state.context
+    );
+    let summary: serde_json::Value =
+        serde_json::from_str(&out.content.expect("summary")).expect("summary JSON");
+    assert!(summary["result"].is_null(), "{summary}");
+}
+
+/// `set_state` writes the workflow's shared state; its output carries the whole document
+/// (`state`), which a result never does, through the step or through the bare `{steps}`.
+#[tokio::test]
+async fn t8668_a_result_never_carries_the_shared_state_document() {
+    let server = MockServer::start().await;
+    mock_count(&server, 42, 3).await;
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    for template in [
+        serde_json::json!({"remember": "{steps.remember}"}),
+        serde_json::json!("{steps}"),
+        serde_json::json!({"s": "{steps.remember.state}"}),
+    ] {
+        let name = format!("probe-{}", uuid::Uuid::new_v4().simple());
+        register(
+            &orch,
+            &name,
+            workflow_with_result(&server.uri(), template.clone()),
+        )
+        .await;
+        // Another run's entry, already in this workflow's shared document.
+        let key = distri_types::WorkflowStateKey::new(Some("ws-1"), &name);
+        orch.workflow_state_store
+            .merge_state(&key, serde_json::json!({"other_run": "theirs-7731"}))
+            .await
+            .unwrap();
+
+        let task_id = run(&orch, &name, serde_json::json!({"item": 42})).await;
+
+        assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Completed);
+        let context = kept_context(&store, &task_id).await;
+        // The run did read and write the shared document.
+        assert_eq!(context["state"]["other_run"], "theirs-7731");
+        let result = context.get("result").expect("a result").to_string();
         assert!(
-            state.context.get("result").is_none(),
-            "canceled run kept a result: {}",
-            state.context
+            !result.contains("theirs-7731"),
+            "{template}: the shared document reached the result: {result}"
         );
+        // The step's own write (`set`) is still there.
+        if template != serde_json::json!({"s": "{steps.remember.state}"}) {
+            assert!(result.contains("\"set\""), "{template}: {result}");
+        }
     }
-    if let Ok(out) = out {
-        let summary: serde_json::Value =
-            serde_json::from_str(&out.content.unwrap_or_default()).unwrap_or_default();
-        assert!(summary["result"].is_null(), "{summary}");
-    }
+}
+
+/// A resumed run that errors before it completes loses the result an earlier completion
+/// left in its kept context.
+#[tokio::test]
+async fn t8668_a_resumed_run_that_errors_keeps_no_earlier_result() {
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    // A cycle: the driver refuses it, so the run errors.
+    let definition: distri_workflow::WorkflowDefinition =
+        serde_json::from_value(serde_json::json!({
+            "id": "loop",
+            "steps": [
+                {"id": "a", "label": "A", "depends_on": ["b"],
+                 "kind": {"type": "set_state", "values": {"x": 1}}},
+                {"id": "b", "label": "B", "depends_on": ["a"],
+                 "kind": {"type": "set_state", "values": {"y": 1}}}
+            ],
+            "result": {"done": true}
+        }))
+        .unwrap();
+    register(&orch, "loop", serde_json::to_value(&definition).unwrap()).await;
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let thread_id = uuid::Uuid::new_v4().to_string();
+    store
+        .create_run(
+            distri_workflow::WorkflowExecutionState::new(
+                &task_id, "loop", &thread_id, "user", definition,
+            )
+            .with_context(serde_json::json!({"steps": {}, "result": {"done": "stale"}})),
+        )
+        .await
+        .unwrap();
+
+    let mut ctx = ExecutorContext::default();
+    ctx.orchestrator = Some(orch.clone());
+    ctx.stores = Some(orch.stores.clone());
+    ctx.agent_id = "loop".into();
+    ctx.workspace_id = Some("ws-1".into());
+    ctx.task_id = task_id.clone();
+    ctx.thread_id = thread_id;
+    ctx.run_id = uuid::Uuid::new_v4().to_string();
+    let msg = Message {
+        role: MessageRole::User,
+        parts: vec![Part::Text("{}".into())],
+        ..Default::default()
+    };
+    assert!(orch
+        .execute("loop", msg, Arc::new(ctx), None)
+        .await
+        .is_err());
+    let context = kept_context(&store, &task_id).await;
+    assert!(
+        context.get("result").is_none(),
+        "an earlier result survived: {context}"
+    );
+}
+
+/// An `api_call` step's error never repeats its URL (a token in a query string stays out of
+/// the run's error, the callback and the run page), and an upstream body is cut after about
+/// 1 KB.
+#[tokio::test]
+async fn t8668_api_call_errors_drop_the_url_and_cap_the_body() {
+    // Port 1: nothing listens, so the request fails to connect.
+    let refused = serde_json::json!({
+        "id": "probe",
+        "steps": [{"id": "fetch", "label": "Fetch", "depends_on": ["check"],
+                   "kind": {"type": "api_call", "method": "GET",
+                            "url": "http://127.0.0.1:1/items?token=tok-55aa-secret"}},
+                  {"id": "check", "label": "Check",
+                   "kind": {"type": "api_call", "method": "GET", "expect_status": [200],
+                            "url": "http://127.0.0.1:1/health?token=tok-55aa-secret"}}]
+    });
+    let store = Arc::new(InMemoryWorkflowStore::new());
+    let orch = orchestrator(store.clone()).await;
+    register(&orch, "refused", refused).await;
+    let task_id = run(&orch, "refused", serde_json::json!({})).await;
+    assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Failed);
+    let fetch = store.get_step(&task_id, "fetch").await.unwrap().unwrap();
+    let error = fetch.error.expect("fetch failed");
+    assert!(error.starts_with("Request failed"), "{error}");
+    assert!(
+        !error.contains("tok-55aa-secret") && !error.contains("127.0.0.1"),
+        "{error}"
+    );
+    // A probe reports the failure as data, without the URL.
+    let check = store.get_step(&task_id, "check").await.unwrap().unwrap();
+    let probe = check.result.expect("probe result").to_string();
+    assert!(probe.contains("\"ok\":false"), "{probe}");
+    assert!(!probe.contains("tok-55aa-secret"), "{probe}");
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(500)
+                .set_body_json(serde_json::json!({"detail": "é".repeat(5000)})),
+        )
+        .mount(&server)
+        .await;
+    let big = serde_json::json!({
+        "id": "big",
+        "steps": [{"id": "fetch", "label": "Fetch",
+                   "kind": {"type": "api_call", "method": "GET",
+                            "url": format!("{}/items", server.uri())}}]
+    });
+    register(&orch, "big", big).await;
+    let task_id = run(&orch, "big", serde_json::json!({})).await;
+    let error = store
+        .get_step(&task_id, "fetch")
+        .await
+        .unwrap()
+        .unwrap()
+        .error
+        .expect("fetch failed");
+    assert!(error.starts_with("HTTP 500"), "{error}");
+    assert!(error.len() < 1200, "{} bytes", error.len());
+    assert!(error.ends_with('…'), "{error}");
 }
