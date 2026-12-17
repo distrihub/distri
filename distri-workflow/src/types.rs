@@ -56,6 +56,12 @@ pub struct WorkflowDefinition {
     /// (`workflow_state_set`). Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub debug_can_set_state: bool,
+    /// What a completed run returns: a JSON template over `{input.*}` and `{steps.<id>.*}`,
+    /// evaluated once when the run completes and kept at `context.result`. `None` (default):
+    /// the run has no result. It may not read `{env.*}`, `{state.*}` or `{context.*}`
+    /// ([`WorkflowDefinition::validate_result`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
 }
 
 /// A paused run's deadline: after `after_secs`, the paused step is skipped or the run fails.
@@ -71,6 +77,9 @@ pub enum PauseDeadlineAction {
     Skip,
     Fail,
 }
+
+/// Namespaces a workflow's `result` template may not read.
+const RESULT_REFUSED_NAMESPACES: &[&str] = &["env", "state", "context"];
 
 /// Built-in channel commands a workflow may not shadow. Mirrors
 /// `distri-gateway` `ChannelCommand::parse`.
@@ -129,6 +138,7 @@ impl WorkflowDefinition {
             entry_points: vec![],
             pause_deadline: None,
             debug_can_set_state: false,
+            result: None,
         }
     }
 
@@ -179,6 +189,52 @@ impl WorkflowDefinition {
         }
 
         reachable
+    }
+
+    /// The `result` template names only `{input.*}` and `{steps.<id>.*}`: a reference to
+    /// `env` (connection tokens), `state` (shared by every run of the workflow) or the legacy
+    /// `context` (which falls back to `env`) is refused. Run at save.
+    pub fn validate_result(&self) -> Result<(), String> {
+        fn check(value: &serde_json::Value) -> Result<(), String> {
+            match value {
+                serde_json::Value::String(s) => {
+                    let mut rest = s.as_str();
+                    while let Some(open) = rest.find('{') {
+                        let Some(close) = rest[open..].find('}') else {
+                            break;
+                        };
+                        let reference = rest[open + 1..open + close].trim();
+                        let namespace = reference.split('.').next().unwrap_or("");
+                        if RESULT_REFUSED_NAMESPACES.contains(&namespace) {
+                            return Err(format!(
+                                "`result` may not read `{namespace}`; it reads only `input` and `steps`"
+                            ));
+                        }
+                        rest = &rest[open + close + 1..];
+                    }
+                    Ok(())
+                }
+                serde_json::Value::Array(items) => items.iter().try_for_each(check),
+                serde_json::Value::Object(map) => map.values().try_for_each(check),
+                _ => Ok(()),
+            }
+        }
+        match &self.result {
+            Some(template) => check(template),
+            None => Ok(()),
+        }
+    }
+
+    /// The run's result: the `result` template resolved against the run's `input` and
+    /// `steps` only (never `env` or `state`, whatever the context holds). `None` without a
+    /// template.
+    pub fn evaluate_result(&self, context: &serde_json::Value) -> Option<serde_json::Value> {
+        let template = self.result.as_ref()?;
+        let scope = serde_json::json!({
+            "input": context.get("input").cloned().unwrap_or(serde_json::Value::Null),
+            "steps": context.get("steps").cloned().unwrap_or_else(|| serde_json::json!({})),
+        });
+        Some(crate::resolve::resolve_value(template, &scope))
     }
 
     /// Every entry point's triggers pass [`distri_types::WorkflowTrigger::validate`] (a
@@ -1944,6 +2000,10 @@ pub struct WorkflowRunSummary {
     pub workflow_id: String,
     pub status: TaskStatus,
     pub steps: Vec<WorkflowStepSummary>,
+    /// The definition's `result` template as evaluated when the run completed
+    /// (`context.result`); `null` when the run has no template or did not complete.
+    #[serde(default)]
+    pub result: Option<serde_json::Value>,
 }
 
 impl WorkflowRunSummary {
@@ -1964,10 +2024,15 @@ impl WorkflowRunSummary {
                 error: sr.error.clone(),
             })
             .collect();
+        let result = match status {
+            TaskStatus::Completed => run.context.get("result").cloned(),
+            _ => None,
+        };
         Self {
             workflow_id: run.id().to_string(),
             status,
             steps,
+            result,
         }
     }
 }
