@@ -1536,8 +1536,17 @@ impl AgentOrchestrator {
         &self,
         definition: crate::types::StandardDefinition,
     ) -> anyhow::Result<()> {
-        let agent_config =
-            distri_types::configuration::AgentConfig::StandardAgent(definition.clone());
+        self.update_agent_config(distri_types::configuration::AgentConfig::StandardAgent(
+            definition,
+        ))
+        .await
+    }
+
+    /// Save a changed agent of either kind: a workflow stays a workflow (`PUT /v1/agents/{id}`).
+    pub async fn update_agent_config(
+        &self,
+        agent_config: distri_types::configuration::AgentConfig,
+    ) -> anyhow::Result<()> {
         self.stores
             .agent_store
             .update(agent_config)

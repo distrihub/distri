@@ -2149,131 +2149,150 @@ async fn create_agent(
     body: web::Bytes,
     executor: web::Data<Arc<AgentOrchestrator>>,
 ) -> HttpResponse {
-    let content_type = req
-        .headers()
-        .get(actix_web::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    // JSON bodies may be either a StandardDefinition (legacy) or the tagged
-    // AgentConfig enum (workflow_agent / standard_agent). Markdown bodies
-    // always parse as StandardDefinition. We normalise to AgentConfig before
-    // registering so workflow agents are persisted as a workflow variant.
-    let agent_config: distri_types::configuration::AgentConfig =
-        if content_type.contains("application/json") {
-            // Try the discriminated AgentConfig first; fall back to a bare
-            // StandardDefinition for clients that haven't been updated.
-            match serde_json::from_slice::<distri_types::configuration::AgentConfig>(&body) {
-                Ok(cfg) => cfg,
-                Err(_) => match serde_json::from_slice::<StandardDefinition>(&body) {
-                    Ok(def) => distri_types::configuration::AgentConfig::StandardAgent(def),
-                    Err(e) => {
-                        return HttpResponse::BadRequest().json(json!({
-                            "error": format!("Failed to parse agent JSON: {}", e)
-                        }));
-                    }
-                },
-            }
-        } else {
-            let content = match String::from_utf8(body.to_vec()) {
-                Ok(s) => s,
-                Err(e) => {
-                    return HttpResponse::BadRequest().json(json!({
-                        "error": format!("Invalid UTF-8 body: {}", e)
-                    }));
-                }
-            };
-            match parse_agent_markdown_content(&content).await {
-                Ok(def) => distri_types::configuration::AgentConfig::StandardAgent(def),
-                Err(e) => {
-                    return HttpResponse::BadRequest().json(json!({
-                        "error": format!("Failed to parse agent markdown: {}", e)
-                    }));
-                }
-            }
-        };
-
-    // Variant-specific validation. Standard agents need their builtin /
-    // dynamic tool names checked. Workflow agents need their channel-command
-    // surface validated before they reach the store.
-    if let distri_types::configuration::AgentConfig::StandardAgent(ref definition) = agent_config {
-        if let Some(ref tools) = definition.tools {
-            let invalid = tools.invalid_builtin_tools();
-            if !invalid.is_empty() {
-                return HttpResponse::BadRequest().json(json!({
-                    "error": format!(
-                        "Unknown builtin tool(s): {}. Valid tools: {}",
-                        invalid.join(", "),
-                        distri_types::VALID_BUILTIN_TOOLS.join(", ")
-                    )
-                }));
-            }
-            for factory in &tools.dynamic {
-                if let Err(e) = distri_core::tools::dynamic_factory::validate_dynamic_tool(factory)
-                {
-                    return HttpResponse::BadRequest().json(json!({ "error": e.to_string() }));
-                }
-            }
-        }
-    } else if let Some(refused) = workflow_save_refusal(&agent_config) {
+    let mut agent_config = match parse_agent_body(content_type(&req), &body).await {
+        Ok(config) => config,
+        Err(refused) => return refused,
+    };
+    if let Some(refused) = agent_save_refusal(&agent_config) {
         return refused;
     }
 
     // One environment per agent: fill in a missing environment and check
     // tools, sub-agents and workflow steps against it.
-    let mut agent_config = agent_config;
     if let Err(e) = executor.prepare_agent_for_save(&mut agent_config).await {
         return HttpResponse::UnprocessableEntity().json(json!({ "error": e }));
     }
 
-    let agent_name = agent_config.get_name().to_string();
     if let Err(e) = executor.register_agent_config(agent_config.clone()).await {
         return HttpResponse::BadRequest().json(json!({
             "error": format!("Failed to create agent: {}", e)
         }));
     }
+    saved_agent_response(&executor, agent_config).await
+}
 
-    // Build the response. Standard agents include resolved tools + the
-    // round-tripped markdown; workflow agents return the stored config
-    // verbatim (no tools, no markdown).
-    if let Some((agent, cloud)) = executor
+fn content_type(req: &actix_web::HttpRequest) -> &str {
+    req.headers()
+        .get(actix_web::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+}
+
+/// An agent body as create (`POST /v1/agents`) and update (`PUT /v1/agents/{id}`) read it.
+/// JSON is the tagged [`AgentConfig`] (`agent_type`: `standard_agent` or `workflow_agent`, so a
+/// workflow stays a workflow with its steps), else `{"markdown": "..."}`, else a bare
+/// [`StandardDefinition`] (older clients). Any other body is markdown with TOML frontmatter.
+async fn parse_agent_body(
+    content_type: &str,
+    body: &[u8],
+) -> Result<distri_types::configuration::AgentConfig, HttpResponse> {
+    use distri_types::configuration::AgentConfig;
+    if content_type.contains("application/json") {
+        if let Ok(config) = serde_json::from_slice::<AgentConfig>(body) {
+            return Ok(config);
+        }
+        return match serde_json::from_slice::<UpdateAgentRequest>(body) {
+            Ok(UpdateAgentRequest::MarkdownOnly { markdown }) => {
+                parse_agent_markdown_content(&markdown)
+                    .await
+                    .map(AgentConfig::StandardAgent)
+                    .map_err(|e| {
+                        HttpResponse::BadRequest().json(json!({
+                            "error": format!("Failed to parse agent markdown: {}", e)
+                        }))
+                    })
+            }
+            Ok(UpdateAgentRequest::Full(def)) => Ok(AgentConfig::StandardAgent(def)),
+            Err(e) => Err(HttpResponse::BadRequest().json(json!({
+                "error": format!("Failed to parse agent JSON: {}", e)
+            }))),
+        };
+    }
+    let content = String::from_utf8(body.to_vec()).map_err(|e| {
+        HttpResponse::BadRequest().json(json!({
+            "error": format!("Invalid UTF-8 body: {}", e)
+        }))
+    })?;
+    parse_agent_markdown_content(&content)
+        .await
+        .map(AgentConfig::StandardAgent)
+        .map_err(|e| {
+            HttpResponse::BadRequest().json(json!({
+                "error": format!("Failed to parse agent markdown: {}", e)
+            }))
+        })
+}
+
+/// The checks an agent passes before it is saved (create and update): a standard agent's
+/// builtin and dynamic tools, a workflow's [`workflow_save_refusal`]. `None` when it may be saved.
+fn agent_save_refusal(
+    agent_config: &distri_types::configuration::AgentConfig,
+) -> Option<HttpResponse> {
+    let distri_types::configuration::AgentConfig::StandardAgent(definition) = agent_config else {
+        return workflow_save_refusal(agent_config);
+    };
+    let tools = definition.tools.as_ref()?;
+    let invalid = tools.invalid_builtin_tools();
+    if !invalid.is_empty() {
+        return Some(HttpResponse::BadRequest().json(json!({
+            "error": format!(
+                "Unknown builtin tool(s): {}. Valid tools: {}",
+                invalid.join(", "),
+                distri_types::VALID_BUILTIN_TOOLS.join(", ")
+            )
+        })));
+    }
+    for factory in &tools.dynamic {
+        if let Err(e) = distri_core::tools::dynamic_factory::validate_dynamic_tool(factory) {
+            return Some(HttpResponse::BadRequest().json(json!({ "error": e.to_string() })));
+        }
+    }
+    None
+}
+
+/// What create and update answer with a saved agent: a standard agent with its resolved tools
+/// and round-tripped markdown; a workflow as stored (no tools, no markdown).
+async fn saved_agent_response(
+    executor: &AgentOrchestrator,
+    agent_config: distri_types::configuration::AgentConfig,
+) -> HttpResponse {
+    let Some((agent, cloud)) = executor
         .stores
         .agent_store
-        .get_with_cloud_metadata(&agent_name)
+        .get_with_cloud_metadata(agent_config.get_name())
         .await
-    {
-        match &agent_config {
-            distri_types::configuration::AgentConfig::StandardAgent(definition) => {
-                let markdown = build_markdown_from_definition(definition);
-                let context = Arc::default();
-                let tools = executor
-                    .get_agent_tools(definition, &context)
-                    .await
-                    .map(|r| {
-                        r.all_tools
-                            .into_iter()
-                            .map(|t| t.get_tool_definition())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                HttpResponse::Ok().json(AgentConfigWithTools {
-                    agent,
-                    resolved_tools: tools,
-                    markdown: Some(markdown),
-                    cloud,
+    else {
+        return HttpResponse::Ok().json(agent_config);
+    };
+    match &agent_config {
+        distri_types::configuration::AgentConfig::StandardAgent(definition) => {
+            let markdown = build_markdown_from_definition(definition);
+            let context = Arc::default();
+            let tools = executor
+                .get_agent_tools(definition, &context)
+                .await
+                .map(|r| {
+                    r.all_tools
+                        .into_iter()
+                        .map(|t| t.get_tool_definition())
+                        .collect()
                 })
-            }
-            distri_types::configuration::AgentConfig::WorkflowAgent(_) => {
-                HttpResponse::Ok().json(AgentConfigWithTools {
-                    agent,
-                    resolved_tools: Vec::new(),
-                    markdown: None,
-                    cloud,
-                })
-            }
+                .unwrap_or_default();
+            HttpResponse::Ok().json(AgentConfigWithTools {
+                agent,
+                resolved_tools: tools,
+                markdown: Some(markdown),
+                cloud,
+            })
         }
-    } else {
-        HttpResponse::Ok().json(agent_config)
+        distri_types::configuration::AgentConfig::WorkflowAgent(_) => {
+            HttpResponse::Ok().json(AgentConfigWithTools {
+                agent,
+                resolved_tools: Vec::new(),
+                markdown: None,
+                cloud,
+            })
+        }
     }
 }
 
@@ -2312,7 +2331,8 @@ fn workflow_save_refusal(
     }
 }
 
-/// Request body for updating an agent - supports either full definition or markdown only
+/// A JSON body that is only an agent's markdown (`{"markdown": "..."}`), or a bare
+/// standard definition.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum UpdateAgentRequest {
@@ -2334,127 +2354,33 @@ async fn update_agent(
     body: web::Bytes,
     executor: web::Data<Arc<AgentOrchestrator>>,
 ) -> HttpResponse {
-    let agent_id = id.into_inner();
-
-    let content_type = req
-        .headers()
-        .get(actix_web::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    // A workflow sent here passes the same checks as on create (its audiences above all).
-    if content_type.contains("application/json") {
-        if let Ok(config) =
-            serde_json::from_slice::<distri_types::configuration::AgentConfig>(&body)
-        {
-            if let Some(refused) = workflow_save_refusal(&config) {
-                return refused;
-            }
-        }
+    // The same parsing and checks as create: a workflow stays a workflow with its steps.
+    let mut agent_config = match parse_agent_body(content_type(&req), &body).await {
+        Ok(config) => config,
+        Err(refused) => return refused,
+    };
+    if let Some(refused) = agent_save_refusal(&agent_config) {
+        return refused;
     }
 
-    // Parse the request - supports full definition, markdown-only JSON, or raw markdown
-    let parsed: Result<StandardDefinition, AgentError> =
-        if content_type.contains("application/json") {
-            // Try parsing as UpdateAgentRequest (either markdown-only or full definition)
-            match serde_json::from_slice::<UpdateAgentRequest>(&body) {
-                Ok(UpdateAgentRequest::MarkdownOnly { markdown }) => {
-                    parse_agent_markdown_content(&markdown).await
-                }
-                Ok(UpdateAgentRequest::Full(def)) => Ok(def),
-                Err(e) => Err(AgentError::from(e)),
-            }
-        } else {
-            // Assume raw markdown
-            let content = match String::from_utf8(body.to_vec()) {
-                Ok(s) => s,
-                Err(e) => {
-                    return HttpResponse::BadRequest().json(json!({
-                        "error": format!("Invalid UTF-8 body: {}", e)
-                    }));
-                }
-            };
-            parse_agent_markdown_content(&content).await
-        };
-
-    let mut definition = match parsed {
-        Ok(def) => def,
-        Err(e) => {
-            return HttpResponse::BadRequest().json(json!({
-                "error": format!("Failed to parse agent definition: {}", e)
-            }));
-        }
-    };
-
-    // Ensure the name matches the path parameter
-    definition.name = agent_id;
-
-    // Validate builtin tool names
-    if let Some(ref tools) = definition.tools {
-        let invalid = tools.invalid_builtin_tools();
-        if !invalid.is_empty() {
-            return HttpResponse::BadRequest().json(json!({
-                "error": format!(
-                    "Unknown builtin tool(s): {}. Valid tools: {}",
-                    invalid.join(", "),
-                    distri_types::VALID_BUILTIN_TOOLS.join(", ")
-                )
-            }));
-        }
-        for factory in &tools.dynamic {
-            if let Err(e) = distri_core::tools::dynamic_factory::validate_dynamic_tool(factory) {
-                return HttpResponse::BadRequest().json(json!({ "error": e.to_string() }));
-            }
-        }
+    // The name is the path's.
+    let agent_id = id.into_inner();
+    match &mut agent_config {
+        distri_types::configuration::AgentConfig::StandardAgent(def) => def.name = agent_id,
+        distri_types::configuration::AgentConfig::WorkflowAgent(def) => def.name = agent_id,
     }
 
     // One environment per agent (same rules as create).
-    let mut agent_config = distri_types::configuration::AgentConfig::StandardAgent(definition);
     if let Err(e) = executor.prepare_agent_for_save(&mut agent_config).await {
         return HttpResponse::UnprocessableEntity().json(json!({ "error": e }));
     }
-    let definition = match agent_config {
-        distri_types::configuration::AgentConfig::StandardAgent(def) => def,
-        _ => {
-            return HttpResponse::InternalServerError()
-                .json(json!({ "error": "agent changed type while being saved" }));
-        }
-    };
 
-    if let Err(e) = executor.update_agent_definition(definition.clone()).await {
+    if let Err(e) = executor.update_agent_config(agent_config.clone()).await {
         return HttpResponse::BadRequest().json(json!({
             "error": format!("Failed to update agent: {}", e)
         }));
     }
-
-    // Return full response with cloud metadata if available
-    if let Some((agent, cloud)) = executor
-        .stores
-        .agent_store
-        .get_with_cloud_metadata(&definition.name)
-        .await
-    {
-        let markdown = build_markdown_from_definition(&definition);
-        let context = Arc::default();
-        let tools = executor
-            .get_agent_tools(&definition, &context)
-            .await
-            .map(|r| {
-                r.all_tools
-                    .into_iter()
-                    .map(|t| t.get_tool_definition())
-                    .collect()
-            })
-            .unwrap_or_default();
-        HttpResponse::Ok().json(AgentConfigWithTools {
-            agent,
-            resolved_tools: tools,
-            markdown: Some(markdown),
-            cloud,
-        })
-    } else {
-        HttpResponse::Ok().json(definition)
-    }
+    saved_agent_response(&executor, agent_config).await
 }
 
 /// Proxy an HTTP request with server-side secret resolution.
@@ -3001,6 +2927,58 @@ mod tests {
         )
         .await;
         assert_eq!(created.status(), actix_web::http::StatusCode::OK);
+    }
+
+    #[actix_rt::test]
+    async fn updating_a_workflow_keeps_its_kind_and_steps() {
+        let temp_dir = tempdir().unwrap();
+        let executor = build_executor(temp_dir.path()).await;
+        let json_req = || {
+            TestRequest::default()
+                .insert_header((header::CONTENT_TYPE, "application/json"))
+                .to_http_request()
+        };
+        let created = create_agent(
+            json_req(),
+            web::Bytes::from(workflow_with_audience("desk", json!(["group:support"]))),
+            web::Data::new(executor.clone()),
+        )
+        .await;
+        assert_eq!(created.status(), actix_web::http::StatusCode::OK);
+
+        // The same workflow with a second step, sent to PUT under another name in the body.
+        let mut changed: serde_json::Value =
+            serde_json::from_slice(&workflow_with_audience("other", json!(["group:support"])))
+                .unwrap();
+        changed["definition"]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "tell", "label": "Tell",
+                "kind": {"type": "client_tool", "tool": "notify", "to": ["group:support"]}}));
+        let updated = update_agent(
+            web::Path::from("desk".to_string()),
+            json_req(),
+            web::Bytes::from(serde_json::to_vec(&changed).unwrap()),
+            web::Data::new(executor.clone()),
+        )
+        .await;
+        assert_eq!(updated.status(), actix_web::http::StatusCode::OK);
+        let body = body_json(updated).await;
+        assert_eq!(body["agent_type"], "workflow_agent", "{body}");
+
+        let stored = executor.stores.agent_store.get("desk").await;
+        let Some(distri_types::configuration::AgentConfig::WorkflowAgent(def)) = stored else {
+            panic!("PUT must keep a workflow a workflow: {stored:?}");
+        };
+        assert_eq!(def.name, "desk");
+        let steps: Vec<&str> = def.definition["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(steps, ["look", "tell"]);
+        assert!(executor.stores.agent_store.get("other").await.is_none());
     }
 
     fn memory_store_config() -> StoreConfig {
