@@ -517,16 +517,21 @@ async fn t8668_a_result_never_carries_the_shared_state_document() {
     let orch = orchestrator(store.clone()).await;
     for template in [
         serde_json::json!({"remember": "{steps.remember}"}),
+        serde_json::json!({"tally": "{steps.tally}"}),
         serde_json::json!("{steps}"),
         serde_json::json!({"s": "{steps.remember.state}"}),
     ] {
         let name = format!("probe-{}", uuid::Uuid::new_v4().simple());
-        register(
-            &orch,
-            &name,
-            workflow_with_result(&server.uri(), template.clone()),
-        )
-        .await;
+        let mut definition = workflow_with_result(&server.uri(), template.clone());
+        // A `for_each` set_state as well: its output is one `{set, state}` per item.
+        definition["steps"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "tally", "label": "Tally", "for_each": "{input.tags}",
+                "kind": {"type": "set_state", "values": {"tag": "{item}"}}
+            }));
+        register(&orch, &name, definition).await;
         // Another run's entry, already in this workflow's shared document.
         let key = distri_types::WorkflowStateKey::new(Some("ws-1"), &name);
         orch.workflow_state_store
@@ -534,12 +539,20 @@ async fn t8668_a_result_never_carries_the_shared_state_document() {
             .await
             .unwrap();
 
-        let task_id = run(&orch, &name, serde_json::json!({"item": 42})).await;
+        let task_id = run(
+            &orch,
+            &name,
+            serde_json::json!({"item": 42, "tags": ["a", "b"]}),
+        )
+        .await;
 
         assert_eq!(task_status(&orch, &task_id).await, TaskStatus::Completed);
         let context = kept_context(&store, &task_id).await;
-        // The run did read and write the shared document.
+        // The run did read and write the shared document, through both set_state steps.
         assert_eq!(context["state"]["other_run"], "theirs-7731");
+        let tally = &context["steps"]["tally"];
+        assert_eq!(tally.as_array().map(|a| a.len()), Some(2), "{tally}");
+        assert!(tally.to_string().contains("theirs-7731"), "{tally}");
         let result = context.get("result").expect("a result").to_string();
         assert!(
             !result.contains("theirs-7731"),
