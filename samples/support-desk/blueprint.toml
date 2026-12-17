@@ -10,7 +10,7 @@ example = "Northwind Coffee"
 
 [params.desk_connection_id]
 ask = "Which connection holds the desk's signing secret (its id)? Make one named desk first; see the README."
-example = "3f0c2a8e-5b1d-4c7a-9e2f-6d8b1a4c0e57"
+example = "00000000-0000-0000-0000-000000000000"
 
 [params.callback_url]
 ask = "Where should distri post each ticket's result (an https address on your server)?"
