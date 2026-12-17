@@ -90,9 +90,10 @@ pub mod error_code {
     pub const EXTENDED_CARD_NOT_CONFIGURED: i32 = -32007;
     pub const EXTENSION_SUPPORT_REQUIRED: i32 = -32008;
     pub const VERSION_NOT_SUPPORTED: i32 = -32009;
-    /// distri: a message named a task that was stopped (canceled); its `data.code` is
-    /// `task_terminal`.
-    pub const TASK_TERMINAL: i32 = -32010;
+    /// distri's own: a message named a task that was stopped (canceled); its `data.code` is
+    /// `task_terminal`. Kept well away from A2A's sequence (-32001 to -32009 today), so a
+    /// code A2A adds next never collides with it.
+    pub const TASK_TERMINAL: i32 = -32050;
     pub const PARSE_ERROR: i32 = -32700;
     pub const INVALID_REQUEST: i32 = -32600;
     pub const METHOD_NOT_FOUND: i32 = -32601;

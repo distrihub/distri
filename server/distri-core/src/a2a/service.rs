@@ -284,7 +284,9 @@ impl A2AService {
             );
         }
         let ok = |v: serde_json::Value| Either::Right(JsonRpcResponse::success(req_id.clone(), v));
-        let err = |e: JsonRpcError| Either::Right(JsonRpcResponse::error(req_id.clone(), e));
+        let err = |e: JsonRpcError| {
+            Either::Right(JsonRpcResponse::error(req_id.clone(), terminal_for_dialect(e, legacy)))
+        };
         let stream_err = |e: JsonRpcError| {
             Either::Left(Box::pin(single_error_frame_stream(req_id.clone(), e)) as BoxedSseStream)
         };
@@ -596,7 +598,6 @@ impl A2AService {
         Ok(a2a_task)
     }
 
-    /// The state of a finished, non-canceled task named by `params.id`.
     /// `Err(AgentError::TaskTerminal)` when `task_id` names a stored task that was canceled
     /// (T7397: a canceled task takes nothing more). A completed or failed task named by id
     /// is left as before: some clients continue a task that way (durable mode re-queues it).
@@ -617,6 +618,7 @@ impl A2AService {
         }
     }
 
+    /// The state of a finished, non-canceled task named by `params.id`.
     async fn finished_state(&self, params: &serde_json::Value) -> Option<distri_a2a::TaskState> {
         let id = params.get("id")?.as_str()?;
         let task = self
@@ -1082,6 +1084,10 @@ impl A2AService {
             SegmentKind::Fresh
         };
 
+        // A canceled task was refused before this (`refuse_canceled_task`, T8496). A cancel
+        // landing between that read and the enqueue below is not re-checked here: closing that
+        // window needs a check-and-set enqueue on the task row (skip a canceled one) in the
+        // task store, a store change of its own.
         task_store
             .get_or_create_task(&thread_id, &task_id)
             .await
@@ -2411,6 +2417,19 @@ pub async fn build_final_message(
         &executor_context.thread_id,
         executor_context.parent_task_id.as_deref(),
     ))
+}
+
+/// A `task_terminal` error's `data.state` in the caller's spelling: the 0.x name
+/// (`canceled`) for a 0.x method, as every other state it is sent. Other errors pass as they are.
+fn terminal_for_dialect(mut e: JsonRpcError, legacy: bool) -> JsonRpcError {
+    if legacy && e.is_task_terminal() {
+        if let Some(state) = e.data.as_mut().and_then(|d| d.get_mut("state")) {
+            if let Some(parsed) = state.as_str().and_then(distri_a2a::TaskState::parse) {
+                *state = serde_json::Value::from(parsed.legacy_str());
+            }
+        }
+    }
+    e
 }
 
 /// The refusal of a message naming a canceled task (T8496).

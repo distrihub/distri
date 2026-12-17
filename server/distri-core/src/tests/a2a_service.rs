@@ -597,9 +597,11 @@ fn history_message_carries_final_flag_and_parts_metadata() {
 //
 // `message/send` and `message/stream` (and their A2A 1.0 names) with the
 // `taskId` of a canceled task run nothing on it: each answers the JSON-RPC
-// error `task_terminal` (-32010, served as HTTP 409), never an SSE stream
-// that replays the old `run_started` and closes. The run-level tests in
-// `durable_runs.rs` cover both modes and the completed-task guard.
+// error `task_terminal` (-32050, served as HTTP 409), never an SSE stream
+// that replays the old `run_started` and closes. This agent has no model, so
+// its own "nothing stored" check is weak (a send would stop at secret
+// validation anyway); the run-level tests in `durable_runs.rs` are the real
+// check, in both modes, with the completed / failed guard.
 #[tokio::test]
 async fn a_message_to_a_canceled_task_is_refused_before_anything_runs() {
     use distri_types::StandardDefinition;
@@ -673,7 +675,9 @@ async fn a_message_to_a_canceled_task_is_refused_before_anything_runs() {
             let data = err.data.expect("data");
             assert_eq!(data["code"], "task_terminal", "{data}");
             assert_eq!(data["task_id"], task_id.as_str());
-            assert_eq!(data["state"], state, "{data}");
+            // The state in the caller's spelling: 0.x method names get the 0.x name.
+            let want = if method.contains('/') { "canceled" } else { state };
+            assert_eq!(data["state"], want, "{method}: {data}");
         }
         // Nothing ran: the task is as it was, with no message added.
         let task = orchestrator
