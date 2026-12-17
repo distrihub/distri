@@ -59,7 +59,8 @@ pub struct WorkflowDefinition {
     /// What a completed run returns: a JSON template over `{input.*}` and `{steps.<id>.*}`,
     /// evaluated once when the run completes and kept at `context.result`. `None` (default):
     /// the run has no result. Step outputs are included as they are, except a `set_state`
-    /// step's `state` (the workflow's shared state document), which is left out; a `code`
+    /// step's `state` (the workflow's shared state document), which is left out (from each
+    /// item's output too, with `for_each`); a `code`
     /// step's output is whatever its author returns. It may not read `{env.*}`, `{state.*}`
     /// or `{context.*}` ([`WorkflowDefinition::validate_result`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,7 +231,8 @@ impl WorkflowDefinition {
     /// The run's result: the `result` template resolved against the run's `input` and
     /// `steps` only (never `env` or `state`, whatever the context holds). A `set_state`
     /// step's output loses its `state` key (the shared document every run of the workflow
-    /// writes); its `set` stays. `None` without a template.
+    /// writes), and so does each item's output of a `set_state` step with `for_each`; `set`
+    /// stays. `None` without a template.
     pub fn evaluate_result(&self, context: &serde_json::Value) -> Option<serde_json::Value> {
         let template = self.result.as_ref()?;
         let mut steps = context
@@ -239,11 +241,20 @@ impl WorkflowDefinition {
             .unwrap_or_else(|| serde_json::json!({}));
         if let Some(outputs) = steps.as_object_mut() {
             for step in &self.steps {
-                if matches!(step.kind, StepKind::SetState { .. }) {
-                    if let Some(output) = outputs.get_mut(&step.id).and_then(|o| o.as_object_mut())
-                    {
+                if !matches!(step.kind, StepKind::SetState { .. }) {
+                    continue;
+                }
+                match outputs.get_mut(&step.id) {
+                    Some(serde_json::Value::Object(output)) => {
                         output.remove("state");
                     }
+                    // `for_each`: one `{set, state}` per item.
+                    Some(serde_json::Value::Array(items)) => {
+                        for item in items.iter_mut().filter_map(|i| i.as_object_mut()) {
+                            item.remove("state");
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
