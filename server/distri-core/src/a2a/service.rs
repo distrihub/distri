@@ -294,7 +294,11 @@ impl A2AService {
             Method::SendStreamingMessage | Method::SendMessage => {
                 match self.answer_session(&input).await {
                     Ok(s) => s,
-                    Err(e) if method == Method::SendStreamingMessage => return stream_err(e),
+                    // A refused send to a canceled task is a JSON error (HTTP 409), never a
+                    // stream (T8496).
+                    Err(e) if method == Method::SendStreamingMessage && !e.is_task_terminal() => {
+                        return stream_err(e)
+                    }
                     Err(e) => return err(e),
                 }
             }
@@ -607,11 +611,7 @@ impl A2AService {
             .map_err(|e| AgentError::Session(e.to_string()))?;
         match task {
             Some(task) if task.status == crate::types::TaskStatus::Canceled => {
-                let state: distri_a2a::TaskState = task.status.into();
-                Err(AgentError::TaskTerminal {
-                    task_id: task_id.to_string(),
-                    state: state.as_str().to_string(),
-                })
+                Err(canceled_task_error(task_id))
             }
             _ => Ok(()),
         }
@@ -776,6 +776,9 @@ impl A2AService {
             match self.answer_session(&input).await {
                 Ok(Some(session)) => return Ok(session),
                 Ok(None) => {}
+                Err(e) if e.is_task_terminal() => {
+                    return Err(canceled_task_error(&terminal_task_id(&e)))
+                }
                 Err(e) => return Err(AgentError::Validation(e.message)),
             }
         }
@@ -2164,6 +2167,14 @@ impl A2AService {
             return Ok(None);
         };
         let answer = answer_parts(&params.message.parts);
+        // A message to a canceled task is refused with `task_terminal` (T8496), even when the
+        // task's calls are still listed as waiting (durable runs off). A tool result for one of
+        // its calls is an answer and is refused as closed by `complete_tool_call` (distri#241).
+        if task.status == crate::types::TaskStatus::Canceled
+            && !matches!(answer, AnswerParts::Results(_))
+        {
+            return Err(agent_error_to_jsonrpc(canceled_task_error(&task_id)));
+        }
         let waiting = orch.waiting_calls(&task_id).await;
         // A result for a call this task already had (durable: answered,
         // expired, …) is an answer too, so a retry gets duplicate / expired.
@@ -2400,6 +2411,24 @@ pub async fn build_final_message(
         &executor_context.thread_id,
         executor_context.parent_task_id.as_deref(),
     ))
+}
+
+/// The refusal of a message naming a canceled task (T8496).
+fn canceled_task_error(task_id: &str) -> AgentError {
+    AgentError::TaskTerminal {
+        task_id: task_id.to_string(),
+        state: distri_a2a::TaskState::Canceled.as_str().to_string(),
+    }
+}
+
+/// The task id a `task_terminal` error names.
+fn terminal_task_id(e: &JsonRpcError) -> String {
+    e.data
+        .as_ref()
+        .and_then(|d| d.get("task_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[cfg(test)]
