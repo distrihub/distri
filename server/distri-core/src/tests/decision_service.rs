@@ -130,7 +130,7 @@ fn secrets(pairs: &[(&str, &str)]) -> Arc<dyn SecretStore> {
 #[tokio::test]
 async fn builtin_provider_uses_its_secret_and_hosted_url() {
     let svc = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[("TYPESAFE_API_KEY", "ts-key")]),
         None,
     );
@@ -146,7 +146,7 @@ async fn builtin_provider_uses_its_secret_and_hosted_url() {
 #[tokio::test]
 async fn workers_ai_needs_token_and_account() {
     let only_token = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[("CLOUDFLARE_API_TOKEN", "cf")]),
         None,
     );
@@ -161,7 +161,7 @@ async fn workers_ai_needs_token_and_account() {
     }
 
     let both = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[
             ("CLOUDFLARE_API_TOKEN", "cf"),
             ("CLOUDFLARE_ACCOUNT_ID", "acc9"),
@@ -182,7 +182,7 @@ async fn workers_ai_needs_token_and_account() {
 #[tokio::test]
 async fn missing_and_empty_keys_are_reported_by_name() {
     for store in [secrets(&[]), secrets(&[("OPENROUTER_API_KEY", "")])] {
-        let svc = DecisionService::new(reqwest::Client::new(), store, None);
+        let svc = DecisionService::new(crate::net_guard::Guard::current().client(), store, None);
         let err = svc
             .decide(&request("openrouter/typesafe/jev"))
             .await
@@ -194,7 +194,11 @@ async fn missing_and_empty_keys_are_reported_by_name() {
 
 #[tokio::test]
 async fn secret_store_failures_surface() {
-    let svc = DecisionService::new(reqwest::Client::new(), Arc::new(FailingSecrets), None);
+    let svc = DecisionService::new(
+        crate::net_guard::Guard::current().client(),
+        Arc::new(FailingSecrets),
+        None,
+    );
     let err = svc
         .decide(&request("typesafe/jev-latest"))
         .await
@@ -205,7 +209,11 @@ async fn secret_store_failures_surface() {
 
 #[tokio::test]
 async fn non_decision_providers_are_rejected() {
-    let svc = DecisionService::new(reqwest::Client::new(), secrets(&[]), None);
+    let svc = DecisionService::new(
+        crate::net_guard::Guard::current().client(),
+        secrets(&[]),
+        None,
+    );
     for model in ["openai/gpt-5", "anthropic/claude", "typo/jev"] {
         assert!(
             matches!(
@@ -230,7 +238,7 @@ async fn decisions_provider_provider_reads_base_url_and_optional_key_from_settin
         .await;
 
     let svc = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[
             ("DECISIONS_BASE_URL", &format!("{}/v1/", server.uri())),
             ("DECISIONS_API_KEY", "dev-key"),
@@ -242,7 +250,7 @@ async fn decisions_provider_provider_reads_base_url_and_optional_key_from_settin
 
     // No key: allowed (a llama-server may run without --api-key), no bearer.
     let no_key = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[("DECISIONS_BASE_URL", "http://127.0.0.1:8090/v1")]),
         None,
     );
@@ -256,7 +264,11 @@ async fn decisions_provider_provider_reads_base_url_and_optional_key_from_settin
 
 #[tokio::test]
 async fn decisions_provider_without_base_url_names_the_setting() {
-    let svc = DecisionService::new(reqwest::Client::new(), secrets(&[]), None);
+    let svc = DecisionService::new(
+        crate::net_guard::Guard::current().client(),
+        secrets(&[]),
+        None,
+    );
     let err = svc.decide(&request("decisions/kev")).await.unwrap_err();
     assert!(err.to_string().contains("DECISIONS_BASE_URL"), "{err}");
     assert_eq!(distri_types::ApiError::from(err).status(), 400);
@@ -279,7 +291,7 @@ async fn custom_provider_is_called_at_systemone_under_its_base_url() {
         (format!("{}/v1", server.uri()), "local-key".to_string()),
     )]));
     let svc = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[]),
         Some(Arc::new(providers)),
     );
@@ -295,7 +307,7 @@ async fn custom_provider_without_key_sends_no_bearer() {
         ("http://127.0.0.1:8080/v1".to_string(), String::new()),
     )]));
     let svc = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[]),
         Some(Arc::new(providers)),
     );
@@ -310,7 +322,7 @@ async fn custom_provider_without_key_sends_no_bearer() {
 #[tokio::test]
 async fn unconfigured_custom_provider_is_a_lookup_error() {
     let svc = DecisionService::new(
-        reqwest::Client::new(),
+        crate::net_guard::Guard::current().client(),
         secrets(&[]),
         Some(Arc::new(Providers(HashMap::new()))),
     );

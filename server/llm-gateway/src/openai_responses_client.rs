@@ -298,7 +298,7 @@ pub enum TypedStreamEvent {
 
 #[derive(Clone)]
 pub struct OpenAIResponsesClient {
-    client: reqwest::Client,
+    client: distri_types::net_guard::GuardedClient,
     base_url: String,
     api_key: String,
     additional_headers: HashMap<String, String>,
@@ -325,7 +325,9 @@ impl OpenAIResponsesClient {
         additional_headers: HashMap<String, String>,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            // The base URL may be the workspace's: every request goes only to
+            // public addresses (T69).
+            client: distri_types::net_guard::Guard::current().client(),
             base_url,
             api_key,
             additional_headers,
