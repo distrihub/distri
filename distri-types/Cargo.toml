@@ -36,12 +36,17 @@ chrono = { version = "0.4", features = ["serde"] }
 comfy-table = "7.0"
 futures-util = "0.3"
 async-stream = "0.3"
-tokio = { version = "1.0", features = ["fs", "sync"] }
+tokio = { version = "1.0", features = ["fs", "sync", "net"] }
 crossbeam-channel = "0.5"
 base64 = "0.22.1"
 rand.workspace = true
 sha2 = "0.10"
 url = "2"
+# net_guard: outbound requests only reach public addresses (T69). reqwest 0.12 is
+# the version async-openai and oauth2 build their clients with.
+reqwest = { workspace = true, features = ["multipart"] }
+reqwest_012 = { package = "reqwest", version = "0.12", default-features = false }
+http = "1"
 handlebars = "6.0"
 toml = "0.8"
 actix-web = { workspace = true, optional = true }

@@ -33,6 +33,7 @@ pub mod tenant_context;
 pub use agent::*;
 pub mod prompt;
 pub mod redact;
+pub mod net_guard;
 pub use orchestrator::*;
 
 mod hooks;

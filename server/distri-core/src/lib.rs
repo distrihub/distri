@@ -15,7 +15,7 @@ pub mod llm;
 pub mod llm_call;
 pub mod llm_service;
 pub mod logging;
-pub mod net_guard;
+pub use distri_types::net_guard;
 
 pub mod openai_responses_llm;
 pub mod secrets;

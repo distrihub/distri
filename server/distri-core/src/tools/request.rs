@@ -268,21 +268,16 @@ pub async fn execute_http_request(
     let guard = crate::net_guard::Guard::current();
     let client = if bound_to_hosts {
         // A redirect would take the secret to a host it was not checked for.
-        guard
-            .client_builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?
+        guard.client_builder().no_redirects().build()?
     } else if *access == SecretAccess::Full {
         guard.client_builder().build()?
     } else {
         guard
             .client_builder()
-            .redirect(guard.redirect_policy(Some(Box::new(
-                |attempt: &reqwest::redirect::Attempt| {
-                    let first = attempt.previous().first().map(|u| u.origin());
-                    first.is_some_and(|o| o == attempt.url().origin())
-                },
-            ))))
+            .redirect_also(|attempt: &reqwest::redirect::Attempt| {
+                let first = attempt.previous().first().map(|u| u.origin());
+                first.is_some_and(|o| o == attempt.url().origin())
+            })
             .build()?
     };
     let method_str = input.method.to_string();
@@ -311,8 +306,9 @@ pub async fn execute_http_request(
     }
 
     // A transport error names the URL it failed on, secrets and all: drop it.
-    let response = guard
-        .send(request.timeout(std::time::Duration::from_secs(120)))
+    let response = request
+        .timeout(std::time::Duration::from_secs(120))
+        .send()
         .await
         .map_err(|e| e.without_url())?;
 

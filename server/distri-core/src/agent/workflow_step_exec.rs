@@ -145,7 +145,7 @@ pub(crate) async fn execute_step_as(
             if let Some(expected) = expect_status {
                 // Probe mode: the HTTP status is data, never a failure.
                 let started = std::time::Instant::now();
-                return Ok(match guard.send(request).await {
+                return Ok(match request.send().await {
                     Ok(resp) => {
                         let status_code = resp.status().as_u16();
                         let text = resp.text().await.unwrap_or_default();
@@ -174,7 +174,7 @@ pub(crate) async fn execute_step_as(
                 });
             }
 
-            match guard.send(request).await {
+            match request.send().await {
                 Ok(resp) => {
                     let status_code = resp.status().as_u16();
                     let resp_body: serde_json::Value =

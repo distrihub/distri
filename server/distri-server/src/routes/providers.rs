@@ -167,13 +167,11 @@ async fn probe_models(base_url: &str, api_key: &str) -> Result<Vec<String>, Stri
     // The base URL may be the caller's: public addresses only (T69).
     let guard = distri_core::net_guard::Guard::current();
     let resp = guard
-        .send(
-            guard
-                .client()
-                .get(&url)
-                .header("Authorization", format!("Bearer {api_key}"))
-                .header("api-key", api_key),
-        )
+        .client()
+        .get(&url)
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("api-key", api_key)
+        .send()
         .await
         .map_err(|e| probe_error(&url, e))?;
 
@@ -224,7 +222,7 @@ async fn probe_with_config(
     if let Some(body) = &cfg.body {
         req = req.json(body);
     }
-    let resp = guard.send(req).await.map_err(|e| probe_error(&url, e))?;
+    let resp = req.send().await.map_err(|e| probe_error(&url, e))?;
     let status = resp.status().as_u16();
 
     let ok = if !cfg.accept_status.is_empty() {
