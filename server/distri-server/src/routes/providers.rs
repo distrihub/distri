@@ -150,18 +150,32 @@ struct ModelsListEntry {
     id: String,
 }
 
+/// A probe's failure: a refused destination says only that.
+fn probe_error(url: &str, e: distri_core::net_guard::FetchError) -> String {
+    if e.is_refused() {
+        e.to_string()
+    } else {
+        format!("request to {url} failed: {e}")
+    }
+}
+
 /// Probe `GET {base_url}/models` to validate a URL + key combination.
 /// Sends the key as both `Authorization: Bearer` (OpenAI) and `api-key`
 /// (Azure) so one request works for any OpenAI-compatible endpoint.
 async fn probe_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let resp = reqwest::Client::new()
-        .get(&url)
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("api-key", api_key)
-        .send()
+    // The base URL may be the caller's: public addresses only (T69).
+    let guard = distri_core::net_guard::Guard::current();
+    let resp = guard
+        .send(
+            guard
+                .client()
+                .get(&url)
+                .header("Authorization", format!("Bearer {api_key}"))
+                .header("api-key", api_key),
+        )
         .await
-        .map_err(|e| format!("request to {url} failed: {e}"))?;
+        .map_err(|e| probe_error(&url, e))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -193,7 +207,9 @@ async fn probe_with_config(
     let url = cfg
         .url
         .replace("{base_url}", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    // The base URL may be the caller's: public addresses only (T69).
+    let guard = distri_core::net_guard::Guard::current();
+    let client = guard.client();
     let mut req = match cfg.method.to_uppercase().as_str() {
         "POST" => client.post(&url),
         "PUT" => client.put(&url),
@@ -208,10 +224,7 @@ async fn probe_with_config(
     if let Some(body) = &cfg.body {
         req = req.json(body);
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("request to {url} failed: {e}"))?;
+    let resp = guard.send(req).await.map_err(|e| probe_error(&url, e))?;
     let status = resp.status().as_u16();
 
     let ok = if !cfg.accept_status.is_empty() {
