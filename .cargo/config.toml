@@ -1,0 +1,5 @@
+[env]
+# Tests reach their mock servers on loopback; the outbound guard refuses that by
+# default (distri_types::net_guard, T69). Only processes cargo starts (cargo test,
+# cargo run) get this; a built binary run on its own stays strict.
+DISTRI_ALLOW_PRIVATE_FETCH = { value = "1", force = false }

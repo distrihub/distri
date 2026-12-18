@@ -2,7 +2,13 @@
 
 use std::net::IpAddr;
 
-use crate::net_guard::{is_internal_hostname, is_public_ip, is_refused, FetchError, Guard};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use crate::net_guard::{
+    check_resolved, is_internal_hostname, is_public_ip, is_refused, is_trusted_url,
+    resolve_checked, trust_url_prefix, Guard, Lookup, LookupFuture,
+};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -129,18 +135,26 @@ fn urls_are_checked_before_any_lookup() {
 
 #[test]
 fn the_test_switch_allows_private_but_not_other_schemes() {
+    // distri's test runs set DISTRI_ALLOW_PRIVATE_FETCH (.cargo/config.toml).
     let open = Guard::current();
-    assert!(open.allows_private(), "distri-core's tests start allowed");
+    assert!(
+        open.allows_private(),
+        "the test run allows private addresses"
+    );
     assert!(open.check_url_str("http://127.0.0.1/").is_ok());
     assert!(open.check_url_str("file:///etc/hosts").is_err());
 }
 
 async fn refused(url: &str) -> bool {
-    let g = Guard::STRICT;
-    match g.send(g.client().get(url)).await {
+    match Guard::STRICT.client().get(url).send().await {
         Err(e) => e.is_refused(),
         Ok(_) => false,
     }
+}
+
+/// A lookup that answers `addr` for every name.
+fn stub_lookup(addr: SocketAddr) -> Lookup {
+    Arc::new(move |_host: String| -> LookupFuture { Box::pin(async move { Ok(vec![addr]) }) })
 }
 
 #[tokio::test]
@@ -164,52 +178,113 @@ async fn a_strict_client_refuses_private_destinations() {
 }
 
 #[tokio::test]
-async fn a_name_that_resolves_to_a_private_address_is_refused_at_lookup() {
-    // `localhost` would also be refused by name; the resolver refuses it by
-    // its addresses too.
-    let err = crate::net_guard::resolve_checked("localhost", Guard::STRICT)
+async fn a_public_looking_name_that_resolves_to_a_private_address_is_refused() {
+    // The name passes the name rules; only its address gives it away.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let addr = *server.address();
+    let url = format!("http://api.example.com:{}/", addr.port());
+    assert!(Guard::STRICT.check_url_str(&url).is_ok());
+
+    // The check on what a lookup answered.
+    for private in ["127.0.0.1:0", "10.0.0.7:0", "169.254.169.254:0", "[::1]:0"] {
+        let a: SocketAddr = private.parse().unwrap();
+        let err = check_resolved("api.example.com", &[a], Guard::STRICT).unwrap_err();
+        assert!(is_refused(err.as_ref()), "{private}");
+    }
+    // A name with one private record among public ones is refused whole.
+    let mixed: Vec<SocketAddr> = vec!["8.8.8.8:0".parse().unwrap(), "10.0.0.1:0".parse().unwrap()];
+    assert!(check_resolved("api.example.com", &mixed, Guard::STRICT).is_err());
+    assert!(check_resolved("api.example.com", &mixed[..1], Guard::STRICT).is_ok());
+
+    // A strict client whose lookup answers the loopback server never reaches it.
+    let strict = Guard::STRICT
+        .client_builder_with_lookup(stub_lookup(addr))
+        .build()
+        .unwrap();
+    let err = strict.get(&url).send().await.unwrap_err();
+    assert!(err.is_refused(), "{err:?}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    // The same stub with private addresses allowed does reach it: the stub is
+    // what the client connects to.
+    let open = Guard::current()
+        .client_builder_with_lookup(stub_lookup(addr))
+        .build()
+        .unwrap();
+    assert_eq!(open.get(&url).send().await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn internal_names_are_refused_at_lookup() {
+    let err = resolve_checked("localhost", Guard::STRICT)
         .await
         .unwrap_err();
     assert!(is_refused(err.as_ref()));
-
-    // A client whose request skips the URL check still refuses at lookup.
-    let res = Guard::STRICT
-        .client()
-        .get("http://localhost:9/")
-        .send()
-        .await
-        .unwrap_err();
-    assert!(FetchError::from(res).is_refused());
 }
 
 #[tokio::test]
 async fn a_redirect_to_a_private_address_is_refused() {
-    // The first hop is a test server (allowed through `current`), the
-    // redirect target is checked by the strict policy it carries.
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "http://169.254.169.254/latest/"),
-        )
-        .mount(&server)
-        .await;
-    let client = reqwest::Client::builder()
-        .redirect(Guard::STRICT.redirect_policy(None))
-        .build()
-        .unwrap();
-    let err = client.get(server.uri()).send().await.unwrap_err();
-    assert!(FetchError::from(err).is_refused());
-
-    for target in ["http://[::1]/", "http://localhost/", "http://10.1.1.1/"] {
+    // The first hop is a local test server (allowed); every redirect hop is
+    // checked strictly.
+    for target in [
+        "http://169.254.169.254/latest/",
+        "http://[::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://localhost/",
+        "http://10.1.1.1/",
+    ] {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(302).insert_header("location", target))
             .mount(&server)
             .await;
+        let client = Guard::current()
+            .client_builder()
+            .strict_redirects()
+            .build()
+            .unwrap();
         let err = client.get(server.uri()).send().await.unwrap_err();
-        assert!(
-            FetchError::from(err).is_refused(),
-            "redirect to {target} followed"
-        );
+        assert!(err.is_refused(), "redirect to {target} followed: {err:?}");
     }
+}
+
+#[test]
+fn library_clients_check_their_base_url() {
+    let g = Guard::STRICT;
+    for base in [
+        "http://127.0.0.1:11434/v1",
+        "http://169.254.169.254",
+        "http://localhost:8080",
+    ] {
+        assert!(g
+            .client_builder()
+            .build_for_base_url(base)
+            .unwrap_err()
+            .is_refused());
+        assert!(g
+            .reqwest012_client(Some(base), true, None)
+            .unwrap_err()
+            .is_refused());
+    }
+    assert!(g
+        .client_builder()
+        .build_for_base_url("https://api.openai.com/v1")
+        .is_ok());
+    assert!(g
+        .reqwest012_client(Some("https://api.anthropic.com"), true, None)
+        .is_ok());
+}
+
+#[test]
+fn trusted_prefixes_cover_only_their_path() {
+    trust_url_prefix("http://127.0.0.1:1341/mcp-apps/");
+    let ok = |u: &str| is_trusted_url(&reqwest::Url::parse(u).unwrap());
+    assert!(ok("http://127.0.0.1:1341/mcp-apps/browser"));
+    assert!(!ok("http://127.0.0.1:1341/v1/agents"));
+    assert!(!ok("http://127.0.0.1:1341/mcp-apps/../v1/agents"));
+    assert!(!ok("http://127.0.0.1:1342/mcp-apps/browser"));
 }
