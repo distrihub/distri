@@ -39,7 +39,7 @@ pub use distri_types::wire::anthropic::{
 
 #[derive(Clone)]
 pub struct ClaudeClient {
-    client: reqwest::Client,
+    client: distri_types::net_guard::GuardedClient,
     base_url: String,
     api_key: String,
     additional_headers: HashMap<String, String>,
@@ -66,7 +66,9 @@ impl ClaudeClient {
         additional_headers: HashMap<String, String>,
     ) -> Self {
         Self {
-            client: reqwest::Client::new(),
+            // The base URL may be the workspace's: every request goes only to
+            // public addresses (T69).
+            client: distri_types::net_guard::Guard::current().client(),
             base_url: base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
             api_key,
             additional_headers,

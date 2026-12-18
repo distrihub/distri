@@ -25,14 +25,14 @@ use distri_types::stores::{ProviderStore, SecretStore};
 use llm_gateway::{DecisionEndpoint, DecisionProvider, HttpDecisionProvider};
 
 pub struct DecisionService {
-    http_client: reqwest::Client,
+    http_client: crate::net_guard::GuardedClient,
     secret_store: Arc<dyn SecretStore>,
     provider_store: Option<Arc<dyn ProviderStore>>,
 }
 
 impl DecisionService {
     pub fn new(
-        http_client: reqwest::Client,
+        http_client: crate::net_guard::GuardedClient,
         secret_store: Arc<dyn SecretStore>,
         provider_store: Option<Arc<dyn ProviderStore>>,
     ) -> Self {

@@ -40,12 +40,12 @@ impl std::fmt::Debug for DecisionEndpoint {
 /// [`DecisionProvider`] for any System One HTTP endpoint.
 #[derive(Debug, Clone)]
 pub struct HttpDecisionProvider {
-    client: reqwest::Client,
+    client: distri_types::net_guard::GuardedClient,
     endpoint: DecisionEndpoint,
 }
 
 impl HttpDecisionProvider {
-    pub fn new(client: reqwest::Client, endpoint: DecisionEndpoint) -> Self {
+    pub fn new(client: distri_types::net_guard::GuardedClient, endpoint: DecisionEndpoint) -> Self {
         Self { client, endpoint }
     }
 }

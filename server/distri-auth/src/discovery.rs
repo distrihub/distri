@@ -18,7 +18,8 @@
 
 use distri_types::auth::AuthError;
 use distri_types::connections::OAuthProviderConfig;
-use reqwest::{header::WWW_AUTHENTICATE, Client, StatusCode};
+use distri_types::net_guard::{FetchError, Guard, GuardedClient, REFUSED_MESSAGE};
+use reqwest::{header::WWW_AUTHENTICATE, StatusCode};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -103,11 +104,23 @@ struct AuthServerMetadataWire {
     code_challenge_methods_supported: Vec<String>,
 }
 
-fn build_http_client() -> Result<Client, AuthError> {
-    Client::builder()
+/// The URLs here come from an MCP server's owner (its metadata, its
+/// `WWW-Authenticate`): every request goes only to public addresses (T69).
+fn build_http_client() -> Result<GuardedClient, AuthError> {
+    Guard::current()
+        .client_builder()
         .timeout(std::time::Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .build()
         .map_err(|e| AuthError::OAuth2Flow(format!("HTTP client: {e}")))
+}
+
+/// A failed request: a refused destination says only that.
+fn fetch_error(what: &str, e: FetchError) -> AuthError {
+    if e.is_refused() {
+        AuthError::OAuth2Flow(REFUSED_MESSAGE.to_string())
+    } else {
+        AuthError::OAuth2Flow(format!("{what}: {}", e.without_url()))
+    }
 }
 
 /// Parse a `WWW-Authenticate: Bearer ..., resource_metadata="..."` header
@@ -147,6 +160,9 @@ pub async fn discover_for_mcp_url(mcp_url: &str) -> Result<OAuthProviderConfig, 
     let client = build_http_client()?;
     let url = Url::parse(mcp_url)
         .map_err(|e| AuthError::InvalidConfig(format!("Invalid MCP URL '{mcp_url}': {e}")))?;
+    if client.guard().check_url(&url).is_err() {
+        return Err(AuthError::InvalidConfig(REFUSED_MESSAGE.to_string()));
+    }
 
     // 1. RFC 9728 — `<origin>/.well-known/oauth-protected-resource`. Try
     //    against the MCP URL's path first (some servers serve it on the
@@ -204,7 +220,7 @@ pub async fn discover_for_mcp_url(mcp_url: &str) -> Result<OAuthProviderConfig, 
         .get(&meta_url)
         .send()
         .await
-        .map_err(|e| AuthError::OAuth2Flow(format!("GET {meta_url}: {e}")))?
+        .map_err(|e| fetch_error(&format!("GET {meta_url}"), e))?
         .error_for_status()
         .map_err(|e| AuthError::OAuth2Flow(format!("auth-server metadata {meta_url}: {e}")))?
         .json()
@@ -254,7 +270,7 @@ pub async fn register_client(
         .json(req)
         .send()
         .await
-        .map_err(|e| AuthError::OAuth2Flow(format!("POST {registration_endpoint}: {e}")))?;
+        .map_err(|e| fetch_error(&format!("POST {registration_endpoint}"), e))?;
     let status = resp.status();
     let body = resp
         .text()

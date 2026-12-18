@@ -19,7 +19,7 @@ use distri_types::ProviderType;
 use serde_json::{json, Value};
 
 pub async fn call_image_generation(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &ImageGenerationRequest,
     creds: &ImageCredentials,
 ) -> Result<ImageGenerationResult, String> {
@@ -42,10 +42,15 @@ async fn call_openai_image(
         .base_url
         .clone()
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+    let base_url_checked = base_url.clone();
     let config = GatewayConfig::new()
         .with_api_base(base_url)
         .with_api_key(creds.api_key.clone());
-    let openai = Client::with_config(config);
+    // The base URL may be the workspace's: public addresses only (T69).
+    let http = distri_types::net_guard::Guard::current()
+        .reqwest012_client(Some(&base_url_checked), true, None)
+        .map_err(|e| e.to_string())?;
+    let openai = Client::with_config(config).with_http_client(http);
 
     let oai_model = model_id_to_oai(&req.model);
     let is_gpt_image = is_gpt_image_family(&oai_model);
@@ -170,7 +175,7 @@ fn is_gpt_image_family(model: &ImageModel) -> bool {
 }
 
 async fn call_fal_ai_image(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &ImageGenerationRequest,
     creds: &ImageCredentials,
 ) -> Result<ImageGenerationResult, String> {
@@ -262,9 +267,13 @@ mod tests {
             style: None,
             user: None,
         };
-        let result = call_image_generation(&reqwest::Client::new(), &req, &creds)
-            .await
-            .expect("OpenAI image generation");
+        let result = call_image_generation(
+            &distri_types::net_guard::Guard::current().client(),
+            &req,
+            &creds,
+        )
+        .await
+        .expect("OpenAI image generation");
         assert_eq!(result.images.len(), 1);
         let img = &result.images[0];
         assert!(
@@ -297,9 +306,13 @@ mod tests {
             style: None,
             user: None,
         };
-        let result = call_image_generation(&reqwest::Client::new(), &req, &creds)
-            .await
-            .expect("fal.ai image generation");
+        let result = call_image_generation(
+            &distri_types::net_guard::Guard::current().client(),
+            &req,
+            &creds,
+        )
+        .await
+        .expect("fal.ai image generation");
         assert!(!result.images.is_empty());
         assert!(result.images[0].url.is_some());
     }

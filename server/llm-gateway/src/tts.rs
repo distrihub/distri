@@ -2,7 +2,7 @@ use crate::tts_types::*;
 
 /// Call the appropriate TTS provider and return audio bytes.
 pub async fn call_tts(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     creds: &TtsCredentials,
 ) -> Result<TtsResult, String> {
@@ -22,7 +22,7 @@ pub async fn call_tts(
 }
 
 async fn call_tts_inner(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     creds: &TtsCredentials,
 ) -> Result<TtsResult, String> {
@@ -69,7 +69,7 @@ async fn call_tts_inner(
 /// Call the DashScope multimodal-generation API for TTS (non-streaming).
 /// Returns a URL in `output.audio.url` which we fetch to get the audio bytes.
 async fn call_dashscope_tts(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     base_url: &str,
     api_key: &str,
@@ -153,7 +153,7 @@ async fn call_dashscope_tts(
 /// Unified TTS call for any OpenAI-compatible endpoint.
 /// `base_url` should end with `/v1` or similar — we append `/audio/speech`.
 async fn call_openai_compat_tts(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     base_url: impl AsRef<str>,
     api_key: &str,
@@ -208,7 +208,7 @@ async fn call_openai_compat_tts(
 // ── Azure OpenAI (deployment-based) ─────────────────────────────────────────
 
 async fn call_azure_openai(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     creds: &TtsCredentials,
 ) -> Result<TtsResult, String> {
@@ -274,7 +274,7 @@ async fn call_azure_openai(
 // ── Azure Cognitive Services Speech (SSML) ──────────────────────────────────
 
 async fn call_azure_speech(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     creds: &TtsCredentials,
 ) -> Result<TtsResult, String> {
@@ -330,7 +330,7 @@ async fn call_azure_speech(
 // ── ElevenLabs ──────────────────────────────────────────────────────────────
 
 async fn call_elevenlabs(
-    client: &reqwest::Client,
+    client: &distri_types::net_guard::GuardedClient,
     req: &TtsRequest,
     creds: &TtsCredentials,
 ) -> Result<TtsResult, String> {

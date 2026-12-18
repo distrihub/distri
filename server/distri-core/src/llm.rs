@@ -1719,6 +1719,12 @@ async fn get_client_with_context(
         thread_id: Some(context.thread_id.clone()),
         run_id: Some(context.run_id.clone()),
     };
+    // The base URL may be the workspace's: the client goes only to public
+    // addresses (T69). The URL itself is checked here, its host when it is
+    // looked up, and every redirect.
+    let http = crate::net_guard::Guard::current()
+        .reqwest012_client(Some(&pcc.base_url), true, None)
+        .map_err(|e| AgentError::InvalidConfiguration(e.to_string()))?;
     let mut config = GatewayConfig::default()
         .with_api_base(pcc.base_url)
         .with_api_key(api_key)
@@ -1733,7 +1739,7 @@ async fn get_client_with_context(
         config = config.with_query_param(k, v);
     }
 
-    Ok(Client::with_config(config))
+    Ok(Client::with_config(config).with_http_client(http))
 }
 
 fn get_headers(

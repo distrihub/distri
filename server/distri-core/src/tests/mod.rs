@@ -26,6 +26,7 @@ mod max_iterations_outcome;
 pub mod mock_llm;
 mod mock_tool;
 mod multi_run;
+mod net_guard;
 mod orchestrator;
 pub mod otel_hooks_test;
 mod preload_skills;

@@ -172,10 +172,16 @@ pub async fn connect(handle: &McpServerHandle) -> Result<RemoteMcpClient> {
     let info = client_info();
     let merged_headers = merged_headers(&handle.transport, &handle.resolved_headers);
     let url = handle.transport.url().to_string();
-
+    // A server the agent or the workspace names goes only to public addresses
+    // (T69); this server's own apps, which the operator registered, are not
+    // checked, and never follow a redirect.
+    let parsed = reqwest::Url::parse(&url)
+        .map_err(|_| anyhow!("MCP server '{}': invalid URL", handle.name))?;
+    let trusted = crate::net_guard::is_trusted_url(&parsed);
     let service = match &handle.transport {
         McpClientTransport::StreamableHttp { .. } => {
-            let client = reqwest_client_with_headers(&merged_headers)?;
+            let client = reqwest_client_with_headers(&merged_headers, &url, trusted)
+                .map_err(|e| anyhow!("MCP server '{}': {}", handle.name, e))?;
             let transport = StreamableHttpClientTransport::with_client(
                 client,
                 rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
@@ -190,7 +196,8 @@ pub async fn connect(handle: &McpServerHandle) -> Result<RemoteMcpClient> {
             // The streamable-http transport gracefully handles servers that
             // upgrade to SSE on the same endpoint. Routing SSE through the
             // streamable transport keeps a single code path.
-            let client = reqwest_client_with_headers(&merged_headers)?;
+            let client = reqwest_client_with_headers(&merged_headers, &url, trusted)
+                .map_err(|e| anyhow!("MCP server '{}': {}", handle.name, e))?;
             let transport = StreamableHttpClientTransport::with_client(
                 client,
                 rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
@@ -223,20 +230,36 @@ fn merged_headers(
     out
 }
 
-fn reqwest_client_with_headers(headers: &HashMap<String, String>) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder();
-    if !headers.is_empty() {
-        let mut hdrs = reqwest::header::HeaderMap::new();
-        for (k, v) in headers {
-            let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
-                .with_context(|| format!("invalid header name '{}'", k))?;
-            let value = reqwest::header::HeaderValue::from_str(v)
-                .with_context(|| format!("invalid value for header '{}'", k))?;
-            hdrs.insert(name, value);
-        }
-        builder = builder.default_headers(hdrs);
+fn reqwest_client_with_headers(
+    headers: &HashMap<String, String>,
+    url: &str,
+    trusted: bool,
+) -> Result<reqwest::Client> {
+    let mut hdrs = reqwest::header::HeaderMap::new();
+    for (k, v) in headers {
+        let name = reqwest::header::HeaderName::from_bytes(k.as_bytes())
+            .with_context(|| format!("invalid header name '{}'", k))?;
+        let value = reqwest::header::HeaderValue::from_str(v)
+            .with_context(|| format!("invalid value for header '{}'", k))?;
+        hdrs.insert(name, value);
     }
-    builder.build().context("building reqwest client")
+    if trusted {
+        return reqwest::Client::builder()
+            .default_headers(hdrs)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .context("building reqwest client");
+    }
+    crate::net_guard::Guard::current()
+        .client_builder()
+        .default_headers(hdrs)
+        .build_for_base_url(url)
+        .map_err(|e| {
+            if let crate::net_guard::FetchError::Refused(r) = &e {
+                tracing::warn!(target: "net_guard", reason = %r.reason, "MCP server refused");
+            }
+            anyhow!("{e}")
+        })
 }
 
 /// Pool of live MCP client connections keyed by server name.

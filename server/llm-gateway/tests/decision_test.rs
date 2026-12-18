@@ -27,7 +27,7 @@ fn request(model: &str) -> DecisionRequest {
 
 fn provider(url: String, api_key: Option<&str>, wire: DecisionWire) -> HttpDecisionProvider {
     HttpDecisionProvider::new(
-        reqwest::Client::new(),
+        distri_types::net_guard::Guard::current().client(),
         DecisionEndpoint {
             url,
             api_key: api_key.map(str::to_string),

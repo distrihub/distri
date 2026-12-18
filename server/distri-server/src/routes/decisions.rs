@@ -15,8 +15,10 @@ use distri_types::ApiError;
 
 use crate::routes_catalog::Route;
 
-/// One connection pool for every decision call.
-static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(reqwest::Client::new);
+/// One connection pool for every decision call. Endpoints may come from a
+/// workspace's settings: public addresses only (T69).
+static HTTP_CLIENT: LazyLock<distri_core::net_guard::GuardedClient> =
+    LazyLock::new(|| distri_core::net_guard::Guard::current().client());
 
 pub fn configure_decision_routes(cfg: &mut web::ServiceConfig) {
     cfg.service(web::resource(Route::Decisions.path()).route(web::post().to(decide)));

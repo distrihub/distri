@@ -103,10 +103,13 @@ pub(crate) async fn execute_step_as(
             timeout_secs,
         } => {
             let resolved_url = resolve_template(url, wf_context);
-            let client = reqwest::Client::builder()
+            // The workflow names the URL: it goes only to public addresses (T69).
+            let guard = crate::net_guard::Guard::current();
+            let client = guard
+                .client_builder()
                 .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(30)))
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new());
+                .map_err(|e| format!("HTTP client: {e}"))?;
             let mut request = match method.to_uppercase().as_str() {
                 "GET" => client.get(&resolved_url),
                 "POST" => client.post(&resolved_url),
