@@ -118,7 +118,11 @@ fn urls_are_checked_before_any_lookup() {
     ] {
         assert!(g.check_url_str(u).is_err(), "{u} must be refused");
     }
-    for u in ["https://example.com/", "http://8.8.8.8/", "https://[2606:4700:4700::1111]/"] {
+    for u in [
+        "https://example.com/",
+        "http://8.8.8.8/",
+        "https://[2606:4700:4700::1111]/",
+    ] {
         assert!(g.check_url_str(u).is_ok(), "{u} must be allowed");
     }
 }
@@ -203,6 +207,9 @@ async fn a_redirect_to_a_private_address_is_refused() {
             .mount(&server)
             .await;
         let err = client.get(server.uri()).send().await.unwrap_err();
-        assert!(FetchError::from(err).is_refused(), "redirect to {target} followed");
+        assert!(
+            FetchError::from(err).is_refused(),
+            "redirect to {target} followed"
+        );
     }
 }

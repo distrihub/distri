@@ -277,10 +277,12 @@ pub async fn execute_http_request(
     } else {
         guard
             .client_builder()
-            .redirect(guard.redirect_policy(Some(Box::new(|attempt| {
-                let first = attempt.previous().first().map(|u| u.origin());
-                first.is_some_and(|o| o == attempt.url().origin())
-            }))))
+            .redirect(guard.redirect_policy(Some(Box::new(
+                |attempt: &reqwest::redirect::Attempt| {
+                    let first = attempt.previous().first().map(|u| u.origin());
+                    first.is_some_and(|o| o == attempt.url().origin())
+                },
+            ))))
             .build()?
     };
     let method_str = input.method.to_string();

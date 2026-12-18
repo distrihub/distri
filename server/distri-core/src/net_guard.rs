@@ -330,7 +330,10 @@ impl Guard {
 
     /// Check the request's URL, then send it. `req` should come from a client
     /// built with [`Self::client_builder`].
-    pub async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, FetchError> {
+    pub async fn send(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, FetchError> {
         let (client, request) = req.build_split();
         let request = request.map_err(FetchError::Http)?;
         if let Err(refused) = self.check_url(request.url()) {
