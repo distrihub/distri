@@ -263,23 +263,24 @@ pub async fn execute_http_request(
     // 7. Build and send request
     // Outside the owner's scope a redirect may not leave the origin: the
     // secrets checked for the first URL would otherwise follow it.
+    // Every request goes only to public addresses (T69): the guard checks the
+    // URL, the addresses its host resolves to, and every redirect hop.
+    let guard = crate::net_guard::Guard::current();
     let client = if bound_to_hosts {
         // A redirect would take the secret to a host it was not checked for.
-        reqwest::Client::builder()
+        guard
+            .client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()?
     } else if *access == SecretAccess::Full {
-        reqwest::Client::new()
+        guard.client_builder().build()?
     } else {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        guard
+            .client_builder()
+            .redirect(guard.redirect_policy(Some(Box::new(|attempt| {
                 let first = attempt.previous().first().map(|u| u.origin());
-                if first.is_some_and(|o| o == attempt.url().origin()) && attempt.previous().len() < 10 {
-                    attempt.follow()
-                } else {
-                    attempt.stop()
-                }
-            }))
+                first.is_some_and(|o| o == attempt.url().origin())
+            }))))
             .build()?
     };
     let method_str = input.method.to_string();
@@ -308,9 +309,8 @@ pub async fn execute_http_request(
     }
 
     // A transport error names the URL it failed on, secrets and all: drop it.
-    let response = request
-        .timeout(std::time::Duration::from_secs(120))
-        .send()
+    let response = guard
+        .send(request.timeout(std::time::Duration::from_secs(120)))
         .await
         .map_err(|e| e.without_url())?;
 

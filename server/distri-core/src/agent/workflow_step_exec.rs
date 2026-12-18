@@ -103,10 +103,13 @@ pub(crate) async fn execute_step_as(
             timeout_secs,
         } => {
             let resolved_url = resolve_template(url, wf_context);
-            let client = reqwest::Client::builder()
+            // The workflow names the URL: it goes only to public addresses (T69).
+            let guard = crate::net_guard::Guard::current();
+            let client = guard
+                .client_builder()
                 .timeout(std::time::Duration::from_secs(timeout_secs.unwrap_or(30)))
                 .build()
-                .unwrap_or_else(|_| reqwest::Client::new());
+                .map_err(|e| format!("HTTP client: {e}"))?;
             let mut request = match method.to_uppercase().as_str() {
                 "GET" => client.get(&resolved_url),
                 "POST" => client.post(&resolved_url),
@@ -142,7 +145,7 @@ pub(crate) async fn execute_step_as(
             if let Some(expected) = expect_status {
                 // Probe mode: the HTTP status is data, never a failure.
                 let started = std::time::Instant::now();
-                return Ok(match request.send().await {
+                return Ok(match guard.send(request).await {
                     Ok(resp) => {
                         let status_code = resp.status().as_u16();
                         let text = resp.text().await.unwrap_or_default();
@@ -171,7 +174,7 @@ pub(crate) async fn execute_step_as(
                 });
             }
 
-            match request.send().await {
+            match guard.send(request).await {
                 Ok(resp) => {
                     let status_code = resp.status().as_u16();
                     let resp_body: serde_json::Value =
