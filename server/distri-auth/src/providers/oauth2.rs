@@ -57,6 +57,15 @@ impl std::fmt::Debug for OAuth2Provider {
     }
 }
 
+/// A failed token request: a refused destination says only that (T69).
+fn send_failure<E: std::error::Error + 'static>(what: &str, e: &E) -> String {
+    if distri_types::net_guard::is_refused(e) {
+        distri_types::net_guard::REFUSED_MESSAGE.to_string()
+    } else {
+        format!("{what}: {e}")
+    }
+}
+
 impl OAuth2Provider {
     pub fn new(
         config: OAuthProviderConfig,
@@ -69,14 +78,28 @@ impl OAuth2Provider {
             client_id,
             client_secret,
             redirect_uri,
-            http_client: oauth2_reqwest::ClientBuilder::new()
-                .redirect(oauth2_reqwest::redirect::Policy::none())
-                .build()
+            // Token endpoints come from the provider's config, which a
+            // workspace may write: public addresses only, no redirects (T69).
+            // Every URL it is sent to is checked first (`check_endpoint`).
+            http_client: distri_types::net_guard::Guard::current()
+                .reqwest012_client(None, false, None)
                 .expect("oauth2 reqwest client"),
         }
     }
 
+    /// A token endpoint goes only to a public address (T69); the refusal
+    /// names nothing about it.
+    fn check_endpoint(&self, url: &str) -> Result<(), AuthError> {
+        distri_types::net_guard::Guard::current()
+            .check_url_str(url)
+            .map_err(|r| {
+                tracing::warn!(target: "net_guard", provider = %self.config.name, reason = %r.reason, "OAuth endpoint refused");
+                AuthError::InvalidConfig(distri_types::net_guard::REFUSED_MESSAGE.to_string())
+            })
+    }
+
     fn build_basic_client(&self) -> Result<ConfiguredClient, AuthError> {
+        self.check_endpoint(&self.config.token_url)?;
         let client = BasicClient::new(ClientId::new(self.client_id.clone()))
             .set_client_secret(ClientSecret::new(self.client_secret.clone()))
             .set_auth_uri(
@@ -175,6 +198,7 @@ impl OAuth2Provider {
             self.client_id.clone(),
         ));
         params.push(("client_secret", self.client_secret.clone()));
+        self.check_endpoint(url)?;
         let response = self
             .http_client
             .post(url)
@@ -182,7 +206,7 @@ impl OAuth2Provider {
             .form(&params)
             .send()
             .await
-            .map_err(|e| failure(format!("token request: {e}")))?;
+            .map_err(|e| failure(send_failure("token request", &e)))?;
         let status = response.status();
         let body = response
             .text()
@@ -231,6 +255,7 @@ impl OAuth2Provider {
             return Ok(session);
         };
         let failure = |why: String| AuthError::OAuth2Flow(format!("long-lived token: {why}"));
+        self.check_endpoint(url)?;
         let response = self
             .http_client
             .get(url)
@@ -243,7 +268,7 @@ impl OAuth2Provider {
             .header("Accept", "application/json")
             .send()
             .await
-            .map_err(|e| failure(format!("request: {e}")))?;
+            .map_err(|e| failure(send_failure("request", &e)))?;
         let status = response.status();
         let body = response
             .text()
@@ -351,7 +376,7 @@ impl AuthProvider for OAuth2Provider {
         let token = req
             .request_async(&self.http_client)
             .await
-            .map_err(|e| AuthError::OAuth2Flow(format!("token exchange: {e}")))?;
+            .map_err(|e| AuthError::OAuth2Flow(send_failure("token exchange", &e)))?;
         let mut session = session_from_token(token);
         // If the server didn't return a `scope=` line, fall back to the
         // scopes the caller requested in their AuthType. Matches the
@@ -397,7 +422,7 @@ impl AuthProvider for OAuth2Provider {
             .exchange_refresh_token(&RefreshToken::new(refresh_token.to_string()))
             .request_async(&self.http_client)
             .await
-            .map_err(|e| AuthError::TokenRefreshFailed(format!("refresh: {e}")))?;
+            .map_err(|e| AuthError::TokenRefreshFailed(send_failure("refresh", &e)))?;
         let mut session = session_from_token(token);
         // Carry over the original refresh token if the server didn't
         // rotate (most providers don't on every refresh).
