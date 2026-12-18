@@ -172,10 +172,25 @@ pub async fn connect(handle: &McpServerHandle) -> Result<RemoteMcpClient> {
     let info = client_info();
     let merged_headers = merged_headers(&handle.transport, &handle.resolved_headers);
     let url = handle.transport.url().to_string();
+    // A server the agent or the workspace names goes only to public addresses
+    // (T69); this server's own apps, which the operator registered, are not
+    // checked.
+    let guard = match reqwest::Url::parse(&url) {
+        Ok(parsed) if crate::net_guard::is_trusted_url(&parsed) => None,
+        Ok(parsed) => {
+            let guard = crate::net_guard::Guard::current();
+            if let Err(refused) = guard.check_url(&parsed) {
+                tracing::warn!(target: "net_guard", server = %handle.name, reason = %refused.reason, "MCP server refused");
+                return Err(anyhow!("MCP server '{}': {}", handle.name, refused));
+            }
+            Some(guard)
+        }
+        Err(_) => return Err(anyhow!("MCP server '{}': invalid URL", handle.name)),
+    };
 
     let service = match &handle.transport {
         McpClientTransport::StreamableHttp { .. } => {
-            let client = reqwest_client_with_headers(&merged_headers)?;
+            let client = reqwest_client_with_headers(&merged_headers, guard)?;
             let transport = StreamableHttpClientTransport::with_client(
                 client,
                 rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
@@ -190,7 +205,7 @@ pub async fn connect(handle: &McpServerHandle) -> Result<RemoteMcpClient> {
             // The streamable-http transport gracefully handles servers that
             // upgrade to SSE on the same endpoint. Routing SSE through the
             // streamable transport keeps a single code path.
-            let client = reqwest_client_with_headers(&merged_headers)?;
+            let client = reqwest_client_with_headers(&merged_headers, guard)?;
             let transport = StreamableHttpClientTransport::with_client(
                 client,
                 rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
@@ -223,8 +238,14 @@ fn merged_headers(
     out
 }
 
-fn reqwest_client_with_headers(headers: &HashMap<String, String>) -> Result<reqwest::Client> {
-    let mut builder = reqwest::Client::builder();
+fn reqwest_client_with_headers(
+    headers: &HashMap<String, String>,
+    guard: Option<crate::net_guard::Guard>,
+) -> Result<reqwest::Client> {
+    let mut builder = match guard {
+        Some(g) => g.client_builder(),
+        None => reqwest::Client::builder(),
+    };
     if !headers.is_empty() {
         let mut hdrs = reqwest::header::HeaderMap::new();
         for (k, v) in headers {
