@@ -244,8 +244,11 @@ fn reqwest_client_with_headers(
         hdrs.insert(name, value);
     }
     if trusted {
+        // The trusted /mcp-apps/ server is reached directly: an environment proxy
+        // would see its headers, and a proxy could send it elsewhere.
         return reqwest::Client::builder()
             .default_headers(hdrs)
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building reqwest client");
