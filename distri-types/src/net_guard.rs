@@ -165,10 +165,15 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
 }
 
 fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    // Local-use NAT64 (64:ff9b:1::/48, RFC 8215) translates into a site's own
+    // network, whatever v4 address its tail names: refused outright.
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001 {
+        return false;
+    }
     if let Some(v4) = embedded_v4(ip) {
         return is_public_v4(v4);
     }
-    let s = ip.segments();
     // Teredo (2001::/32): the server's v4 in bits 32-63, the client's v4
     // inverted in the last 32 bits. Both must be public.
     if s[0] == 0x2001 && s[1] == 0 {
@@ -185,11 +190,13 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     (s[0] & 0xe000) == 0x2000
         && !(s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
         && !(s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23 IETF protocol assignments
+        && !(s[0] == 0x3fff && s[1] < 0x1000) // 3fff::/20 documentation (RFC 9637)
 }
 
 /// The v4 address inside an IPv4-mapped (`::ffff:a.b.c.d`), IPv4-translated
-/// (`::ffff:0:a.b.c.d`), IPv4-compatible (`::a.b.c.d`), NAT64 (`64:ff9b::/96`
-/// and the local-use `64:ff9b:1::/48`) or 6to4 (`2002:aabb:ccdd::/48`) address.
+/// (`::ffff:0:a.b.c.d`), IPv4-compatible (`::a.b.c.d`), well-known NAT64
+/// (`64:ff9b::/96`) or 6to4 (`2002:aabb:ccdd::/48`) address. The local-use
+/// NAT64 prefix (`64:ff9b:1::/48`) is refused before this is asked.
 fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return Some(v4);
@@ -210,7 +217,7 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if s[..4] == [0, 0, 0, 0] && s[4] == 0xffff && s[5] == 0 {
         return Some(tail); // ::ffff:0:a.b.c.d
     }
-    if s[0] == 0x0064 && s[1] == 0xff9b && (s[2..6] == [0, 0, 0, 0] || s[2] == 0x0001) {
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
         return Some(tail);
     }
     None
