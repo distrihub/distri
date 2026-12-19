@@ -46,6 +46,9 @@ fn non_public_addresses_are_refused() {
         "fec0::1",
         "ff02::1",
         "2001:db8::1",
+        // 3fff::/20 documentation (RFC 9637)
+        "3fff::1",
+        "3fff:fff:ffff::1",
         // v4 inside v6: mapped, translated, compatible, NAT64, 6to4
         "::ffff:127.0.0.1",
         "::ffff:169.254.169.254",
@@ -55,6 +58,9 @@ fn non_public_addresses_are_refused() {
         "64:ff9b::a9fe:a9fe",
         "64:ff9b::7f00:1",
         "64:ff9b:1::a00:1",
+        // local-use NAT64 is refused even when its tail is a public v4
+        "64:ff9b:1::808:808",
+        "64:ff9b:1:ffff::808:808",
         "2002:7f00:1::",
         "2002:a9fe:a9fe::1",
     ] {
@@ -75,6 +81,8 @@ fn public_addresses_are_allowed() {
         "::ffff:8.8.8.8",
         "64:ff9b::808:808",
         "2002:808:808::1",
+        // just outside 3fff::/20
+        "3fff:1000::1",
     ] {
         assert!(is_public_ip(ip(a)), "{a} must be allowed");
     }
