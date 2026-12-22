@@ -346,6 +346,7 @@ pub fn to_a2a_task_update(
         parent_task_id: task.parent_task_id.clone(),
         child: Default::default(),
         attempt: None,
+        runtime: Default::default(),
     };
 
     let mut metadata = match serde_json::to_value(&envelope) {

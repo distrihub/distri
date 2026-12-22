@@ -125,6 +125,22 @@ impl AgentEvent {
     }
 }
 
+/// Routing and timing supplied inline by runtime adapters. The A2A transport
+/// carries context and time separately, so these fields can all be absent.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct RuntimeEventMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Preserve the source timestamp's offset and precision across replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    /// Distinguishes a command envelope from the tool calls inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_scope: Option<String>,
+}
+
 /// Typed payload that goes into the A2A `TaskStatusUpdateEvent.metadata` field
 /// for every event the server emits. Carries the routing fields the wire
 /// envelope (A2A) doesn't model — `parent_task_id` (for the FE/CLI task tree)
@@ -156,6 +172,8 @@ pub struct AgentEventEnvelope {
     /// a client drops steps of a superseded (lower) attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<i32>,
+    #[serde(flatten, default)]
+    pub runtime: RuntimeEventMetadata,
 }
 
 impl AgentEventEnvelope {
@@ -167,6 +185,7 @@ impl AgentEventEnvelope {
             parent_task_id: event.parent_task_id.clone(),
             child: event.child.clone().unwrap_or_default(),
             attempt: Some(event.attempt()).filter(|a| *a > 0),
+            runtime: Default::default(),
         }
     }
 }
@@ -664,6 +683,7 @@ mod child_run_tests {
             parent_task_id: Some("parent".into()),
             child,
             attempt: None,
+            runtime: Default::default(),
         })
         .unwrap()
     }
