@@ -48,6 +48,7 @@ mod errors;
 pub mod events;
 pub mod invocation;
 pub mod runs;
+pub mod runtime_adapter;
 pub mod task_spec;
 pub use task_spec::TaskSpec;
 pub use durable::{
