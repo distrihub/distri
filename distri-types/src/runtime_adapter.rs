@@ -75,6 +75,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn execution_keeps_runtime_metadata_and_child_routing_on_replay() {
+        use serde_json::json;
+
+        for event in [
+            json!({"type": "run_started"}),
+            json!({
+                "type": "tool_execution_start", "step_id": "step", "tool_call_id": "cmd",
+                "tool_call_name": "Command", "input": {}, "execution_scope": "envelope"
+            }),
+            json!({
+                "type": "tool_execution_end", "step_id": "step", "tool_call_id": "cmd",
+                "tool_call_name": "Command", "success": true, "execution_scope": "envelope"
+            }),
+        ] {
+            let mut data = json!({
+                "agent_id": "worker", "thread_id": "session", "run_id": "turn",
+                "timestamp": "2026-02-02T02:40:04+00:00", "parent_task_id": "parent",
+                "parent_tool_call_id": "spawn", "agent_type": "worker", "attempt": 2
+            });
+            data.as_object_mut()
+                .unwrap()
+                .extend(event.as_object().unwrap().clone());
+            let wire = json!({
+                "seq": 42, "task_id": "child",
+                "payload": {"kind": "execution", "data": data}
+            });
+            let record: RuntimeRecord = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(record).unwrap(), wire);
+        }
+    }
+
+    #[test]
+    fn execution_without_runtime_metadata_keeps_its_original_shape() {
+        let wire = serde_json::json!({
+            "seq": 1, "task_id": "root",
+            "payload": {"kind": "execution", "data": {"type": "run_started", "agent_id": "a"}}
+        });
+        let record: RuntimeRecord = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(record).unwrap(), wire);
+    }
+
+    #[test]
     fn receipt_confirms_only_the_accepted_submission_in_its_binding() {
         let expected = Submission {
             session_id: "s".into(),
