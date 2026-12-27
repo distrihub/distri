@@ -50,7 +50,7 @@ use distri_types::stores::{
     UpsertProviderRequest, UpsertProviderResponse, VoteMessageRequest, VoteType,
 };
 use distri_types::{
-    AgentError, AgentEvent, AgentEventType, CreateThreadRequest, Message, ScratchpadEntry, Task,
+    AgentError, AgentEvent, CreateThreadRequest, Message, ScratchpadEntry, Task,
     TaskEvent, TaskMessage, TaskStatus, Thread, ThreadSummary, ToolResponse, UpdateThreadRequest,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
