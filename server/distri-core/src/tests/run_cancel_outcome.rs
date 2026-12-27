@@ -1,9 +1,9 @@
-//! How a background run is recorded when it is canceled (distri#154).
+//! How a background run is recorded when it is canceled (distri#154, T588).
 //!
 //! `tasks/cancel` (Esc in the TUI, a bot's /stop) fires the root's
 //! CancellationSignal. The root must end `Canceled` with one terminal
-//! `RunError { code: CANCELLED }`: not `Failed`, and not a second
-//! `EXECUTION_ERROR` event after the cancel one.
+//! `TurnAborted { stop_reason: Cancelled }`: not `Failed`, not a generic
+//! `RunError`, and not a second `EXECUTION_ERROR` event after the abort one.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,6 +85,21 @@ fn run_error_codes(events: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -> Vec<
     codes
 }
 
+/// All terminal turn/run events emitted, classified as `("turn_aborted", reason)` or `("run_error", code)`.
+fn terminal_events(events: &mut tokio::sync::mpsc::Receiver<AgentEvent>) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        match e.event {
+            AgentEventType::TurnAborted { reason, .. } => out.push(("turn_aborted", reason)),
+            AgentEventType::RunError { code, .. } => {
+                out.push(("run_error", code.unwrap_or_default()))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 async fn status(run: &Run) -> TaskStatus {
     run.orch
         .stores
@@ -115,7 +130,10 @@ async fn cancel_of_a_running_root_records_canceled_once() {
         .expect("join");
 
     assert_eq!(status(&run).await, TaskStatus::Canceled);
-    assert_eq!(run_error_codes(&mut run.events), vec!["CANCELLED"]);
+    assert_eq!(
+        terminal_events(&mut run.events),
+        vec![("turn_aborted", "stream_cancelled".to_string())]
+    );
 }
 
 /// The run notices the cancel first and returns an error because of it (a
@@ -142,7 +160,10 @@ async fn an_error_caused_by_the_cancel_is_not_a_failure() {
     run_and_settle(fut, &ctx, &task_id).await;
 
     assert_eq!(status(&run).await, TaskStatus::Canceled);
-    assert_eq!(run_error_codes(&mut run.events), vec!["CANCELLED"]);
+    assert_eq!(
+        terminal_events(&mut run.events),
+        vec![("turn_aborted", "stream_cancelled".to_string())]
+    );
 }
 
 /// A run that fails on its own, with nobody canceling it, is still Failed.
@@ -156,6 +177,69 @@ async fn a_real_failure_is_still_failed() {
 
     assert_eq!(status(&run).await, TaskStatus::Failed);
     assert_eq!(run_error_codes(&mut run.events), vec!["EXECUTION_ERROR"]);
+}
+
+/// Thread-scoped interrupt cancels only active root tasks on the thread (excluding any newly
+/// minted redirect task) and leaves already-completed tasks untouched.
+#[tokio::test]
+async fn cancel_active_tasks_for_thread_cancels_active_roots_and_excludes_redirect() {
+    let run = running_task("active-root").await;
+    let thread_id = run.ctx.thread_id.clone();
+
+    let done_id = format!("done-{}", uuid::Uuid::new_v4());
+    run.orch
+        .stores
+        .task_store
+        .create_task(
+            CreateTaskInput::local(&thread_id)
+                .with_id(&done_id)
+                .with_status(TaskStatus::Completed),
+        )
+        .await
+        .expect("seed completed");
+
+    let redirect_id = format!("redirect-{}", uuid::Uuid::new_v4());
+    run.orch
+        .stores
+        .task_store
+        .create_task(
+            CreateTaskInput::local(&thread_id)
+                .with_id(&redirect_id)
+                .with_status(TaskStatus::Pending),
+        )
+        .await
+        .expect("seed redirect");
+
+    let cancelled = run
+        .orch
+        .cancel_active_tasks_for_thread(&thread_id, Some(&redirect_id))
+        .await
+        .expect("cancel_active_tasks_for_thread");
+
+    assert_eq!(cancelled, vec![run.task_id.clone()]);
+    assert_eq!(status(&run).await, TaskStatus::Canceled);
+    assert_eq!(
+        run.orch
+            .stores
+            .task_store
+            .get_task(&done_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Completed
+    );
+    assert_eq!(
+        run.orch
+            .stores
+            .task_store
+            .get_task(&redirect_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Pending
+    );
 }
 
 /// A model endpoint that holds every call until `release` is sent, then
@@ -286,15 +370,15 @@ async fn cancel_of_a_detached_child_after_its_root_finished_stops_it() {
 
     let end = tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(e) = follow.next().await {
-            if let AgentEventType::RunError { code, .. } = e.event {
-                return code;
+            if let AgentEventType::TurnAborted { stop_reason, .. } = e.event {
+                return Some(stop_reason);
             }
         }
         None
     })
     .await
     .expect("the child's stream must end after cancel");
-    assert_eq!(end.as_deref(), Some("CANCELLED"));
+    assert_eq!(end, Some(distri_types::TurnStopReason::Cancelled));
     // The model answers after all. A loop still running would take that
     // `final` and record the child Completed over the cancel.
     model.release.send(true).unwrap();

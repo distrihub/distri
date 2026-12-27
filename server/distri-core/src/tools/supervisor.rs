@@ -226,12 +226,8 @@ impl ExecutorContextTool for WaitTaskTool {
                 // A parked task waits on input: return its input-required
                 // status rather than blocking until the timeout (B5).
                 if event.task_id == input.id
-                    && matches!(
-                        &event.event,
-                        AgentEventType::RunFinished { .. }
-                            | AgentEventType::RunError { .. }
-                            | AgentEventType::RunParked { .. }
-                    )
+                    && (event.event.is_terminal()
+                        || matches!(&event.event, AgentEventType::RunParked { .. }))
                 {
                     return false;
                 }

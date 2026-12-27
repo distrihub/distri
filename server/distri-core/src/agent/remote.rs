@@ -203,10 +203,7 @@ impl RemoteAgent {
                         }
                     }
                 }
-                if matches!(
-                    &event.event,
-                    AgentEventType::RunFinished { .. } | AgentEventType::RunError { .. }
-                ) {
+                if event.event.is_terminal() {
                     received_terminal = true;
                 }
                 // The remote run parked: this run is input-required (B5).

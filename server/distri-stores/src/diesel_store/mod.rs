@@ -261,8 +261,7 @@ fn to_task_message(model: &TaskMessageModel) -> Result<TaskMessage> {
 }
 
 fn serialize_agent_event(event: AgentEvent) -> TaskEvent {
-    let is_final = matches!(event.event, AgentEventType::RunFinished { .. })
-        || matches!(event.event, AgentEventType::RunError { .. });
+    let is_final = event.event.is_terminal();
     TaskEvent {
         event: event.event,
         created_at: Utc::now().timestamp_millis(),

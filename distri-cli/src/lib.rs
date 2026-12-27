@@ -6,3 +6,4 @@ pub mod local_tools;
 pub mod permissions;
 pub mod script_tools;
 pub mod tasks_cli;
+pub mod turn_hooks;

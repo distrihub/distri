@@ -905,6 +905,36 @@ impl A2AService {
 
         let task_id = exec_ctx.task_id.clone();
 
+        // Step 5b: Mid-turn Interrupt-and-Redirect (`interrupt_task_id`, `delivery_mode = "interrupt"`,
+        // or A2A delivery extension `https://distri.dev/a2a/extensions/delivery/v1` `{ mode: "interrupt" }`).
+        // Cancels the targeted or active root task(s) on this thread atomically before starting the
+        // replacement turn, preserving completed steps and thread history.
+        let interrupt_task_id = params
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("interrupt_task_id"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        let delivery_interrupt = params.metadata.as_ref().is_some_and(|m| {
+            m.get("delivery_mode").and_then(|v| v.as_str()) == Some("interrupt")
+                || m.get("https://distri.dev/a2a/extensions/delivery/v1")
+                    .and_then(|v| v.get("mode"))
+                    .and_then(|v| v.as_str())
+                    == Some("interrupt")
+        });
+        if let Some(target_task_id) = interrupt_task_id.as_deref() {
+            if target_task_id != task_id {
+                let _ = self.orchestrator.cancel_task(target_task_id).await;
+            }
+        }
+        if delivery_interrupt {
+            let _ = self
+                .orchestrator
+                .cancel_active_tasks_for_thread(&thread_id, Some(&task_id))
+                .await;
+        }
+
         // Durable mode: the worker claims and runs the task instead of a
         // bare spawn.
         let durable = match self.orchestrator.durable.clone() {

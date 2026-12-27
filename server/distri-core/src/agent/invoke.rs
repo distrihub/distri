@@ -691,6 +691,53 @@ impl AgentOrchestrator {
         Ok(())
     }
 
+    /// Cancel every active (non-terminal) root task on `thread_id` (and their descendants),
+    /// optionally skipping `exclude_task_id` (e.g. a newly minted redirect turn).
+    /// Returns the list of root task ids that were cancelled.
+    pub async fn cancel_active_tasks_for_thread(
+        &self,
+        thread_id: &str,
+        exclude_task_id: Option<&str>,
+    ) -> Result<Vec<String>, AgentError> {
+        let tasks = self
+            .stores
+            .task_store
+            .list_tasks(Some(thread_id))
+            .await
+            .map_err(|e| AgentError::Session(format!("list_tasks failed: {e}")))?;
+
+        let active_roots: Vec<String> = tasks
+            .into_iter()
+            .filter(|t| {
+                t.parent_task_id.is_none()
+                    && exclude_task_id != Some(t.id.as_str())
+                    && matches!(
+                        t.status,
+                        crate::types::TaskStatus::Pending
+                            | crate::types::TaskStatus::Running
+                            | crate::types::TaskStatus::InputRequired
+                    )
+            })
+            .map(|t| t.id)
+            .collect();
+
+        let mut cancelled_ids = Vec::with_capacity(active_roots.len());
+        for task_id in active_roots {
+            if let Err(e) = self.cancel_task(&task_id).await {
+                tracing::warn!(
+                    target: "invoke.cancel",
+                    thread_id = %thread_id,
+                    task_id = %task_id,
+                    error = %e,
+                    "cancel_active_tasks_for_thread: cancel_task failed",
+                );
+            } else {
+                cancelled_ids.push(task_id);
+            }
+        }
+        Ok(cancelled_ids)
+    }
+
     /// A child shares its parent's event channel, so its events reach the
     /// parent's stream published under the *parent's* task id. Give the
     /// child its own broadcaster topic as well, so `tasks/resubscribe` on

@@ -228,11 +228,21 @@ pub(crate) async fn run_and_settle<F>(
             executor_context
                 .update_status(crate::types::TaskStatus::Failed)
                 .await;
+            let usage = Some(executor_context.get_step_usage().await);
+            executor_context
+                .emit(AgentEventType::TurnEnded {
+                    turn_id: task_id.to_string(),
+                    thread_id: executor_context.thread_id.clone(),
+                    success: false,
+                    stop_reason: distri_types::TurnStopReason::Failed,
+                    usage: usage.clone(),
+                })
+                .await;
             executor_context
                 .emit(AgentEventType::RunError {
                     message: e.to_string(),
                     code: Some(crate::a2a::run_error_code(&e).to_string()),
-                    usage: Some(executor_context.get_step_usage().await),
+                    usage,
                 })
                 .await;
         }
@@ -299,9 +309,11 @@ async fn record_canceled(ctx: &ExecutorContext) {
         return;
     }
     ctx.update_status(crate::types::TaskStatus::Canceled).await;
-    ctx.emit(AgentEventType::RunError {
-        message: "stream cancelled".to_string(),
-        code: Some("CANCELLED".to_string()),
+    ctx.emit(AgentEventType::TurnAborted {
+        turn_id: ctx.task_id.clone(),
+        thread_id: ctx.thread_id.clone(),
+        reason: "stream_cancelled".to_string(),
+        stop_reason: distri_types::TurnStopReason::Cancelled,
         usage: Some(ctx.get_step_usage().await),
     })
     .await;

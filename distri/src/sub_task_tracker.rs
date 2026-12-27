@@ -147,7 +147,10 @@ impl SubTaskTracker {
             self.last_task_id = Some(task_id.clone());
             if let AgentEventType::RunFinished { success, .. } = &event.event {
                 self.print_fence_footer(out, &task_id, *success);
-            } else if let AgentEventType::RunError { .. } = &event.event {
+            } else if matches!(
+                &event.event,
+                AgentEventType::RunError { .. } | AgentEventType::TurnAborted { .. }
+            ) {
                 self.print_fence_footer(out, &task_id, false);
             }
             return SuppressDecision::Print;
@@ -162,7 +165,7 @@ impl SubTaskTracker {
             AgentEventType::RunFinished { success, .. } => {
                 self.print_compact_end(out, &task_id, *success);
             }
-            AgentEventType::RunError { .. } => {
+            AgentEventType::RunError { .. } | AgentEventType::TurnAborted { .. } => {
                 self.print_compact_end(out, &task_id, false);
             }
             _ => {}
