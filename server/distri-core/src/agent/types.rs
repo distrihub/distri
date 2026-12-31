@@ -89,6 +89,34 @@ pub trait AgentHooks: Send + Sync + std::fmt::Debug {
         Ok(())
     }
 
+    async fn on_turn_start(
+        &self,
+        _turn_id: &str,
+        _thread_id: &str,
+        _message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
+        Ok(())
+    }
+
+    async fn on_turn_end(
+        &self,
+        _turn_id: &str,
+        _thread_id: &str,
+        _success: bool,
+        _stop_reason: distri_types::TurnStopReason,
+    ) -> Result<(), AgentError> {
+        Ok(())
+    }
+
+    async fn on_turn_abort(
+        &self,
+        _turn_id: &str,
+        _thread_id: &str,
+        _reason: &str,
+    ) -> Result<(), AgentError> {
+        Ok(())
+    }
+
     /// Called when any agent event is emitted
     /// This allows hooks to listen to all events including RunFinished with usage info
     async fn on_event(&self, _event: &AgentEvent) -> Result<(), AgentError> {

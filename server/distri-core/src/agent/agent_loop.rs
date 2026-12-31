@@ -182,6 +182,13 @@ impl AgentLoop {
         message: Message,
         context: Arc<ExecutorContext>,
     ) -> Result<Option<Value>, AgentError> {
+        context
+            .emit(AgentEventType::TurnStarted {
+                turn_id: context.task_id.clone(),
+                thread_id: context.thread_id.clone(),
+                message_id: Some(message.id.clone()),
+            })
+            .await;
         context.emit(AgentEventType::RunStarted {}).await;
 
         // Update task status to Running at the start of execution
@@ -751,11 +758,21 @@ impl AgentLoop {
                 .await;
             // Only RunError: the A2A stream ends at the run's first terminal
             // event, so a RunFinished before it would hide the reason.
+            let usage = Some(context.get_step_usage().await);
+            context
+                .emit(AgentEventType::TurnEnded {
+                    turn_id: context.task_id.clone(),
+                    thread_id: context.thread_id.clone(),
+                    success: false,
+                    stop_reason: distri_types::TurnStopReason::MaxIterations,
+                    usage: usage.clone(),
+                })
+                .await;
             context
                 .emit(AgentEventType::RunError {
                     message: message.clone(),
                     code: Some(MAX_ITERATIONS_ERROR_CODE.to_string()),
-                    usage: Some(context.get_step_usage().await),
+                    usage,
                 })
                 .await;
             return Err(AgentError::Execution(message));
@@ -828,12 +845,26 @@ impl AgentLoop {
             }
         }
 
+        let total_usage = Some(context.get_total_usage().await);
+        context
+            .emit(AgentEventType::TurnEnded {
+                turn_id: context.task_id.clone(),
+                thread_id: context.thread_id.clone(),
+                success: final_success,
+                stop_reason: if final_success {
+                    distri_types::TurnStopReason::Completed
+                } else {
+                    distri_types::TurnStopReason::Failed
+                },
+                usage: total_usage.clone(),
+            })
+            .await;
         context
             .emit(AgentEventType::RunFinished {
                 success: final_success,
                 total_steps,
                 failed_steps,
-                usage: Some(context.get_total_usage().await),
+                usage: total_usage,
                 context_budget: Some(context.get_usage().await.context_budget.clone()),
             })
             .await;
@@ -1157,8 +1188,7 @@ impl AgentLoop {
 }
 
 /// End a canceled run: the task is recorded Canceled and its one terminal
-/// `RunError { code: CANCELLED }` goes out (once: a run seen canceled
-/// twice emits it once).
+/// `TurnAborted` event goes out (once: a run seen canceled twice emits it once).
 async fn end_canceled(context: &Arc<ExecutorContext>) -> AgentError {
     if context.get_status().await != Some(crate::types::TaskStatus::Canceled) {
         tracing::info!(
@@ -1170,9 +1200,11 @@ async fn end_canceled(context: &Arc<ExecutorContext>) -> AgentError {
             .update_status(crate::types::TaskStatus::Canceled)
             .await;
         context
-            .emit(AgentEventType::RunError {
-                message: "Task cancelled".to_string(),
-                code: Some("CANCELLED".to_string()),
+            .emit(AgentEventType::TurnAborted {
+                turn_id: context.task_id.clone(),
+                thread_id: context.thread_id.clone(),
+                reason: "user_cancelled".to_string(),
+                stop_reason: distri_types::TurnStopReason::Cancelled,
                 usage: Some(context.get_step_usage().await),
             })
             .await;

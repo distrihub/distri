@@ -719,12 +719,23 @@ impl AgentOrchestrator {
             let _ = durable.pending_calls.cancel_for_task(task_id).await;
             let _ = durable.run_queue.cancel(task_id).await;
             if parked {
+                let thread_id = self
+                    .stores
+                    .task_store
+                    .get_task(task_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|t| t.thread_id)
+                    .unwrap_or_default();
                 super::worker::publish_terminal(
                     self,
                     task_id,
-                    distri_types::AgentEventType::RunError {
-                        message: "Task cancelled".to_string(),
-                        code: Some("CANCELLED".to_string()),
+                    distri_types::AgentEventType::TurnAborted {
+                        turn_id: task_id.clone(),
+                        thread_id,
+                        reason: "user_cancelled".to_string(),
+                        stop_reason: distri_types::TurnStopReason::Cancelled,
                         usage: None,
                     },
                 )

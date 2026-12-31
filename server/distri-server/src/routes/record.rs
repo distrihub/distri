@@ -487,9 +487,11 @@ async fn record_status(
             code: None,
             usage: None,
         }),
-        TaskStatus::Canceled => Some(AgentEventType::RunError {
-            message: reason.clone().unwrap_or_else(|| "canceled".to_string()),
-            code: Some("CANCELLED".to_string()),
+        TaskStatus::Canceled => Some(AgentEventType::TurnAborted {
+            turn_id: task.id.clone(),
+            thread_id: task.thread_id.clone(),
+            reason: reason.clone().unwrap_or_else(|| "canceled".to_string()),
+            stop_reason: distri_types::TurnStopReason::Cancelled,
             usage: None,
         }),
         _ => None,

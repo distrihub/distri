@@ -80,6 +80,44 @@ impl AgentHooks for CombinedHooks {
         Ok(())
     }
 
+    async fn on_turn_start(
+        &self,
+        turn_id: &str,
+        thread_id: &str,
+        message_id: Option<&str>,
+    ) -> Result<(), AgentError> {
+        for hook in &self.hooks {
+            hook.on_turn_start(turn_id, thread_id, message_id).await?;
+        }
+        Ok(())
+    }
+
+    async fn on_turn_end(
+        &self,
+        turn_id: &str,
+        thread_id: &str,
+        success: bool,
+        stop_reason: distri_types::TurnStopReason,
+    ) -> Result<(), AgentError> {
+        for hook in &self.hooks {
+            hook.on_turn_end(turn_id, thread_id, success, stop_reason)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn on_turn_abort(
+        &self,
+        turn_id: &str,
+        thread_id: &str,
+        reason: &str,
+    ) -> Result<(), AgentError> {
+        for hook in &self.hooks {
+            hook.on_turn_abort(turn_id, thread_id, reason).await?;
+        }
+        Ok(())
+    }
+
     async fn on_event(&self, event: &distri_types::AgentEvent) -> Result<(), AgentError> {
         for hook in &self.hooks {
             hook.on_event(event).await?;

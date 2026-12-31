@@ -46,6 +46,7 @@ use tokio::task::JoinHandle;
 use distri_cli::interact::Ask;
 use distri_cli::local_events::LocalEvents;
 use distri_cli::permissions::PermissionEngine;
+use distri_cli::turn_hooks::{TurnHookEvent, TurnHookReporter};
 
 use app::{App, AppInit, Effect, Input};
 use term::InlineTerm;
@@ -269,6 +270,7 @@ pub async fn run(host: &mut dyn Host, init: AppInit, deps: TuiDeps) -> Result<Tu
     let mut tasks: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut turn_task: Option<JoinHandle<()>> = None;
     let mut last_poll = Instant::now();
+    let turn_hooks = Arc::new(TurnHookReporter::from_env());
     app.mode_label = engine.mode().to_string();
     let mut pending = app.start();
     if open_runs {
@@ -290,6 +292,17 @@ pub async fn run(host: &mut dyn Host, init: AppInit, deps: TuiDeps) -> Result<Tu
                     match effect {
                         Effect::Quit => break 'outer,
                         Effect::SendTurn { turn, text } => {
+                            if turn_hooks.is_enabled() {
+                                let reporter = Arc::clone(&turn_hooks);
+                                let hook_event = TurnHookEvent::TurnStarted {
+                                    turn_id: format!("tui-{turn}"),
+                                    thread_id: app.thread_id.clone(),
+                                    prompt: Some(text.clone()),
+                                };
+                                tokio::spawn(async move {
+                                    reporter.emit(&hook_event).await;
+                                });
+                            }
                             match host
                                 .prepare_turn(
                                     &app.agent,
@@ -329,10 +342,26 @@ pub async fn run(host: &mut dyn Host, init: AppInit, deps: TuiDeps) -> Result<Tu
                                             .await;
                                     }));
                                 }
-                                Err(e) => pending.extend(app.handle(Input::TurnFailedToStart {
-                                    turn,
-                                    error: format!("{e:#}"),
-                                })),
+                                Err(e) => {
+                                    if turn_hooks.is_enabled() {
+                                        let reporter = Arc::clone(&turn_hooks);
+                                        let hook_event = TurnHookEvent::TurnEnded {
+                                            turn_id: format!("tui-{turn}"),
+                                            thread_id: app.thread_id.clone(),
+                                            task_id: None,
+                                            success: false,
+                                            stop_reason: "failed".to_string(),
+                                            said: None,
+                                        };
+                                        tokio::spawn(async move {
+                                            reporter.emit(&hook_event).await;
+                                        });
+                                    }
+                                    pending.extend(app.handle(Input::TurnFailedToStart {
+                                        turn,
+                                        error: format!("{e:#}"),
+                                    }));
+                                }
                             }
                         }
                         Effect::Cancel { agent_id, task_id } => {
@@ -511,6 +540,68 @@ pub async fn run(host: &mut dyn Host, init: AppInit, deps: TuiDeps) -> Result<Tu
                                 _ => {}
                             }
                             app.status_line = strip_ansi(&hl.format_status_line());
+                        }
+                    }
+                    Input::TurnEnded { turn, error } if turn_hooks.is_enabled() => {
+                        if app.turn.as_ref().is_some_and(|t| t.id == *turn) {
+                            let interrupted = app.turn.as_ref().is_some_and(|t| t.interrupting)
+                                || app.chat.finished == Some(distri_types::RunState::Canceled);
+                            let task_id = app.chat.root_task.clone();
+                            let turn_id = task_id
+                                .clone()
+                                .unwrap_or_else(|| format!("tui-{turn}"));
+                            let reporter = Arc::clone(&turn_hooks);
+                            let hook_event = if interrupted {
+                                TurnHookEvent::TurnAborted {
+                                    turn_id,
+                                    thread_id: app.thread_id.clone(),
+                                    task_id,
+                                    reason: "user_cancelled".to_string(),
+                                }
+                            } else {
+                                let said = app.chat.final_answer.clone().or_else(|| {
+                                    app.chat.cells.iter().rev().find_map(|c| match c {
+                                        cells::Cell::Assistant { md, .. }
+                                            if !md.trim().is_empty() =>
+                                        {
+                                            Some(md.trim().to_string())
+                                        }
+                                        _ => None,
+                                    })
+                                });
+                                let failed = error.is_some()
+                                    || app.chat.finished == Some(distri_types::RunState::Failed);
+                                TurnHookEvent::TurnEnded {
+                                    turn_id,
+                                    thread_id: app.thread_id.clone(),
+                                    task_id,
+                                    success: !failed,
+                                    stop_reason: if failed { "failed" } else { "completed" }
+                                        .to_string(),
+                                    said,
+                                }
+                            };
+                            tokio::spawn(async move {
+                                reporter.emit(&hook_event).await;
+                            });
+                        }
+                    }
+                    Input::Ask(ask) if turn_hooks.is_enabled() => {
+                        if let Some(t) = app.turn.as_ref() {
+                            let reporter = Arc::clone(&turn_hooks);
+                            let turn_id = app
+                                .chat
+                                .root_task
+                                .clone()
+                                .unwrap_or_else(|| format!("tui-{}", t.id));
+                            let hook_event = TurnHookEvent::TurnBlocked {
+                                turn_id,
+                                thread_id: app.thread_id.clone(),
+                                why: format!("{:?}", ask.interaction),
+                            };
+                            tokio::spawn(async move {
+                                reporter.emit(&hook_event).await;
+                            });
                         }
                     }
                     Input::Tick

@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use distri_cli::interact::{question_of, Ask, Interaction, Reply};
 use distri_cli::local_events::LocalToolEvent;
+use distri_cli::turn_hooks::{enqueue_unique, promote_redirect};
 
 use super::cells::{Cell, PendingCall, RenderOpts, Transcript};
 use super::editor::Editor;
@@ -155,6 +156,7 @@ pub struct TurnState {
     pub id: u64,
     pub started: Instant,
     pub agent_id: Option<String>,
+    pub prompt: String,
     pub interrupting: bool,
 }
 
@@ -626,10 +628,25 @@ impl App {
             id,
             started: Instant::now(),
             agent_id: None,
+            prompt: text.clone(),
             interrupting: false,
         });
         self.expand_next = false;
         vec![Effect::SendTurn { turn: id, text }]
+    }
+
+    /// Interrupt the current turn and immediately schedule `redirect` as the next turn
+    /// (deduplicating against the queue via `promote_redirect`).
+    pub fn interrupt_and_send(&mut self, redirect: String) -> Vec<Effect> {
+        let trimmed = redirect.trim().to_string();
+        if trimmed.is_empty() {
+            return vec![];
+        }
+        if !self.working() {
+            return self.start_turn(trimmed);
+        }
+        promote_redirect(&mut self.queue, trimmed);
+        self.interrupt()
     }
 
     fn on_tick(&mut self) -> Vec<Effect> {
@@ -965,8 +982,12 @@ impl App {
             return self.on_slash(&trimmed);
         }
         if self.working() {
-            self.queue.push_back(trimmed);
-            self.set_status("queued · sends when the agent finishes this turn");
+            let active = self.turn.as_ref().map(|t| t.prompt.as_str());
+            if enqueue_unique(active, &mut self.queue, trimmed) {
+                self.set_status("queued · sends when the agent finishes this turn");
+            } else {
+                self.set_status("already queued");
+            }
             return vec![];
         }
         if self.focus.is_some() {

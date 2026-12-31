@@ -190,6 +190,19 @@ impl AgentEventEnvelope {
     }
 }
 
+/// Why a turn ended or was aborted.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, utoipa::ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnStopReason {
+    Completed,
+    Cancelled,
+    Failed,
+    MaxIterations,
+    Refusal,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "snake_case", tag = "type")]
 #[allow(clippy::large_enum_variant)]
@@ -197,6 +210,33 @@ pub enum AgentEventType {
     /// Verbose diagnostic message streamed from server to client (only emitted when verbose=true).
     DiagnosticLog {
         message: String,
+    },
+
+    // First-class turn lifecycle events
+    /// Emitted when a turn begins execution for a thread.
+    TurnStarted {
+        turn_id: String,
+        thread_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+    },
+    /// Emitted when a turn completes normally or terminates with a non-cancel stop reason.
+    TurnEnded {
+        turn_id: String,
+        thread_id: String,
+        success: bool,
+        stop_reason: TurnStopReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<RunUsage>,
+    },
+    /// Emitted when a turn is intentionally interrupted/cancelled (distinct from `RunError`).
+    TurnAborted {
+        turn_id: String,
+        thread_id: String,
+        reason: String,
+        stop_reason: TurnStopReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        usage: Option<RunUsage>,
     },
 
     // Main run events
@@ -480,10 +520,23 @@ pub enum AgentEventType {
 pub const RUN_ERROR_AUTH_REQUIRED: &str = "AUTH_REQUIRED";
 
 impl AgentEventType {
+    /// Whether this event terminates the run/turn stream (`run_finished`, `run_error`, or `turn_aborted`).
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            AgentEventType::RunFinished { .. }
+                | AgentEventType::RunError { .. }
+                | AgentEventType::TurnAborted { .. }
+        )
+    }
+
     /// The wire `type` tag of this event (`run_started`, `tool_calls`, …).
     pub fn wire_type(&self) -> &'static str {
         match self {
             AgentEventType::DiagnosticLog { .. } => "diagnostic_log",
+            AgentEventType::TurnStarted { .. } => "turn_started",
+            AgentEventType::TurnEnded { .. } => "turn_ended",
+            AgentEventType::TurnAborted { .. } => "turn_aborted",
             AgentEventType::RunStarted { .. } => "run_started",
             AgentEventType::RunFinished { .. } => "run_finished",
             AgentEventType::RunError { .. } => "run_error",

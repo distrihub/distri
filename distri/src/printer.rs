@@ -750,6 +750,21 @@ impl EventPrinter {
                     );
                 }
             }
+            AgentEventType::TurnAborted { reason, usage, .. } => {
+                let stamp = Local::now().format("%H:%M:%S").to_string();
+                outln!(
+                    self.out,
+                    "{}{} [{}] turn interrupted ({}){}",
+                    COLOR_GRAY,
+                    stamp,
+                    event.agent_id,
+                    reason,
+                    COLOR_RESET
+                );
+                if let Some(u) = usage {
+                    print_usage_line(&mut self.out, u);
+                }
+            }
             AgentEventType::RunError {
                 message,
                 code,

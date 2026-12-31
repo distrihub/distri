@@ -2098,12 +2098,15 @@ async fn t241_in_flight_step_stores_no_result_after_cancel() {
     assert_eq!(
         count(&ev, |e| matches!(
             e,
-            AgentEventType::RunError { code: Some(c), .. } if c == "CANCELLED"
+            AgentEventType::TurnAborted {
+                stop_reason: distri_types::TurnStopReason::Cancelled,
+                ..
+            }
         )),
         1,
-        "one CANCELLED end"
+        "one TurnAborted end"
     );
-    assert_eq!(count(&ev, is_error), 1, "and no other error");
+    assert_eq!(count(&ev, is_error), 0, "canceled run must not emit RunError");
 }
 
 /// distri#241 (2): the step in flight when the task is canceled opens no
@@ -2425,7 +2428,10 @@ async fn t241_a_call_opened_while_the_cancel_runs_is_closed() {
     assert_eq!(
         count(&ev, |e| matches!(
             e,
-            AgentEventType::RunError { code: Some(c), .. } if c == "CANCELLED"
+            AgentEventType::TurnAborted {
+                stop_reason: distri_types::TurnStopReason::Cancelled,
+                ..
+            }
         )),
         1
     );

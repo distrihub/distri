@@ -2058,10 +2058,7 @@ impl AgentOrchestrator {
                 // but the parent's drain loop must keep going until ITS
                 // own RunFinished arrives. Compare on `event.task_id ==
                 // task_id` instead of just matching the variant.
-                let is_terminal = matches!(
-                    &event.event,
-                    AgentEventType::RunFinished { .. } | AgentEventType::RunError { .. }
-                ) && event.task_id == task_id;
+                let is_terminal = event.event.is_terminal() && event.task_id == task_id;
 
                 // Auto-complete inline hooks
                 if let AgentEventType::InlineHookRequested { ref request } = event.event {

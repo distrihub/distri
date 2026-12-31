@@ -96,11 +96,7 @@ where
     async_stream::stream! {
         futures_util::pin_mut!(stream);
         while let Some(event) = stream.next().await {
-            let is_own_terminal = event.task_id == subscribed_task_id
-                && matches!(
-                    &event.event,
-                    AgentEventType::RunFinished { .. } | AgentEventType::RunError { .. }
-                );
+            let is_own_terminal = event.task_id == subscribed_task_id && event.event.is_terminal();
             yield event;
             if is_own_terminal {
                 break;

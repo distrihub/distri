@@ -38,15 +38,13 @@ pub const RESPONSE_ARTIFACT_NAME: &str = "response";
 
 /// Whether the event ends the root run (and the stream).
 pub fn is_root_terminal(event: &AgentEvent) -> bool {
-    matches!(
-        &event.event,
-        AgentEventType::RunFinished { .. } | AgentEventType::RunError { .. }
-    ) && event.parent_task_id.is_none()
+    event.event.is_terminal() && event.parent_task_id.is_none()
 }
 
 /// The A2A state an event leaves its task in.
 pub fn state_for(event: &AgentEvent) -> TaskState {
     match &event.event {
+        AgentEventType::TurnAborted { .. } => TaskState::Canceled,
         AgentEventType::RunFinished { success, .. } => {
             if *success {
                 TaskState::Completed
@@ -383,6 +381,9 @@ impl StreamMapper {
             (_, Some(m)) => Some(m),
             (AgentEventType::RunError { message, .. }, None) => {
                 Some(self.agent_message(vec![Part::text(message.clone())]))
+            }
+            (AgentEventType::TurnAborted { reason, .. }, None) => {
+                Some(self.agent_message(vec![Part::text(reason.clone())]))
             }
             _ => None,
         };

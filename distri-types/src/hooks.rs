@@ -6,6 +6,9 @@ use crate::{ExecutionResult, Message, PlanStep};
 #[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum HookKind {
+    TurnStarted,
+    TurnEnded,
+    TurnAborted,
     PlanStart,
     PlanEnd,
     BeforeExecute,

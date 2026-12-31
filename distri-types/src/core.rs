@@ -1150,4 +1150,18 @@ pub struct ExecutorContextMetadata {
     /// and all descendants inherit this trace_id / parent_span_id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_context: Option<TraceContext>,
+
+    /// Explicit task id to cancel atomically before starting this turn
+    /// (mid-turn interrupt-and-redirect).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupt_task_id: Option<String>,
+
+    /// Delivery mode for this message: `"next_turn"` (default) or `"interrupt"`
+    /// (cancel any active root task on the thread before starting this turn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_mode: Option<String>,
+
+    /// Client-supplied idempotency key for deduplicating retries and redirects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
 }

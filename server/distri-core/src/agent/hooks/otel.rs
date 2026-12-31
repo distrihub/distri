@@ -267,7 +267,9 @@ impl AgentHooks for OtelHooks {
         let is_remote = self.remote_run_ids.contains(event.run_id.as_str());
         if is_remote {
             match &event.event {
-                AgentEventType::RunFinished { .. } | AgentEventType::RunError { .. } => {
+                AgentEventType::RunFinished { .. }
+                | AgentEventType::RunError { .. }
+                | AgentEventType::TurnAborted { .. } => {
                     self.remote_run_ids.remove(event.run_id.as_str());
                     // fall through to record usage on the execute span
                 }
@@ -467,6 +469,17 @@ impl AgentHooks for OtelHooks {
                 // will be cleaned up when the agent run finishes (RunFinished/RunError).
                 if let Some(span_ref) = self.tool_spans.get(tool_call_id.as_str()) {
                     recorder::record_tool_result(&span_ref, *success, None);
+                }
+            }
+            AgentEventType::TurnAborted { reason, .. } => {
+                self.agent_final_results.remove(event.run_id.as_str());
+                if let Some((_, span)) = self.agent_spans.remove(event.run_id.as_str()) {
+                    span.record("otel.status_code", "OK");
+                    span.record("otel.status_description", reason.as_str());
+                    span.record("distri.turn.aborted", true);
+                    span.record("distri.turn.abort_reason", reason.as_str());
+                    recorder::mark_span_end(&span);
+                    drop(span);
                 }
             }
             AgentEventType::RunError { message, code, .. } => {

@@ -50,7 +50,7 @@ use distri_types::stores::{
     UpsertProviderRequest, UpsertProviderResponse, VoteMessageRequest, VoteType,
 };
 use distri_types::{
-    AgentError, AgentEvent, AgentEventType, CreateThreadRequest, Message, ScratchpadEntry, Task,
+    AgentError, AgentEvent, CreateThreadRequest, Message, ScratchpadEntry, Task,
     TaskEvent, TaskMessage, TaskStatus, Thread, ThreadSummary, ToolResponse, UpdateThreadRequest,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -261,8 +261,7 @@ fn to_task_message(model: &TaskMessageModel) -> Result<TaskMessage> {
 }
 
 fn serialize_agent_event(event: AgentEvent) -> TaskEvent {
-    let is_final = matches!(event.event, AgentEventType::RunFinished { .. })
-        || matches!(event.event, AgentEventType::RunError { .. });
+    let is_final = event.event.is_terminal();
     TaskEvent {
         event: event.event,
         created_at: Utc::now().timestamp_millis(),

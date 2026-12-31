@@ -641,6 +641,11 @@ impl Transcript {
                     };
                     sub.ended = Some(Instant::now());
                 }
+                AgentEventType::TurnAborted { reason, .. } => {
+                    sub.state = RunState::Canceled;
+                    sub.last = Some(reason.clone());
+                    sub.ended = Some(Instant::now());
+                }
                 AgentEventType::RunError { message, .. } => {
                     sub.state = if message.to_ascii_lowercase().contains("cancel") {
                         RunState::Canceled
@@ -705,7 +710,9 @@ impl Transcript {
                     self.pending.remove(&r.tool_call_id);
                 }
             }
-            AgentEventType::RunFinished { .. } | AgentEventType::RunError { .. } => {
+            AgentEventType::RunFinished { .. }
+            | AgentEventType::RunError { .. }
+            | AgentEventType::TurnAborted { .. } => {
                 let task = event.task_id.clone();
                 self.pending.retain(|_, p| p.task_id != task);
             }
@@ -839,6 +846,17 @@ impl Transcript {
                     self.usage_out += u.output_tokens as u64;
                 }
                 self.close_running(ToolStatus::Ok);
+            }
+            AgentEventType::TurnAborted { usage, .. } => {
+                self.finished = Some(RunState::Canceled);
+                if let Some(u) = usage {
+                    self.usage_in += u.input_tokens as u64;
+                    self.usage_out += u.output_tokens as u64;
+                }
+                self.close_running(ToolStatus::Err);
+                self.cells.push(Cell::Notice {
+                    text: "Interrupted · the run was canceled".into(),
+                });
             }
             AgentEventType::RunError { message, .. } => {
                 let canceled = message.to_ascii_lowercase().contains("cancel");
